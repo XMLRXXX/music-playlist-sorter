@@ -11,7 +11,7 @@ from urllib.parse import unquote
 import requests
 import segno
 
-from .base import BaseProvider, ProviderError
+from .base import BaseProvider, ProviderError, format_release_time
 from .netease_crypto import eapi_encrypt, weapi_encrypt
 
 EAPI_BASE = "https://interface.music.163.com"
@@ -27,6 +27,7 @@ OS_VER = "Microsoft-Windows-10-Professional-build-19045-64bit"
 class NeteaseProvider(BaseProvider):
     platform = "netease"
     display_name = "网易云音乐"
+    supports_rename = True
 
     def __init__(self, data_dir: Path):
         super().__init__(data_dir)
@@ -333,13 +334,16 @@ class NeteaseProvider(BaseProvider):
                 if not pid or pid in seen:
                     continue
                 seen.add(pid)
+                special = int(pl.get("specialType") or 0)
+                subscribed = bool(pl.get("subscribed"))
+                kind = "liked" if special == 5 else ("subscribed" if subscribed else "created")
                 playlists.append({
                     "id": pid,
                     "name": str(pl.get("name") or ""),
                     "track_count": int(pl.get("trackCount") or 0),
-                    "special_type": int(pl.get("specialType") or 0),
-                    "subscribed": bool(pl.get("subscribed")),
-                    "kind": "created",
+                    "special_type": special,
+                    "subscribed": subscribed,
+                    "kind": kind,
                 })
             if not rows or len(rows) < limit or not data.get("more"):
                 break
@@ -408,6 +412,9 @@ class NeteaseProvider(BaseProvider):
             artist = " / ".join(str(a.get("name") or "") for a in artists if isinstance(a, dict) and a.get("name"))
             album_obj = s.get("al") or s.get("album") or {}
             album = album_obj.get("name", "") if isinstance(album_obj, dict) else ""
+            publish = s.get("publishTime")
+            if not publish and isinstance(album_obj, dict):
+                publish = album_obj.get("publishTime")
             rows.append({
                 "歌名": str(s.get("name") or ""),
                 "歌手": artist,
@@ -415,6 +422,7 @@ class NeteaseProvider(BaseProvider):
                 "song_id": str(s.get("id") or tid),
                 "mid": "",
                 "song_type": "0",
+                "发行时间": format_release_time(publish),
             })
         return rows
 
@@ -512,3 +520,140 @@ class NeteaseProvider(BaseProvider):
         data = self._weapi("/api/playlist/remove", {"id": playlist_id})
         self._check_code(data, "删除网易云歌单失败")
         return {"ok": True, "name": target["name"]}
+
+    # ---------------- 2.0 歌单与喜欢管理 ----------------
+    def list_tracks(self, playlist_id: str, progress=None, cancel_check=None) -> list[dict]:
+        return self._fetch_playlist_tracks(str(playlist_id), progress=progress, cancel_check=cancel_check)
+
+    def _find_playlist(self, playlist_id: str) -> dict | None:
+        return next((p for p in self.list_playlists() if str(p.get("id")) == str(playlist_id)), None)
+
+    def remove_tracks(self, playlist_id: str, rows, batch: int = 100, sleep: float = 0.6, progress=None, cancel_check=None) -> dict:
+        rows = list(rows)
+        items, failed = [], []
+        for r in rows:
+            sid = str(r.get("song_id") or "").strip()
+            if sid.isdigit():
+                items.append((sid, r))
+            else:
+                failed.append({"歌名": r.get("歌名", ""), "歌手": r.get("歌手", ""), "原因": "没有有效的网易云歌曲 ID"})
+        ok_count = 0
+        cancelled = False
+        for i in range(0, len(items), max(1, batch)):
+            if cancel_check and cancel_check():
+                cancelled = True
+                for _, r in items[i:]:
+                    failed.append({"歌名": r.get("歌名", ""), "歌手": r.get("歌手", ""), "原因": "已停止"})
+                break
+            chunk = items[i:i + max(1, batch)]
+            ids = [sid for sid, _ in chunk]
+            ok = False
+            last_err = ""
+            try:
+                data = self._weapi("/api/playlist/track/delete", {
+                    "id": int(playlist_id) if str(playlist_id).isdigit() else playlist_id,
+                    "tracks": json.dumps([{"type": 3, "id": sid} for sid in ids], separators=(",", ":")),
+                })
+                if int(data.get("code", 0) or 0) == 200:
+                    ok = True
+                else:
+                    last_err = str(data.get("message") or data.get("msg") or f"code={data.get('code')}")
+            except Exception as e:
+                last_err = str(e)
+            if not ok:
+                try:
+                    alt = self._eapi("/api/playlist/manipulate/tracks", {
+                        "op": "del", "pid": str(playlist_id),
+                        "trackIds": json.dumps(ids, separators=(",", ":")), "imme": "true",
+                    })
+                    if int(alt.get("code", 0) or 0) == 200:
+                        ok = True
+                    else:
+                        last_err = str(alt.get("message") or alt.get("msg") or f"code={alt.get('code')}")
+                except Exception as e:
+                    last_err = f"{last_err}；回退失败：{e}"
+            if ok:
+                ok_count += len(chunk)
+            else:
+                for _, r in chunk:
+                    failed.append({"歌名": r.get("歌名", ""), "歌手": r.get("歌手", ""), "原因": f"接口返回失败：{last_err}"})
+            if progress:
+                progress(f"已移除 {min(i + len(chunk), len(items))}/{len(items)} 首，成功 {ok_count} 首")
+            if i + len(chunk) < len(items):
+                time.sleep(max(0.2, sleep))
+        # 清理曲目缓存
+        self._track_index_cache.pop(str(playlist_id), None)
+        return {"submitted": len(items), "ok": ok_count, "failed": failed, "cancelled": cancelled}
+
+    def rename_playlist(self, playlist_id: str, new_name: str) -> dict:
+        new_name = (new_name or "").strip()
+        if not new_name:
+            raise ProviderError("歌单名称不能为空")
+        target = self._find_playlist(playlist_id)
+        if not target:
+            raise ProviderError("找不到指定歌单")
+        if target.get("kind") != "created" or target.get("special_type"):
+            raise ProviderError("只能重命名自建歌单；喜欢歌单和收藏歌单不可改名")
+        old_name = target.get("name", "")
+        last_err = ""
+        attempts = [
+            ("batch", lambda: self._weapi("/api/batch", {
+                "/api/playlist/update/name": json.dumps({"id": int(playlist_id) if str(playlist_id).isdigit() else playlist_id, "name": new_name}, ensure_ascii=False),
+            })),
+            ("direct", lambda: self._weapi("/api/playlist/update/name", {
+                "id": int(playlist_id) if str(playlist_id).isdigit() else playlist_id, "name": new_name,
+            })),
+        ]
+        for _name, fn in attempts:
+            try:
+                data = fn()
+                code = int(data.get("code", 0) or 0)
+                if code == 200:
+                    return {"ok": True, "id": str(playlist_id), "old_name": old_name, "name": new_name}
+                last_err = str(data.get("message") or data.get("msg") or f"code={code}")
+            except Exception as e:
+                last_err = str(e)
+        raise ProviderError(f"网易云音乐重命名歌单失败：{last_err}")
+
+    def _like_operation(self, rows, like: bool, sleep: float, progress=None, cancel_check=None) -> dict:
+        rows = list(rows)
+        ok_count = 0
+        failed = []
+        cancelled = False
+        for idx, r in enumerate(rows):
+            if cancel_check and cancel_check():
+                cancelled = True
+                for rest in rows[idx:]:
+                    failed.append({"歌名": rest.get("歌名", ""), "歌手": rest.get("歌手", ""), "原因": "已停止"})
+                break
+            sid = str(r.get("song_id") or "").strip()
+            if not sid.isdigit():
+                failed.append({"歌名": r.get("歌名", ""), "歌手": r.get("歌手", ""), "原因": "没有有效的网易云歌曲 ID"})
+                continue
+            ok = False
+            last_err = ""
+            try:
+                data = self._weapi("/api/radio/like", {
+                    "alg": "itembased", "trackId": sid, "like": bool(like), "time": "3",
+                })
+                if int(data.get("code", 0) or 0) == 200:
+                    ok = True
+                else:
+                    last_err = str(data.get("message") or data.get("msg") or f"code={data.get('code')}")
+            except Exception as e:
+                last_err = str(e)
+            if ok:
+                ok_count += 1
+            else:
+                failed.append({"歌名": r.get("歌名", ""), "歌手": r.get("歌手", ""), "原因": last_err})
+            if progress and (idx % 5 == 0 or idx == len(rows) - 1):
+                progress(f"已处理 {idx + 1}/{len(rows)} 首，成功 {ok_count} 首")
+            if idx + 1 < len(rows):
+                time.sleep(max(0.15, sleep))
+        return {"submitted": len(rows), "ok": ok_count, "failed": failed, "cancelled": cancelled}
+
+    def like_tracks(self, rows, batch: int = 50, sleep: float = 0.4, progress=None, cancel_check=None) -> dict:
+        return self._like_operation(rows, True, sleep, progress, cancel_check)
+
+    def unlike_tracks(self, rows, batch: int = 50, sleep: float = 0.4, progress=None, cancel_check=None) -> dict:
+        return self._like_operation(rows, False, sleep, progress, cancel_check)

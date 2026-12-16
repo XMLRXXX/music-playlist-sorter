@@ -38,21 +38,12 @@ jobs:
       - name: Smoke test EXE
         shell: pwsh
         run: |
-          $p = Start-Process -FilePath "dist\MusicSorter.exe" -ArgumentList "--no-browser","--port","17891" -PassThru
-          $ok = $false
-          for ($i = 0; $i -lt 40; $i++) {
-            Start-Sleep -Milliseconds 500
-            try {
-              $r = Invoke-RestMethod -Uri "http://127.0.0.1:17891/api/health" -TimeoutSec 2
-              if ($r.ok) { $ok = $true; break }
-            } catch {}
+          $env:QT_QPA_PLATFORM = "offscreen"
+          $p = Start-Process -FilePath "dist\MusicSorter.exe" -ArgumentList "--self-test" -PassThru -Wait
+          if ($p.ExitCode -ne 0) {
+            throw "MusicSorter.exe 无界面自检失败，退出码 $($p.ExitCode)"
           }
-          if (-not $ok) {
-            Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
-            throw "MusicSorter.exe 启动冒烟测试失败"
-          }
-          Write-Host "Smoke test OK, version $($r.version)"
-          Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
+          Write-Host "Self-test OK, exit code 0"
 
       - name: Generate checksum
         shell: pwsh

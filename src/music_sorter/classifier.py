@@ -10,6 +10,7 @@ from typing import Any
 from .config import load_config
 from .rules import CATEGORY_DESC, CATEGORY_ORDER, UNKNOWN, Rules
 from .storage import CLASSIFIED_FIELDS, ensure_song_columns
+from .taxonomy import apply_taxonomy, load_taxonomy, resolve_row_taxonomy
 
 
 def classify_rows(rows: list[dict], rules: Rules, use_llm: bool = False,
@@ -110,3 +111,40 @@ def prepare_classified_fields(rows: list[dict]) -> list[str]:
                 fields.append(f)
         return fields
     return list(CLASSIFIED_FIELDS)
+
+def classify_rows_v2(rows: list[dict], rules: Rules, taxonomy: list[dict] | None = None,
+                     use_llm: bool = False, config: dict[str, Any] | None = None,
+                     log=None) -> list[dict]:
+    """2.0 两级分类：保留旧「分类」列，同时输出「大类 / 小类」。"""
+    tax = taxonomy if taxonomy is not None else load_taxonomy()
+    out = classify_rows(rows, rules, use_llm=use_llm, config=config, log=log)
+    apply_taxonomy(out, tax)
+    return out
+
+
+def reapply_taxonomy_rows(rows: list[dict], taxonomy: list[dict]) -> list[dict]:
+    """分类树改名/增删后，把已有行映射到新树（尽量保留仍有效的大类/小类）。"""
+    for r in rows:
+        big, small = resolve_row_taxonomy(r, taxonomy)
+        r["大类"], r["小类"] = big, small
+    return rows
+
+
+def count_taxonomy(rows: list[dict]) -> list[dict]:
+    """返回 [{big, total, children:[{small, count}]}]，按数量降序。"""
+    big_map: dict[str, dict] = {}
+    for r in rows:
+        big = (r.get("大类") or "").strip()
+        small = (r.get("小类") or "").strip()
+        if not big:
+            continue
+        entry = big_map.setdefault(big, {"big": big, "total": 0, "small": {}})
+        entry["total"] += 1
+        if small:
+            entry["small"][small] = entry["small"].get(small, 0) + 1
+    out = []
+    for entry in big_map.values():
+        children = [{"small": k, "count": v} for k, v in sorted(entry["small"].items(), key=lambda kv: (-kv[1], kv[0]))]
+        out.append({"big": entry["big"], "total": entry["total"], "children": children})
+    out.sort(key=lambda e: (-e["total"], e["big"]))
+    return out

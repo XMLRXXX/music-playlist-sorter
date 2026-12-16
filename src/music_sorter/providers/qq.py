@@ -7,7 +7,8 @@ import time
 from pathlib import Path
 from typing import Callable, Iterable
 
-from .base import BaseProvider, ProviderError
+from .base import BaseProvider, ProviderError, format_release_time
+from ..storage import read_csv, read_json
 
 
 class QQProvider(BaseProvider):
@@ -25,6 +26,7 @@ class QQProvider(BaseProvider):
         self._cancel = threading.Event()
         self._thread: threading.Thread | None = None
         self._status_cache: tuple[float, dict] | None = None
+        self._detail_id_map: dict[str, str] = {}
 
     # ---------------- 凭证 ----------------
     def _save_credential(self, cred) -> None:
@@ -193,14 +195,27 @@ class QQProvider(BaseProvider):
             cred, client = await self._authed()
             resp = await client.user.get_created_songlist(uin=cred.musicid, credential=cred)
             out = []
+            liked_count = 0
+            try:
+                meta = read_json(self.dir / "export_meta.json", {}) or {}
+                liked_rows = read_csv(self.dir / "liked_songs.csv")
+                liked_count = len(liked_rows) or int(meta.get("count", 0) or 0)
+            except Exception:
+                liked_count = 0
+            out.append({
+                "id": "201", "dirid": "201", "songlist_id": "201",
+                "name": "我喜欢的音乐", "track_count": liked_count, "kind": "liked",
+            })
             for p in list(getattr(resp, "playlists", None) or []):
                 out.append({
-                    "id": str(getattr(p, "dirid", "") or ""),
-                    "dirid": str(getattr(p, "dirid", "") or ""),
+                    "id": str(getattr(p, "dirid", "") or getattr(p, "id", "") or ""),
+                    "dirid": str(getattr(p, "dirid", "") or getattr(p, "id", "") or ""),
+                    "songlist_id": str(getattr(p, "id", "") or getattr(p, "dirid", "") or ""),
                     "name": str(getattr(p, "title", "") or ""),
                     "track_count": int(getattr(p, "songnum", 0) or 0),
                     "kind": "created",
                 })
+                self._detail_id_map[str(out[-1]["id"])] = out[-1]["songlist_id"]
             return out
         try:
             return asyncio.run(run())
@@ -242,6 +257,7 @@ class QQProvider(BaseProvider):
                     "song_id": str(getattr(s, "id", "") or ""),
                     "mid": getattr(s, "mid", "") or "",
                     "song_type": str(getattr(s, "type", 0) or 0),
+                    "发行时间": format_release_time(getattr(s, "time_public", "")),
                 })
             return rows
         try:
@@ -267,6 +283,8 @@ class QQProvider(BaseProvider):
 
     def add_tracks(self, playlist_id: str, rows: Iterable[dict], batch: int = 50,
                    sleep: float = 0.6, progress=None, cancel_check=None) -> dict:
+        if str(playlist_id) == "201":
+            raise ProviderError("「我喜欢的音乐」为只读歌单，请到「喜欢管理」重新喜欢")
         rows = list(rows)
         items = []
         failed = []
@@ -330,6 +348,8 @@ class QQProvider(BaseProvider):
             raise ProviderError(f"QQ 音乐加歌失败：{e}") from e
 
     def delete_playlist(self, playlist_id: str, force: bool = False) -> dict:
+        if str(playlist_id) == "201":
+            raise ProviderError("「我喜欢的音乐」为只读歌单，不能删除")
         playlists = self.list_playlists()
         target = next((p for p in playlists if str(p["id"]) == str(playlist_id)), None)
         if not target:
@@ -347,3 +367,121 @@ class QQProvider(BaseProvider):
             raise
         except Exception as e:
             raise ProviderError(f"删除 QQ 音乐歌单失败：{e}") from e
+
+    # ---------------- 2.0 歌单与喜欢管理 ----------------
+    @staticmethod
+    def _song_to_row(s) -> dict:
+        singers = " / ".join(x.name for x in (getattr(s, "singer", None) or []) if getattr(x, "name", None))
+        album = ""
+        if getattr(s, "album", None) is not None:
+            album = getattr(s.album, "name", "") or ""
+        return {
+            "歌名": getattr(s, "name", "") or "",
+            "歌手": singers,
+            "专辑": album,
+            "song_id": str(getattr(s, "id", "") or ""),
+            "mid": getattr(s, "mid", "") or "",
+            "song_type": str(getattr(s, "type", 0) or 0),
+            "发行时间": format_release_time(getattr(s, "time_public", "")),
+        }
+
+    def list_tracks(self, playlist_id: str, progress=None, cancel_check=None) -> list[dict]:
+        if str(playlist_id) == "201":
+            return self.fetch_liked_songs(progress=progress, cancel_check=cancel_check)
+        async def run():
+            cred, client = await self._authed()
+            sid = self._detail_id_map.get(str(playlist_id), str(playlist_id))
+            last_err = None
+            for songlist_id, dirid in ((int(sid), 0), (int(playlist_id), int(playlist_id))):
+                try:
+                    req = client.songlist.get_detail(songlist_id=songlist_id, dirid=dirid, num=100)
+                    songs = await req.collect_items()
+                    return [self._song_to_row(s) for s in songs]
+                except Exception as e:
+                    last_err = e
+            raise ProviderError(f"读取 QQ 音乐歌单曲目失败：{last_err}")
+        try:
+            return asyncio.run(run())
+        except ProviderError:
+            raise
+        except Exception as e:
+            raise ProviderError(f"读取 QQ 音乐歌单曲目失败：{e}") from e
+
+    def _batch_song_operation(self, op_name: str, rows: Iterable[dict], batch: int,
+                              sleep: float, progress=None, cancel_check=None,
+                              dirid: str | None = None) -> dict:
+        rows = list(rows)
+        pairs, failed = [], []
+        for r in rows:
+            try:
+                sid = int(str(r.get("song_id") or "0").strip())
+                stype = int(str(r.get("song_type") or "0").strip())
+            except (TypeError, ValueError):
+                sid, stype = 0, 0
+            if sid <= 0:
+                failed.append({"歌名": r.get("歌名", ""), "歌手": r.get("歌手", ""), "原因": "没有 song_id"})
+            else:
+                pairs.append((sid, stype, r))
+
+        async def run():
+            from qqmusic_api import RatelimitedError
+            cred, client = await self._authed()
+            api = getattr(client.songlist, op_name)
+            ok_count = 0
+            cancelled = False
+            for i in range(0, len(pairs), max(1, batch)):
+                if cancel_check and cancel_check():
+                    cancelled = True
+                    for _, _, r in pairs[i:]:
+                        failed.append({"歌名": r.get("歌名", ""), "歌手": r.get("歌手", ""), "原因": "已停止"})
+                    break
+                chunk = pairs[i:i + max(1, batch)]
+                ok = None
+                for attempt in range(3):
+                    try:
+                        if dirid is None:
+                            ok = await api([(a, b) for a, b, _ in chunk], credential=cred)
+                        else:
+                            ok = await api(int(dirid), [(a, b) for a, b, _ in chunk], credential=cred)
+                        break
+                    except RatelimitedError:
+                        wait = 8 * (attempt + 1)
+                        if progress:
+                            progress(f"触发限流，等待 {wait} 秒后重试…")
+                        await asyncio.sleep(wait)
+                    except Exception as e:
+                        if progress:
+                            progress(f"处理第 {i + 1}-{i + len(chunk)} 首出错：{e}")
+                        ok = False
+                        break
+                if ok:
+                    ok_count += len(chunk)
+                else:
+                    for _, _, r in chunk:
+                        failed.append({"歌名": r.get("歌名", ""), "歌手": r.get("歌手", ""), "原因": "接口返回失败或被风控拦截"})
+                if progress:
+                    progress(f"已处理 {min(i + len(chunk), len(pairs))}/{len(pairs)} 首，成功 {ok_count} 首")
+                await asyncio.sleep(sleep)
+            return {"submitted": len(pairs), "ok": ok_count, "failed": failed, "cancelled": cancelled}
+
+        try:
+            return asyncio.run(run())
+        except ProviderError:
+            raise
+        except Exception as e:
+            raise ProviderError(f"QQ 音乐批量操作失败：{e}") from e
+
+    def remove_tracks(self, playlist_id: str, rows, batch: int = 50, sleep: float = 0.5,
+                      progress=None, cancel_check=None) -> dict:
+        if str(playlist_id) == "201":
+            raise ProviderError("「我喜欢的音乐」为只读歌单，请到「喜欢管理」取消喜欢")
+        return self._batch_song_operation("del_songs", rows, batch, sleep, progress, cancel_check, dirid=str(playlist_id))
+
+    def rename_playlist(self, playlist_id: str, new_name: str) -> dict:
+        raise ProviderError("QQ 音乐接口暂不支持歌单重命名，请在手机 QQ 音乐里修改；其他编辑功能可正常使用")
+
+    def like_tracks(self, rows, batch: int = 50, sleep: float = 0.5, progress=None, cancel_check=None) -> dict:
+        return self._batch_song_operation("like_song", rows, batch, sleep, progress, cancel_check, dirid=None)
+
+    def unlike_tracks(self, rows, batch: int = 50, sleep: float = 0.5, progress=None, cancel_check=None) -> dict:
+        return self._batch_song_operation("unlike_song", rows, batch, sleep, progress, cancel_check, dirid=None)

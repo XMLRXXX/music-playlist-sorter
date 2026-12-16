@@ -14,11 +14,16 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 from . import APP_NAME, __version__
-from .classifier import classify_rows, count_categories, prepare_classified_fields
+from .classifier import (
+    classify_rows, classify_rows_v2, count_categories, count_taxonomy, prepare_classified_fields,
+    reapply_taxonomy_rows,
+)
 from .config import PLATFORM_NAMES, PLATFORMS, app_data_dir, load_config, user_rules_dir, web_dir
 from .planner import build_plan, run_apply, verify_playlists
 from .providers import ProviderError, create_provider
 from .rules import CATEGORY_DESC, CATEGORY_ORDER, UNKNOWN, Rules
+from . import schemes as schemes_mod
+from . import taxonomy as taxonomy_mod
 from .storage import (
     CLASSIFIED_FIELDS, SONG_FIELDS, diff_snapshots, ensure_song_columns, now_text,
     platform_paths, read_csv, read_json, song_key, write_csv, write_json,
@@ -161,6 +166,9 @@ class AppState:
         if not classified and liked:
             for r in rows:
                 r["分类"] = ""
+        taxonomy = taxonomy_mod.load_taxonomy(self.data_dir)
+        if classified:
+            reapply_taxonomy_rows(rows, taxonomy)
         meta = read_json(paths["meta"], {}) or {}
         updates = read_json(paths["updates"], {}) or {}
         counts = count_categories(rows) if classified else {}
@@ -172,6 +180,7 @@ class AppState:
             "total": len(rows),
             "rows": rows,
             "counts": counts,
+            "taxonomy_counts": count_taxonomy(rows),
             "pending": pending,
             "pending_count": len(pending),
             "meta": meta,
@@ -247,9 +256,37 @@ class AppState:
         row = rows[index]
         title, artist = row.get("歌名", ""), row.get("歌手", "")
         row["分类"] = category
+        taxonomy = taxonomy_mod.load_taxonomy(self.data_dir)
+        row["大类"], row["小类"] = taxonomy_mod.map_legacy_to_taxonomy(category, taxonomy)
         write_csv(paths["classified"], rows, prepare_classified_fields(rows))
         self.rules().add_override(category, title, artist)
-        return {"ok": True, "index": index, "category": category, "counts": count_categories(rows)}
+        return {"ok": True, "index": index, "category": category, "counts": count_categories(rows),
+                "big": row["大类"], "small": row["小类"]}
+
+    # ---------- 2.0 分类树 / 歌单方案 ----------
+    def get_taxonomy(self) -> list[dict]:
+        return taxonomy_mod.load_taxonomy(self.data_dir)
+
+    def save_taxonomy(self, taxonomy: list[dict]) -> list[dict]:
+        saved = taxonomy_mod.save_taxonomy(taxonomy, self.data_dir)
+        for platform in PLATFORMS:
+            paths = self.paths(platform)
+            for key in ("classified", "liked"):
+                rows = read_csv(paths[key])
+                if rows:
+                    if key == "liked":
+                        continue
+                    reapply_taxonomy_rows(rows, saved)
+                    write_csv(paths[key], rows, prepare_classified_fields(rows))
+        return saved
+
+    def get_schemes(self, platform: str) -> list[dict]:
+        self.platform(platform)
+        return schemes_mod.load_schemes(self.data_dir, platform)
+
+    def save_schemes_for(self, platform: str, schemes: list[dict]) -> None:
+        self.platform(platform)
+        schemes_mod.save_schemes(self.data_dir, platform, schemes)
 
     # ---------- 后台任务 ----------
     def start_job(self, action: str, platform: str, options: dict | None = None) -> dict:
@@ -257,12 +294,18 @@ class AppState:
         self.platform(platform)
         if action == "export":
             fn = lambda log, cancel: self._job_export(platform, log, cancel)
+        elif action == "sync":
+            fn = lambda log, cancel: self._job_sync(platform, options, log, cancel)
         elif action == "classify":
             fn = lambda log, cancel: self._job_classify(platform, options, log, cancel)
         elif action == "apply":
             fn = lambda log, cancel: self._job_apply(platform, options, log, cancel)
+        elif action == "apply_schemes":
+            fn = lambda log, cancel: self._job_apply_schemes(platform, options, log, cancel)
         elif action == "verify":
             fn = lambda log, cancel: self._job_verify(platform, log, cancel)
+        elif action == "verify_schemes":
+            fn = lambda log, cancel: self._job_verify_schemes(platform, log, cancel)
         else:
             raise ProviderError(f"未知任务：{action}")
         return self.jobs.start(action, platform, fn)
@@ -308,6 +351,13 @@ class AppState:
             "baseline": not baseline,
         }
 
+    def _job_sync(self, platform: str, options: dict, log, cancel) -> dict:
+        exported = self._job_export(platform, log, cancel)
+        if cancel.is_set():
+            raise JobCancelled()
+        classified = self._job_classify(platform, options, log, cancel)
+        return {"export": exported, "classify": classified}
+
     def _job_classify(self, platform: str, options: dict, log, cancel) -> dict:
         paths = self.paths(platform)
         liked = read_csv(paths["liked"])
@@ -316,28 +366,42 @@ class AppState:
         if cancel.is_set():
             raise JobCancelled()
         old_rows = read_csv(paths["classified"])
-        old_map = {song_key(r): (r.get("分类") or "").strip() for r in old_rows}
+        old_map = {
+            song_key(r): (
+                (r.get("分类") or "").strip(),
+                (r.get("大类") or "").strip(),
+                (r.get("小类") or "").strip(),
+            )
+            for r in old_rows
+        }
         rules = self.rules()
+        taxonomy = taxonomy_mod.load_taxonomy(self.data_dir)
         use_llm = bool(options.get("use_llm"))
-        rows = classify_rows(liked, rules, use_llm=use_llm, config=load_config(self.data_dir), log=log)
+        rows = classify_rows_v2(liked, rules, taxonomy=taxonomy, use_llm=use_llm,
+                                config=load_config(self.data_dir), log=log)
         # 保留之前人工/LLM 已确定但规则暂时归为待定的分类
         for r in rows:
-            if r.get("分类") == UNKNOWN:
-                prev = old_map.get(song_key(r), "")
-                if prev and prev != UNKNOWN:
-                    r["分类"] = prev
+            prev = old_map.get(song_key(r))
+            if not prev:
+                continue
+            if r.get("分类") == UNKNOWN and prev[0] and prev[0] != UNKNOWN:
+                r["分类"] = prev[0]
+                r["大类"], r["小类"] = taxonomy_mod.resolve_row_taxonomy(
+                    {"分类": prev[0], "大类": prev[1], "小类": prev[2]}, taxonomy
+                )
         if cancel.is_set():
             raise JobCancelled()
         write_csv(paths["classified"], rows, prepare_classified_fields(rows))
         counts = count_categories(rows)
+        tax_counts = count_taxonomy(rows)
         pending = [r for r in rows if (r.get("分类") or "").strip() == UNKNOWN]
         log(f"分类完成：共 {len(rows)} 首，待定 {len(pending)} 首")
-        for cat in CATEGORY_ORDER:
-            if counts.get(cat):
-                log(f"  {cat}：{counts[cat]} 首")
+        for entry in tax_counts:
+            log(f"  {entry['big']}：{entry['total']} 首")
         return {
             "total": len(rows),
             "counts": counts,
+            "taxonomy_counts": tax_counts,
             "pending_count": len(pending),
             "pending": pending[:200],
         }
@@ -366,6 +430,44 @@ class AppState:
             log("预览完成，没有修改账号。")
         else:
             log(f"本轮完成：成功 {result.get('total_ok', 0)} / 提交 {result.get('total_submitted', 0)} 首，明细已写入报告。")
+        return result
+
+    def _job_apply_schemes(self, platform: str, options: dict, log, cancel) -> dict:
+        paths = self.paths(platform)
+        rows = read_csv(paths["classified"])
+        if not rows:
+            raise ProviderError("还没有分类结果，请先拉取并分类")
+        provider = self.platform(platform)
+        st = provider.status()
+        if not st.get("logged_in"):
+            raise ProviderError("还没有登录，请先扫码登录")
+        taxonomy = taxonomy_mod.load_taxonomy(self.data_dir)
+        schemes = options.get("schemes")
+        if not isinstance(schemes, list) or not schemes:
+            schemes = schemes_mod.load_schemes(self.data_dir, platform)
+        batch = int(options.get("batch") or (50 if platform == "qq" else 100))
+        sleep = float(options.get("sleep") if options.get("sleep") is not None else (0.6 if platform == "qq" else 1.0))
+        result = schemes_mod.run_schemes(
+            provider, rows, schemes, taxonomy=taxonomy,
+            report_path=paths["schemes_report"], batch=batch, sleep=sleep,
+            progress=log, cancel_check=cancel.is_set,
+        )
+        log(f"同步完成：成功 {result.get('total_ok', 0)} / 提交 {result.get('total_submitted', 0)} 首。")
+        return result
+
+    def _job_verify_schemes(self, platform: str, log, cancel) -> dict:
+        paths = self.paths(platform)
+        report = read_json(paths["schemes_report"], None)
+        if not report:
+            raise ProviderError("还没有歌单同步记录，请先执行一次同步")
+        provider = self.platform(platform)
+        if not provider.status().get("logged_in"):
+            raise ProviderError("还没有登录，请先扫码登录")
+        result = schemes_mod.verify_schemes(provider, report)
+        write_json(paths["schemes_verify"], result)
+        for r in result["rows"]:
+            log(f"{r['name']}：目标 {r['target']}，实际 {r['actual'] if r['actual'] is not None else '无歌单'}"
+                + ("，OK" if r["status"] == "ok" else f"，差 {r['diff']}"))
         return result
 
     def _job_verify(self, platform: str, log, cancel) -> dict:
@@ -632,12 +734,19 @@ def cli_classify(args) -> int:
 
 def main(argv: list[str] | None = None) -> int:
     args_list = list(sys.argv[1:] if argv is None else argv)
-    if not args_list or args_list[0].startswith("-"):
-        args_list = ["serve"] + args_list
+    if not args_list:
+        args_list = ["gui"]
+    elif args_list[0].startswith("-") and args_list[0] not in ("-h", "--help"):
+        args_list = ["gui"] + args_list
 
-    parser = argparse.ArgumentParser(prog="music-sorter", description="QQ 音乐 / 网易云音乐歌单分类器")
+    parser = argparse.ArgumentParser(prog="music-sorter", description="MusicSorter 2.0 — QQ 音乐 / 网易云音乐歌单分类整理")
     sub = parser.add_subparsers(dest="cmd", required=True)
-    p_serve = sub.add_parser("serve", help="启动本地控制台（默认）")
+    p_gui = sub.add_parser("gui", help="启动 PySide6 原生桌面窗口（默认）")
+    p_gui.add_argument("--data-dir", default="")
+    p_gui.add_argument("--self-test", action="store_true", help="无界面自检（打包冒烟测试用）")
+    p_gui.add_argument("--screenshot", default="", help="渲染窗口截图到指定路径后退出")
+    p_gui.add_argument("--page", default="wizard", choices=["wizard", "playlist", "likes", "taxonomy", "settings"])
+    p_serve = sub.add_parser("serve", help="兼容旧版：启动本地网页控制台")
     p_serve.add_argument("--port", type=int, default=17890)
     p_serve.add_argument("--data-dir", default="")
     p_serve.add_argument("--no-browser", action="store_true")
@@ -656,6 +765,12 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if args.cmd == "classify":
         return cli_classify(args)
+    if args.cmd == "gui":
+        from .ui.entry import run_gui
+        return run_gui(Path(args.data_dir) if args.data_dir else None,
+                       self_test=args.self_test,
+                       screenshot=args.screenshot or None,
+                       page=args.page)
     return serve(args.port, Path(args.data_dir) if args.data_dir else None, not args.no_browser)
 
 

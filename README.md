@@ -1,80 +1,71 @@
-# MusicSorter
+# MusicSorter 2.0
 
-把 QQ 音乐 / 网易云音乐的「我喜欢的音乐」按 11 个歌单分类整理好的本地工具：**Python 后端 + 本地网页控制台 + 单文件绿色 EXE**。源码托管在 GitHub，本地只需要一个 `MusicSorter.exe` 和测试用的 CSV 文件，不用安装 Python。
+把 QQ 音乐 / 网易云音乐的「我喜欢的音乐」整理成自定义歌单的本地桌面工具：**PySide6 原生窗口 + 单文件绿色 EXE**。界面与交互参考 Apple / macOS 风格（浅色玻璃卡片、分段控件、分步引导），**不拉起浏览器**。
 
-## 功能
+源码托管在 GitHub，本地只需一个 `MusicSorter.exe` 和测试用的 CSV 文件，不用安装 Python。
 
-- 支持 **QQ 音乐** 与 **网易云音乐** 两个平台，在页面顶部切换。
-- 手机扫码登录；Cookie / 登录凭证只保存在本机数据目录，不上传任何服务器。
-- 拉取「我喜欢的音乐」全量歌曲并保存快照；新增歌曲会对比上一次快照单独标出。
-- 使用共享规则分成 11 类：华语流行、华语独立摇滚、电子纯音乐、网络热歌、日系ACG、phonk、欧美流行、古风、粤语金曲、K-POP、喊麦。
-- 未命中的歌曲进入「待定」，可以在网页里手动指定分类；人工指定会写入本地用户规则，下次自动生效。
-- 可选 LLM 兜底（在 `%LOCALAPPDATA%\MusicSorter\config.json` 配置 OpenAI 兼容接口）。
-- 执行前先生成预览：每个分类是「新建歌单」还是「加到已有同名歌单」，一目了然。
-- 支持只选部分分类、调整每批数量和间隔、随时停止、失败/删除明细写入报告。
-- 执行后核对每个分类歌单的数量。
-- 支持导入 CSV（缺 `song_id` 的歌曲仍可分类，但不能自动加歌）。
+## 2.0 功能
+
+- **原生桌面软件**：默认启动 PySide6 窗口，不打开浏览器、不依赖 WebView2。
+- **双平台**：QQ 音乐 / 网易云音乐，在窗口右上角分段控件切换；登录凭证只保存在本机数据目录。
+- **六步整理向导**：登录平台 → 同步我喜欢 → 分类与筛选 → 歌单命名 → 预览并同步 → 核对与维护。
+  - 每一步下方都直接写明「下一步还缺什么」，不会出现没有原因的灰按钮。
+- **两级分类词库**：默认 9 个大类、33 个小类（如 `流行 Pop / 华语流行`、`电子 Electronic / Phonk 与 Drift`），可在「分类与命名」里自定义增删改名；只是筛选词库，不会自动建几十个歌单。
+- **三类可选筛选**：按流派（大类 / 小类）、按歌手（按第一主唱歌手）、按上线/发行时间（2020s、2010s、2000s…、更早、时间未知，以及自定义起止年份）。全部可选，点上才参与筛选；同一类多选为「或」，不同类之间为「且」。
+- **歌单由你命名**：每条方案自己填歌单名，可选「新建歌单」「使用已有歌单（保留原名）」或「跳过」。同名可编辑歌单会自动复用、只补差量，不重复新建；快捷模板包含按小类 / 按歌手 / 按时间段 / 沿用旧 11 类。
+- **预览 / 执行 / 核对**：执行前显示命中、已在歌单、待新增、当前数量、预计总数；执行后可一键核对平台实际数量。
+- **歌单管理**：新建、重命名（网易云支持；QQ 接口暂不支持，按钮会禁用并说明）、删除（二次确认 + 自动备份）、从喜欢里选曲添加、批量移除、批量移动到其他歌单；喜欢歌单和收藏歌单只读。
+- **喜欢管理**：批量取消喜欢 / 重新喜欢之前取消过的歌曲；操作前自动保存快照，记录到 `unliked_history.json`，可回选恢复。
+- **安全与留痕**：破坏性操作前二次确认 + 本地自动备份（`backups/`）+ 操作记录（最多保留最近 200 条）。
+- **可选 LLM 兜底**：在设置页填写 OpenAI 兼容接口即可；不配置也能正常按规则分类。
+- **保留旧版兼容**：旧「分类」列与 11 类规则快照仍保留（883 首基准逐首一致）；`serve` 子命令仍可启动旧版网页控制台。
 
 ## 下载使用（Windows）
 
-1. 打开仓库的 **Releases**，下载最新的 `MusicSorter.exe`（可附带下载 `SHA256SUMS.txt` 校验）。
-2. 双击 `MusicSorter.exe`，几秒后会自动打开浏览器页面 `http://127.0.0.1:17890/`（端口被占用会自动顺延）。
-3. 页面右上角显示版本号与数据目录提示，使用完点「退出」即可关闭本地服务。
+1. 打开仓库 **Releases**，下载最新的 `MusicSorter.exe`（可附带 `SHA256SUMS.txt` 校验）。
+2. 双击 `MusicSorter.exe` 直接打开桌面窗口。
+3. 数据默认在 `%LOCALAPPDATA%\MusicSorter\`；左侧「设置」可以打开数据目录或查看操作记录。
 
-> EXE 未做数字签名，Windows SmartScreen 首次运行可能提示「更多信息 → 仍要运行」。  
-> 绿色单文件，不写注册表、不需要安装；登录凭证、CSV、报告在 `%LOCALAPPDATA%\MusicSorter\`。
+> EXE 未做数字签名，Windows SmartScreen 首次运行可能提示「更多信息 → 仍要运行」。
+> 绿色单文件，不写注册表、不需要安装；登录凭证、CSV、备份与报告都在本机数据目录。
 
 ## 使用步骤
 
-1. **扫码登录**：选择平台 → 点「扫码登录」→ 用手机 App 扫码并确认。登录成功后二维码弹窗会自动关闭。
-2. **拉取/导入**：点「拉取最新我喜欢」从账号读取喜欢列表；或点「导入 CSV」（列：`歌名,歌手,专辑,song_id,mid,song_type`）。
-3. **分类**：点「按规则分类」，查看各分类数量与「待定」歌曲；待定歌曲可在表格里选分类后点「确定」。
-4. **生成预览**：点「生成预览」，勾选这次要执行的分类；歌单已存在会显示当前数量，不存在会显示「新建」。
-5. **执行添加**：点「开始添加」，确认后执行。可以调整每批数量与批间隔，任务日志会实时滚动；中途可停止。
-6. **核对**：执行完点「核对歌单数量」，核对表里会显示目标数量、实际数量和差异。
+1. **登录平台**：在「开始整理」第 1 步点「扫码登录」，手机 App 扫码并确认。
+2. **同步我喜欢**：拉取最新「我喜欢的音乐」（或导入 CSV），自动按规则分类。
+3. **设置筛选条件**：按需勾选流派 / 歌手 / 上线时间，实时显示命中歌曲数，可点「查看命中歌曲」。
+4. **命名歌单方案**：点「添加歌单方案」或使用快捷模板；每条方案填自己的歌单名并选择目标。
+5. **预览并同步**：确认预览表后执行；可调批大小 / 间隔，随时停止。
+6. **核对与维护**：核对数量；之后可在「歌单管理」「喜欢管理」批量维护。
 
-## 分类规则
+## 平台差异与已知限制
 
-优先级：
-
-1. 用户人工指定 / 逐曲覆盖 `overrides.txt`（最高）
-2. 歌手映射 `artist_map.txt`、`artist_map_supplement.txt`
-3. 标题关键词：`phonk` → phonk；`slowed/sped up/remix/nightcore/...` → 电子纯音乐
-4. 文字系统：韩文 → K-POP；假名 → 日系ACG；西里尔字母 → 电子纯音乐
-5. 其余 → 待定
-
-规则文件位于 `src/music_sorter/resources/rules/`；用户人工指定的覆盖保存在 `%LOCALAPPDATA%\MusicSorter\rules\overrides.txt`，优先于内置规则。
-
-### QQ 音乐的重要约定
-
-- **phonk 不自动新建歌单**：QQ 音乐账号里已有自己的 `phonk` 歌单，程序只往已有同名歌单里加；如果找不到同名歌单，会跳过并在报告里说明，不会自动创建 `phonk`。
-- 其余分类找不到同名歌单时会自动新建。
-- 不会删除任何旧歌单；程序没有自动删歌单入口。
-- 添加接口有频率限制，程序会按批次等待并在限流时自动退避重试。
-
-### 网易云音乐
-
-- 通过扫码登录并获取 Cookie；「我喜欢的音乐」按 `specialType=5` 或名称匹配找到。
-- 拉取全量曲目 ID 后分块获取歌曲详情。
-- 加歌优先调用 `/playlist/track/add`，失败时回退到 `/playlist/manipulate/tracks`。
+- 两个平台都依赖非官方接口/接口库；平台改接口或触发风控时可能失败，失败原因会写入任务日志和报告，不会静默丢失。
+- QQ 音乐接口暂不支持歌单重命名；界面中按钮禁用并提示在手机 QQ 音乐修改。
+- 演唱者含「A / B」时按第一主歌手归类筛选；发行时间取不到的歌曲归入「时间未知」。
+- 「喜欢 / 收藏 / 订阅」歌单只读，不能改名、删除或直接增删曲目；取消/恢复喜欢请使用「喜欢管理」。
+- 删除歌单前会备份曲目清单到本地，但平台侧删除不可恢复，请谨慎操作。
+- 首次登录与真实歌单写入需要你本人扫码并在手机上确认。
 
 ## 数据目录（`%LOCALAPPDATA%\MusicSorter\`）
 
 ```
 MusicSorter/
-├─ config.json             # LLM 配置（可选，api_key 也可用环境变量 MUSIC_SORTER_API_KEY）
-├─ rules/overrides.txt     # 你手动指定的分类
+├─ config.json              # LLM 配置（可选）
+├─ taxonomy.json            # 自定义大类 / 小类词库
+├─ operation_log.json       # 最近 200 条操作记录
+├─ rules/overrides.txt      # 旧版手动分类覆盖
 ├─ qq/
-│  ├─ credential.json      # QQ 登录凭证（敏感，勿分享）
-│  ├─ liked_songs.csv
-│  ├─ classified_songs.csv
-│  ├─ export_meta.json / new_songs.json
-│  ├─ apply_report.json / verify_report.json
-│  └─ login_qr.png
+│  ├─ credential.json       # QQ 登录凭证（敏感，勿分享）
+│  ├─ liked_songs.csv / classified_songs.csv
+│  ├─ schemes.json          # 歌单方案（按平台分别保存）
+│  ├─ schemes_report.json / schemes_verify.json
+│  ├─ unliked_history.json  # 取消喜欢的历史（用于恢复）
+│  ├─ backups/              # 删除 / 移除 / 移动 / 取消喜欢前自动备份
+│  └─ export_meta.json / apply_report.json / verify_report.json / login_qr.png
 └─ netease/
-   ├─ netease_cookie.txt   # 网易云 Cookie（敏感，勿分享）
-   ├─ device.json
-   └─ ...（同上各类 CSV/JSON）
+   ├─ netease_cookie.txt    # 网易云 Cookie（敏感，勿分享）
+   └─ ...（同上）
 ```
 
 切换数据目录：设置环境变量 `MUSIC_SORTER_DATA_DIR`，或启动参数 `--data-dir 路径`。
@@ -89,9 +80,13 @@ python -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
 
-# 启动本地控制台
-PYTHONPATH=src python -m music_sorter serve
-# 不自动打开浏览器
+# 启动 PySide6 桌面窗口（默认）
+PYTHONPATH=src python -m music_sorter
+
+# 无界面自检（打包冒烟测试 / CI 用）
+PYTHONPATH=src python -m music_sorter --self-test
+
+# 兼容旧版：启动本地网页控制台
 PYTHONPATH=src python -m music_sorter serve --no-browser --port 17890
 
 # 离线分类 CSV
@@ -108,48 +103,53 @@ pip install -r requirements-dev.txt
 python -m unittest discover -s tests -v
 ```
 
-测试包含：
+测试覆盖：
 
-- 旧 883 首分类快照回归（11 类数量：华语流行 461、华语独立摇滚 96、电子纯音乐 92、网络热歌 47、日系ACG 43、phonk 40、欧美流行 39、古风 24、粤语金曲 19、K-POP 18、喊麦 4，逐首一致）。
-- 规则覆盖优先级。
-- 规划 / 执行 / 停止 / QQ phonk 不自动新建 / 核对逻辑。
-- 本地 HTTP API：导入、后台分类、待定人工指定、未登录报错、双平台状态。
+- 旧 883 首分类快照回归（11 类数量与逐首一致）。
+- 两级词库默认 9 大类 / 33 小类、旧 11 类映射、增删改名与持久化。
+- 筛选规则：同维度「或」、跨维度「且」、第一主歌手、发行时间段 / 自定义年份 / 时间未知 / 旧分类条件。
+- 歌单方案：自定义命名、新歌单、同名复用只补差量、跳过、校验、预览、执行、部分失败报告、幂等重跑、核对不一致 / 歌单丢失。
+- 旧版规划 / 规则覆盖 / 本地 HTTP API 测试保留。
+- PySide6 无界面冒烟测试：主窗口五个页面、筛选控件勾选级联。
 
 Windows EXE 由 GitHub Actions 自动打包（`.github/workflows/build-windows.yml`）：
 
-- 推送 `v*` 标签时自动运行测试 → `pyinstaller MusicSorter.spec` → 冒烟测试 → 生成 `SHA256SUMS.txt` → 发布 GitHub Release。
+- 推送 `v*` 标签时自动运行测试 → `pyinstaller MusicSorter.spec` → `--self-test` 冒烟测试 → 生成 `SHA256SUMS.txt` → 发布 GitHub Release。
 - 也可以手动触发 `workflow_dispatch`，在 Actions 的 Artifacts 里下载 `MusicSorter-windows`。
 
 ## 项目结构
 
 ```
 src/music_sorter/
-├─ app.py                # 本地 HTTP 服务、后台任务管理、静态页面
+├─ app.py                # CLI 入口、AppState / JobManager、旧版 HTTP 兼容
 ├─ __main__.py           # python -m music_sorter 入口
 ├─ config.py             # 数据目录、默认配置、平台常量
-├─ rules.py              # 11 类分类规则引擎
-├─ classifier.py         # 批量分类与可选 LLM 兜底
-├─ storage.py            # CSV / JSON / 快照对比
-├─ planner.py            # 预览、执行、核对
+├─ rules.py              # 旧 11 类规则引擎
+├─ classifier.py         # 批量分类、两级词库映射与可选 LLM 兜底
+├─ taxonomy.py           # 9 大类 / 33 小类词库与旧 11 类映射
+├─ schemes.py            # 筛选条件、歌单方案、预览 / 执行 / 核对
+├─ storage.py            # CSV / JSON / 快照对比 / 备份 / 操作记录
+├─ planner.py            # 旧版预览、执行、核对逻辑
 ├─ providers/
 │  ├─ base.py
 │  ├─ qq.py              # QQ 音乐适配器（qqmusic-api-python）
 │  ├─ netease.py         # 网易云适配器（自写 weapi/eapi）
 │  └─ netease_crypto.py
+├─ ui/                   # PySide6 原生界面
+│  ├─ theme.py           # Apple 风浅色主题、图标绘制、QSS
+│  ├─ workers.py         # 后台异步任务
+│  ├─ widgets.py         # 卡片、步骤条、筛选编辑器、分段控件
+│  ├─ dialogs.py         # 歌手选择、喜欢选曲、恢复喜欢、命中查看
+│  ├─ wizard.py          # 六步整理向导
+│  ├─ pages.py           # 歌单管理 / 喜欢管理 / 分类与命名 / 设置
+│  ├─ main_window.py     # 侧边栏 + 顶栏 + 页面切换
+│  └─ entry.py           # QApplication 入口、自检 / 截图
 ├─ resources/            # 内置规则与默认配置
-└─ web/                  # 本地控制台（index.html / app.js / style.css）
+└─ web/                  # 旧版网页控制台（兼容保留）
 packaging/entry.py       # PyInstaller 入口
 MusicSorter.spec         # 单文件打包配置
 tests/                   # 单元测试与 883 回归样本
 ```
-
-## 已知限制
-
-- 两个平台都依赖非官方接口/接口库；平台改接口或触发风控时，拉取、加歌可能失败，失败原因会写入任务日志与 `apply_report.json`，不会静默丢失。
-- QQ 音乐登录态过期后需要重新扫码；扫码等待 5 分钟会自动过期并刷新二维码。
-- 首次登录与真实歌单写入需要你本人扫码并在手机上确认。
-- 不处理视频/音频文件本身，不涉及下载歌曲或版权内容，只整理歌单名称与成员。
-- 不会删除已有歌单；如需清理旧歌单请手动在 App 中操作。
 
 ## License
 

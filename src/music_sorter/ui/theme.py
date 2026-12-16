@@ -1,0 +1,524 @@
+from __future__ import annotations
+
+from PySide6.QtCore import QPointF, QRectF, Qt
+from PySide6.QtGui import (
+    QBrush, QColor, QFont, QIcon, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap,
+)
+
+# Apple-like light palette
+BG = "#f5f5f7"
+SIDEBAR_BG = "#f0f0f3"
+SURFACE = "#ffffff"
+SURFACE_ALT = "#f9f9fb"
+BORDER = "#e5e5ea"
+BORDER_STRONG = "#d2d2d7"
+TEXT = "#1d1d1f"
+TEXT_SECONDARY = "#6e6e73"
+TEXT_TERTIARY = "#8e8e93"
+ACCENT = "#0071e3"
+ACCENT_HOVER = "#0077ed"
+ACCENT_PRESSED = "#0064c9"
+ACCENT_SOFT = "#eaf3ff"
+SUCCESS = "#248a3d"
+SUCCESS_SOFT = "#e8f6ec"
+WARNING = "#b25000"
+WARNING_SOFT = "#fff3e5"
+DANGER = "#d70015"
+DANGER_SOFT = "#ffeceb"
+
+FONT_FAMILY = '"SF Pro Display", "SF Pro Text", "Segoe UI Variable", "Segoe UI", "PingFang SC", "Microsoft YaHei UI", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif'
+
+
+def font(size: int = 13, weight: int = 400, family: str | None = None) -> QFont:
+    f = QFont()
+    f.setFamilies(["SF Pro Display", "SF Pro Text", "Segoe UI Variable", "Segoe UI", "PingFang SC", "Microsoft YaHei UI", "Microsoft YaHei", "Noto Sans CJK SC"])
+    f.setPointSize(size)
+    f.setWeight(QFont.Weight(weight) if weight not in (QFont.Weight.Normal, QFont.Weight.Bold) else QFont.Weight(weight))
+    return f
+
+
+def paint_glyph(painter: QPainter, kind: str, rect: QRectF, color: QColor) -> None:
+    """在 rect 内绘制简洁的线性图标（20x20 逻辑坐标）。"""
+    painter.save()
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+    sx = rect.width() / 20.0
+    sy = rect.height() / 20.0
+    painter.translate(rect.x(), rect.y())
+    painter.scale(sx, sy)
+    pen = QPen(color, 1.8, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
+    painter.setPen(pen)
+    painter.setBrush(Qt.BrushStyle.NoBrush)
+    if kind == "wizard":
+        painter.drawEllipse(QPointF(6.0, 14.6), 2.7, 2.2)
+        painter.drawEllipse(QPointF(14.0, 12.9), 2.7, 2.2)
+        path = QPainterPath()
+        path.moveTo(8.7, 14.6)
+        path.lineTo(8.7, 5.2)
+        path.lineTo(16.7, 3.2)
+        path.lineTo(16.7, 12.9)
+        painter.drawPath(path)
+        p2 = QPainterPath()
+        p2.moveTo(8.7, 8.3)
+        p2.lineTo(16.7, 6.3)
+        painter.setPen(QPen(color, 1.5, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+        painter.drawPath(p2)
+    elif kind == "playlist":
+        for y, dot_x in ((5.5, 3.0), (10.0, 3.0), (14.5, 3.0)):
+            painter.setBrush(color)
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.drawEllipse(QPointF(dot_x, y), 1.15, 1.15)
+            painter.setPen(pen)
+            painter.drawLine(QPointF(7.0, y), QPointF(17.0, y))
+    elif kind == "like":
+        path = QPainterPath()
+        path.moveTo(10, 16.2)
+        path.cubicTo(4.0, 12.2, 2.5, 9.3, 2.5, 7.0)
+        path.cubicTo(2.5, 4.6, 4.3, 3.2, 6.4, 3.2)
+        path.cubicTo(8.0, 3.2, 9.3, 4.1, 10, 5.4)
+        path.cubicTo(10.7, 4.1, 12.0, 3.2, 13.6, 3.2)
+        path.cubicTo(15.7, 3.2, 17.5, 4.6, 17.5, 7.0)
+        path.cubicTo(17.5, 9.3, 16.0, 12.2, 10, 16.2)
+        painter.setBrush(color if color.lightness() < 180 else Qt.BrushStyle.NoBrush)
+        painter.drawPath(path)
+    elif kind == "taxonomy":
+        path = QPainterPath()
+        path.moveTo(3.0, 3.5)
+        path.lineTo(11.0, 3.5)
+        path.lineTo(17.0, 9.8)
+        path.lineTo(10.0, 16.5)
+        path.lineTo(3.0, 9.8)
+        path.closeSubpath()
+        painter.drawPath(path)
+        painter.drawEllipse(QPointF(6.8, 7.0), 1.15, 1.15)
+    elif kind == "settings":
+        painter.drawEllipse(QPointF(10, 10), 2.7, 2.7)
+        import math
+        for i in range(8):
+            ang = i * math.pi / 4
+            x1, y1 = 10 + 4.6 * math.cos(ang), 10 + 4.6 * math.sin(ang)
+            x2, y2 = 10 + 7.0 * math.cos(ang), 10 + 7.0 * math.sin(ang)
+            painter.drawLine(QPointF(x1, y1), QPointF(x2, y2))
+    elif kind == "search":
+        painter.drawEllipse(QPointF(8.5, 8.5), 5.0, 5.0)
+        painter.drawLine(QPointF(12.3, 12.3), QPointF(17.0, 17.0))
+    elif kind == "check":
+        path = QPainterPath()
+        path.moveTo(4.0, 10.3)
+        path.lineTo(8.3, 14.5)
+        path.lineTo(16.2, 5.6)
+        painter.drawPath(path)
+    elif kind == "plus":
+        painter.drawLine(QPointF(10, 4.0), QPointF(10, 16.0))
+        painter.drawLine(QPointF(4.0, 10), QPointF(16.0, 10))
+    elif kind == "folder":
+        path = QPainterPath()
+        path.moveTo(2.5, 6.0)
+        path.lineTo(8.0, 6.0)
+        path.lineTo(9.8, 8.0)
+        path.lineTo(17.5, 8.0)
+        path.lineTo(17.5, 15.5)
+        path.lineTo(2.5, 15.5)
+        path.closeSubpath()
+        painter.drawPath(path)
+    elif kind == "spark":
+        path = QPainterPath()
+        path.moveTo(10, 2.0)
+        path.lineTo(11.8, 8.2)
+        path.lineTo(18.0, 10.0)
+        path.lineTo(11.8, 11.8)
+        path.lineTo(10, 18.0)
+        path.lineTo(8.2, 11.8)
+        path.lineTo(2.0, 10.0)
+        path.lineTo(8.2, 8.2)
+        path.closeSubpath()
+        painter.drawPath(path)
+    painter.restore()
+
+
+def make_icon(kind: str, color: str = TEXT_SECONDARY, size: int = 20) -> QIcon:
+    scale = 2
+    pix = QPixmap(size * scale, size * scale)
+    pix.setDevicePixelRatio(scale)
+    pix.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(pix)
+    paint_glyph(painter, kind, QRectF(0, 0, size, size), QColor(color))
+    painter.end()
+    return QIcon(pix)
+
+
+def app_icon(size: int = 128) -> QIcon:
+    scale = 2
+    pix = QPixmap(size * scale, size * scale)
+    pix.setDevicePixelRatio(scale)
+    pix.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(pix)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+    painter.scale(scale, scale)
+    rect = QRectF(4, 4, size - 8, size - 8)
+    grad = QLinearGradient(rect.topLeft(), rect.bottomRight())
+    grad.setColorAt(0.0, QColor("#42a5ff"))
+    grad.setColorAt(1.0, QColor("#0056d6"))
+    path = QPainterPath()
+    path.addRoundedRect(rect, size * 0.235, size * 0.235)
+    painter.fillPath(path, QBrush(grad))
+    # subtle top highlight
+    painter.setPen(QPen(QColor(255, 255, 255, 50), 1.2))
+    painter.setBrush(Qt.BrushStyle.NoBrush)
+    painter.drawRoundedRect(rect.adjusted(0.8, 0.8, -0.8, -0.8), size * 0.23, size * 0.23)
+    # white note
+    painter.setPen(QPen(QColor(255, 255, 255, 245), size * 0.055, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+    s = size
+    painter.setBrush(QColor(255, 255, 255, 245))
+    painter.drawEllipse(QPointF(s * 0.37, s * 0.69), s * 0.092, s * 0.074)
+    painter.drawEllipse(QPointF(s * 0.67, s * 0.61), s * 0.092, s * 0.074)
+    npath = QPainterPath()
+    npath.moveTo(s * 0.455, s * 0.69)
+    npath.lineTo(s * 0.455, s * 0.305)
+    npath.lineTo(s * 0.755, s * 0.235)
+    npath.lineTo(s * 0.755, s * 0.61)
+    painter.setBrush(Qt.BrushStyle.NoBrush)
+    painter.drawPath(npath)
+    painter.setPen(QPen(QColor(255, 255, 255, 180), s * 0.042, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+    painter.drawLine(QPointF(s * 0.455, s * 0.43), QPointF(s * 0.755, s * 0.36))
+    painter.end()
+    return QIcon(pix)
+
+
+def build_stylesheet() -> str:
+    return f"""
+* {{
+    font-family: {FONT_FAMILY};
+    color: {TEXT};
+    outline: none;
+}}
+QMainWindow, QDialog {{
+    background: {BG};
+}}
+QWidget#appRoot, QWidget#pageRoot {{
+    background: {BG};
+}}
+QFrame#sidebar {{
+    background: {SIDEBAR_BG};
+    border-right: 1px solid #e3e3e8;
+}}
+QLabel#brandTitle {{
+    font-size: 16px;
+    font-weight: 700;
+    color: {TEXT};
+}}
+QLabel#brandSub {{
+    font-size: 11px;
+    color: {TEXT_TERTIARY};
+}}
+QLabel#pageTitle {{
+    font-size: 26px;
+    font-weight: 700;
+    color: {TEXT};
+}}
+QLabel#pageSubtitle {{
+    font-size: 13px;
+    color: {TEXT_SECONDARY};
+}}
+QLabel#sectionTitle {{
+    font-size: 16px;
+    font-weight: 600;
+    color: {TEXT};
+}}
+QLabel#cardTitle {{
+    font-size: 15px;
+    font-weight: 600;
+    color: {TEXT};
+}}
+QLabel#muted {{
+    color: {TEXT_SECONDARY};
+    font-size: 12px;
+}}
+QLabel#tinyMuted {{
+    color: {TEXT_TERTIARY};
+    font-size: 11px;
+}}
+QLabel#bigNumber {{
+    font-size: 40px;
+    font-weight: 700;
+    color: {TEXT};
+}}
+QLabel#metricNumber {{
+    font-size: 24px;
+    font-weight: 700;
+    color: {TEXT};
+}}
+QLabel#accentText {{
+    color: {ACCENT};
+    font-weight: 600;
+}}
+QLabel#dangerText {{
+    color: {DANGER};
+}}
+QLabel#successText {{
+    color: {SUCCESS};
+}}
+QLabel#warningText {{
+    color: {WARNING};
+}}
+QFrame#card, QWidget#card {{
+    background: {SURFACE};
+    border: 1px solid {BORDER};
+    border-radius: 14px;
+}}
+QFrame#softCard {{
+    background: {SURFACE_ALT};
+    border: 1px solid {BORDER};
+    border-radius: 12px;
+}}
+QFrame#banner {{
+    background: {ACCENT_SOFT};
+    border: 1px solid #cfe4ff;
+    border-radius: 12px;
+}}
+QFrame#warnBanner {{
+    background: {WARNING_SOFT};
+    border: 1px solid #ffd9b3;
+    border-radius: 12px;
+}}
+QFrame#successBanner {{
+    background: {SUCCESS_SOFT};
+    border: 1px solid #c9ead2;
+    border-radius: 12px;
+}}
+QFrame#dangerBanner {{
+    background: {DANGER_SOFT};
+    border: 1px solid #ffc9c5;
+    border-radius: 12px;
+}}
+QFrame#topBar {{
+    background: {BG};
+    border: none;
+}}
+QPushButton {{
+    border: none;
+    border-radius: 9px;
+    padding: 8px 16px;
+    font-size: 13px;
+    font-weight: 500;
+    background: #e9e9ee;
+    color: {TEXT};
+}}
+QPushButton:hover {{ background: #dfdfe6; }}
+QPushButton:pressed {{ background: #d3d3db; }}
+QPushButton:disabled {{ color: #a7a7ad; background: #f1f1f4; }}
+QPushButton#primary {{
+    background: {ACCENT};
+    color: #ffffff;
+    font-weight: 600;
+    padding: 9px 20px;
+}}
+QPushButton#primary:hover {{ background: {ACCENT_HOVER}; }}
+QPushButton#primary:pressed {{ background: {ACCENT_PRESSED}; }}
+QPushButton#primary:disabled {{ background: #b9d8fa; color: #ffffff; }}
+QPushButton#secondary {{
+    background: {SURFACE};
+    border: 1px solid {BORDER_STRONG};
+    color: {TEXT};
+    padding: 8px 16px;
+}}
+QPushButton#secondary:hover {{ background: #f6f6f8; }}
+QPushButton#secondary:disabled {{ color: #aaaab0; border-color: {BORDER}; background: #fafafc; }}
+QPushButton#ghost {{
+    background: transparent;
+    color: {ACCENT};
+    font-weight: 500;
+    padding: 6px 10px;
+}}
+QPushButton#ghost:hover {{ background: {ACCENT_SOFT}; }}
+QPushButton#ghost:disabled {{ color: #a7a7ad; background: transparent; }}
+QPushButton#danger {{
+    background: {DANGER_SOFT};
+    color: {DANGER};
+    font-weight: 600;
+    padding: 9px 18px;
+}}
+QPushButton#danger:hover {{ background: #ffdfdf; }}
+QPushButton#danger:disabled {{ background: #f5f5f7; color: #b0b0b5; }}
+QPushButton#link {{
+    background: transparent;
+    color: {ACCENT};
+    padding: 2px 4px;
+    font-weight: 500;
+}}
+QPushButton#link:hover {{ text-decoration: underline; background: transparent; }}
+QPushButton#navBtn {{
+    text-align: left;
+    padding: 9px 12px;
+    border-radius: 9px;
+    background: transparent;
+    color: #3a3a3c;
+    font-size: 13px;
+    font-weight: 500;
+}}
+QPushButton#navBtn:hover {{ background: #e5e5ea; }}
+QPushButton#navBtn:checked {{
+    background: #e2e2e8;
+    color: {TEXT};
+    font-weight: 600;
+}}
+QPushButton#segBtn {{
+    border-radius: 7px;
+    padding: 5px 14px;
+    background: transparent;
+    color: {TEXT_SECONDARY};
+    font-weight: 500;
+}}
+QPushButton#segBtn:hover {{ color: {TEXT}; }}
+QPushButton#segBtn:checked {{
+    background: {SURFACE};
+    color: {TEXT};
+    font-weight: 600;
+}}
+QFrame#segmented {{
+    background: #e7e7ec;
+    border-radius: 9px;
+}}
+QLineEdit, QPlainTextEdit, QTextEdit, QSpinBox, QDoubleSpinBox, QComboBox {{
+    background: {SURFACE};
+    border: 1px solid {BORDER_STRONG};
+    border-radius: 8px;
+    padding: 7px 10px;
+    font-size: 13px;
+    selection-background-color: #b9dcff;
+    selection-color: {TEXT};
+}}
+QLineEdit:focus, QPlainTextEdit:focus, QTextEdit:focus, QSpinBox:focus, QDoubleSpinBox:focus, QComboBox:focus {{
+    border: 1px solid {ACCENT};
+}}
+QLineEdit:disabled, QComboBox:disabled, QSpinBox:disabled, QDoubleSpinBox:disabled {{
+    background: #f4f4f6;
+    color: #9a9aa0;
+    border-color: {BORDER};
+}}
+QComboBox::drop-down {{
+    border: none;
+    width: 24px;
+}}
+QComboBox QAbstractItemView {{
+    background: {SURFACE};
+    border: 1px solid {BORDER};
+    border-radius: 8px;
+    padding: 4px;
+    selection-background-color: {ACCENT_SOFT};
+    selection-color: {TEXT};
+    outline: none;
+}}
+QCheckBox {{
+    spacing: 7px;
+    font-size: 13px;
+    color: {TEXT};
+}}
+QCheckBox::indicator {{
+    width: 17px;
+    height: 17px;
+    border-radius: 5px;
+    border: 1px solid #c7c7cc;
+    background: {SURFACE};
+}}
+QCheckBox::indicator:hover {{ border-color: {ACCENT}; }}
+QCheckBox::indicator:checked {{
+    background: {ACCENT};
+    border-color: {ACCENT};
+    image: none;
+}}
+QCheckBox::indicator:disabled {{
+    background: #ececef;
+    border-color: #d8d8dd;
+}}
+QTreeWidget, QTableWidget, QListWidget {{
+    background: {SURFACE};
+    border: none;
+    border-radius: 10px;
+    gridline-color: transparent;
+    selection-background-color: {ACCENT_SOFT};
+    selection-color: {TEXT};
+    alternate-background-color: #fafafc;
+    font-size: 13px;
+}}
+QTreeWidget::item, QListWidget::item {{
+    padding: 5px 4px;
+    border-radius: 6px;
+}}
+QTreeWidget::item:hover, QListWidget::item:hover {{ background: #f4f4f7; }}
+QTreeWidget::item:selected, QListWidget::item:selected {{
+    background: {ACCENT_SOFT};
+    color: {TEXT};
+}}
+QTableWidget::item {{
+    padding: 6px 8px;
+    border-bottom: 1px solid #f1f1f4;
+}}
+QTableWidget::item:selected {{ background: {ACCENT_SOFT}; color: {TEXT}; }}
+QHeaderView::section {{
+    background: {SURFACE};
+    color: {TEXT_TERTIARY};
+    font-size: 11px;
+    font-weight: 600;
+    border: none;
+    border-bottom: 1px solid {BORDER};
+    padding: 8px 8px;
+    text-align: left;
+}}
+QListWidget#playlistList::item {{
+    padding: 0px;
+    margin: 2px 0;
+    border-radius: 10px;
+}}
+QListWidget#playlistList::item:selected {{
+    background: {ACCENT_SOFT};
+    color: {TEXT};
+}}
+QScrollArea {{
+    background: transparent;
+    border: none;
+}}
+QScrollBar:vertical {{
+    background: transparent;
+    width: 10px;
+    margin: 2px;
+}}
+QScrollBar::handle:vertical {{
+    background: rgba(60, 60, 67, 0.26);
+    border-radius: 4px;
+    min-height: 30px;
+}}
+QScrollBar::handle:vertical:hover {{ background: rgba(60, 60, 67, 0.42); }}
+QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{ height: 0; }}
+QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {{ background: transparent; }}
+QScrollBar:horizontal {{
+    background: transparent;
+    height: 9px;
+}}
+QScrollBar::handle:horizontal {{
+    background: rgba(60, 60, 67, 0.26);
+    border-radius: 4px;
+    min-width: 30px;
+}}
+QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal {{ width: 0; }}
+QProgressBar {{
+    background: #ececf0;
+    border: none;
+    border-radius: 4px;
+    height: 8px;
+    text-align: center;
+    color: transparent;
+}}
+QProgressBar::chunk {{
+    border-radius: 4px;
+    background: {ACCENT};
+}}
+QSplitter::handle {{ background: transparent; width: 12px; }}
+QToolTip {{
+    background: #2c2c2e;
+    color: #ffffff;
+    border: none;
+    padding: 5px 8px;
+    border-radius: 6px;
+    font-size: 12px;
+}}
+"""

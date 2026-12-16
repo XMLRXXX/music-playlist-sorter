@@ -8,8 +8,8 @@ from typing import Any, Iterable
 
 from .config import app_data_dir, platform_dir
 
-SONG_FIELDS = ["歌名", "歌手", "专辑", "song_id", "mid", "song_type"]
-CLASSIFIED_FIELDS = SONG_FIELDS + ["分类"]
+SONG_FIELDS = ["歌名", "歌手", "专辑", "song_id", "mid", "song_type", "发行时间"]
+CLASSIFIED_FIELDS = SONG_FIELDS + ["分类", "大类", "小类"]
 
 
 def now_text() -> str:
@@ -68,6 +68,11 @@ def platform_paths(platform: str, data_dir: Path | None = None) -> dict[str, Pat
         "login_qr": pdir / "login_qr.png",
         "credential": pdir / "credential.json",
         "cookie": pdir / "netease_cookie.txt",
+        "schemes": pdir / "schemes.json",
+        "schemes_report": pdir / "schemes_report.json",
+        "schemes_verify": pdir / "schemes_verify.json",
+        "backups": pdir / "backups",
+        "unliked_history": pdir / "unliked_history.json",
     }
 
 
@@ -99,3 +104,33 @@ def ensure_song_columns(rows: list[dict]) -> list[dict]:
                 item[k] = str(r[k])
         out.append(item)
     return out
+
+def append_operation_log(data_dir: Path | str, platform: str, action: str, detail: dict, ok: bool = True) -> None:
+    """写入操作记录（最多保留最近 200 条），用于界面查看与恢复提示。"""
+    path = Path(data_dir) / "operation_log.json"
+    logs = read_json(path, [])
+    if not isinstance(logs, list):
+        logs = []
+    logs.append({
+        "time": now_text(),
+        "platform": platform,
+        "action": action,
+        "ok": bool(ok),
+        "detail": detail,
+    })
+    write_json(path, logs[-200:])
+
+
+def read_operation_log(data_dir: Path | str) -> list[dict]:
+    logs = read_json(Path(data_dir) / "operation_log.json", [])
+    return logs if isinstance(logs, list) else []
+
+
+def safe_filename(name: str) -> str:
+    keep = []
+    for ch in (name or ""):
+        if ch.isalnum() or ch in "-_":
+            keep.append(ch)
+        elif ch in " /\\":
+            keep.append("_")
+    return "".join(keep).strip("_")[:40] or "playlist"

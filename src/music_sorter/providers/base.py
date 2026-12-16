@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+import re
+import time
 from abc import ABC, abstractmethod
+from datetime import datetime
 from pathlib import Path
 from typing import Callable, Iterable
 
@@ -14,6 +17,7 @@ class ProviderError(RuntimeError):
 class BaseProvider(ABC):
     platform: str = ""
     display_name: str = ""
+    supports_rename: bool = False
 
     def __init__(self, data_dir: Path):
         self.data_dir = Path(data_dir)
@@ -44,7 +48,7 @@ class BaseProvider(ABC):
     @abstractmethod
     def fetch_liked_songs(self, progress: Progress | None = None,
                           cancel_check: Callable[[], bool] | None = None) -> list[dict]:
-        """返回统一歌曲行：歌名,歌手,专辑,song_id,mid,song_type。"""
+        """返回统一歌曲行：歌名,歌手,专辑,song_id,mid,song_type,发行时间。"""
 
     @abstractmethod
     def create_playlist(self, name: str) -> dict:
@@ -59,5 +63,66 @@ class BaseProvider(ABC):
     def delete_playlist(self, playlist_id: str, force: bool = False) -> dict:
         raise ProviderError("当前平台暂不支持删除歌单")
 
+    def list_tracks(self, playlist_id: str, progress: Progress | None = None,
+                    cancel_check: Callable[[], bool] | None = None) -> list[dict]:
+        """读取指定歌单内的全部曲目，字段同 fetch_liked_songs。"""
+        raise ProviderError("当前平台暂不支持读取歌单曲目")
+
+    def remove_tracks(self, playlist_id: str, rows: Iterable[dict], batch: int = 50,
+                      sleep: float = 0.5, progress: Progress | None = None,
+                      cancel_check: Callable[[], bool] | None = None) -> dict:
+        """从歌单移除曲目，返回 {submitted, ok, failed:[{歌名,歌手,原因}]}。"""
+        raise ProviderError("当前平台暂不支持移除歌单曲目")
+
+    def rename_playlist(self, playlist_id: str, new_name: str) -> dict:
+        """重命名自建歌单。"""
+        raise ProviderError("当前平台暂不支持歌单重命名")
+
+    def like_tracks(self, rows: Iterable[dict], batch: int = 50, sleep: float = 0.5,
+                    progress: Progress | None = None,
+                    cancel_check: Callable[[], bool] | None = None) -> dict:
+        """批量重新喜欢。"""
+        raise ProviderError("当前平台暂不支持重新喜欢")
+
+    def unlike_tracks(self, rows: Iterable[dict], batch: int = 50, sleep: float = 0.5,
+                      progress: Progress | None = None,
+                      cancel_check: Callable[[], bool] | None = None) -> dict:
+        """批量取消喜欢。"""
+        raise ProviderError("当前平台暂不支持取消喜欢")
+
     def close(self) -> None:
         pass
+
+def format_release_time(value) -> str:
+    """把平台返回的发行/上线时间统一成 YYYY-MM-DD（无法判断时返回纯年份或空串）。"""
+    if value is None:
+        return ""
+    if isinstance(value, (int, float)):
+        ts = float(value)
+        if ts > 1e12:
+            ts /= 1000.0
+        if ts > 0:
+            try:
+                return time.strftime("%Y-%m-%d", time.localtime(ts))
+            except Exception:
+                return ""
+        return ""
+    text = str(value).strip()
+    if not text or text in ("0", "0000-00-00"):
+        return ""
+    m = re.search(r"((?:19|20)\d{2})[-/.年](\d{1,2})[-/.月](\d{1,2})", text)
+    if m:
+        y, mo, d = int(m.group(1)), int(m.group(2)), int(m.group(3))
+        try:
+            return datetime(y, mo, d).strftime("%Y-%m-%d")
+        except ValueError:
+            return f"{y:04d}"
+    m = re.search(r"((?:19|20)\d{2})[-/.年](\d{1,2})", text)
+    if m:
+        return f"{int(m.group(1)):04d}-{int(m.group(2)):02d}"
+    m = re.search(r"(19|20)\d{2}", text)
+    if m:
+        return m.group(0)
+    if text.isdigit():
+        return format_release_time(int(text))
+    return ""
