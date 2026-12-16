@@ -60,13 +60,18 @@ def _windows_font_smoothing_text() -> str:
     if not sys.platform.startswith("win"):
         return ""
     try:
-        import ctypes
-        smoothing = ctypes.c_int(0)
-        smoothing_type = ctypes.c_int(0)
-        ctypes.windll.user32.SystemParametersInfoW(0x0042, 0, ctypes.byref(smoothing), 0)
-        ctypes.windll.user32.SystemParametersInfoW(0x200B, 0, ctypes.byref(smoothing_type), 0)
-        kind = {0: "none", 1: "standard", 2: "cleartype"}.get(int(smoothing_type.value), str(smoothing_type.value))
-        return f"windows_font_smoothing={'on' if smoothing.value else 'off'} type={kind}"
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Control Panel\Desktop") as key:
+            def _q(name: str) -> str:
+                try:
+                    return str(winreg.QueryValueEx(key, name)[0])
+                except OSError:
+                    return ""
+            smoothing = _q("FontSmoothing")
+            smoothing_type = _q("FontSmoothingType")
+        enabled = smoothing not in ("", "0")
+        kind = {"1": "standard", "2": "cleartype"}.get(smoothing_type, "unknown:" + (smoothing_type or "unset"))
+        return f"windows_font_smoothing={'on' if enabled else 'off'} type={kind}"
     except Exception as e:
         return f"windows_font_smoothing_diag_error={e}"
 

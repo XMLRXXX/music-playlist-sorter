@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.2.4
+
+修正 `--ui-diag` 的 Windows 字体平滑诊断：此前误用 `SystemParametersInfoW(0x0042)` 导致把已开启的 ClearType 误报为 `off`，现改为读取 `HKCU\Control Panel\Desktop` 的 `FontSmoothing` / `FontSmoothingType`，与 Windows 设置面板一致。字体渲染与 v2.2.3 相同。
+
 ## 2.2.3
 
 继续解决 Windows 150% 缩放下界面文字发虚/边缘发毛的问题：把字号从 pt 改为按设备像素对齐的整数 px，并提高小字对比度、去掉会让文字二次栅格化的浮层阴影。
