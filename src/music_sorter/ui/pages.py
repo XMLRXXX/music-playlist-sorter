@@ -41,6 +41,7 @@ from ..taxonomy import default_taxonomy, resolve_row_taxonomy
 # =========================================================================
 class PlaylistPage(QWidget):
     tracks_chunk = Signal(int, object)
+    play_requested = Signal(str, object, int, bool)
 
     def __init__(self, state, platform: str = "qq", parent=None):
         super().__init__(parent)
@@ -130,6 +131,7 @@ class PlaylistPage(QWidget):
         self.track_table.horizontalHeader().setSectionResizeMode(3, QHeaderView.ResizeMode.Stretch)
         self.track_table.verticalHeader().setDefaultSectionSize(36)
         self.track_table.itemChanged.connect(self._on_track_item_changed)
+        self.track_table.cellDoubleClicked.connect(self._on_track_double_clicked)
         self.track_table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         rl.addWidget(self.track_table, 1)
         splitter.addWidget(right)
@@ -263,11 +265,11 @@ class PlaylistPage(QWidget):
         self.pl_meta_label.setText(f"{count} 首 · {self._kind_text(p)}")
         kind = p.get("kind")
         if kind == "liked":
-            self.track_hint.setText("喜欢歌单为只读。需要批量取消或重新喜欢，请到「喜欢管理」。")
+            self.track_hint.setText("喜欢歌单为只读；双击任意歌曲可直接播放。需要批量取消或重新喜欢，请到「喜欢管理」。")
         elif kind == "subscribed":
-            self.track_hint.setText("收藏/订阅歌单为只读，不能添加、移除或删除。")
+            self.track_hint.setText("收藏/订阅歌单为只读，双击任意歌曲可直接播放。")
         else:
-            self.track_hint.setText("勾选左侧方框可批量移除或移动到其他歌单；操作前会自动备份当前曲目清单。")
+            self.track_hint.setText("双击任意歌曲可直接播放；勾选左侧方框可批量移除或移动到其他歌单，操作前会自动备份当前曲目清单。")
         if reload_tracks or not same:
             self._load_tracks_async(p)
 
@@ -376,6 +378,12 @@ class PlaylistPage(QWidget):
         progress = f"已读取 {shown} / {self._track_expected} 首" if self._track_expected else f"已读取 {shown} 首"
         self.track_hint.setText(f"正在读取曲目… {progress}（已显示的歌曲可以先浏览）")
 
+    def _on_track_double_clicked(self, row: int, col: int) -> None:
+        if col == 0 or row < 0 or row >= len(self.tracks) or not self.tracks:
+            return
+        liked_all = bool(self.current and self.current.get("kind") == "liked")
+        self.play_requested.emit(self.platform, list(self.tracks), int(row), liked_all)
+
     def _write_track_row(self, i: int, r: dict, checked: bool = False) -> None:
         chk = QTableWidgetItem("")
         chk.setFlags(chk.flags() | Qt.ItemFlag.ItemIsUserCheckable | Qt.ItemFlag.ItemIsEnabled)
@@ -406,11 +414,11 @@ class PlaylistPage(QWidget):
             self.pl_meta_label.setText(f"{len(self.tracks)} 首 · {self._kind_text(self.current)}")
             kind = self.current.get("kind")
             if kind == "liked":
-                self.track_hint.setText("喜欢歌单为只读。需要批量取消或重新喜欢，请到「喜欢管理」。")
+                self.track_hint.setText("喜欢歌单为只读；双击任意歌曲可直接播放。需要批量取消或重新喜欢，请到「喜欢管理」。")
             elif kind == "subscribed":
-                self.track_hint.setText("收藏/订阅歌单为只读，不能添加、移除或删除。")
+                self.track_hint.setText("收藏/订阅歌单为只读，双击任意歌曲可直接播放。")
             else:
-                self.track_hint.setText("勾选左侧方框可批量移除或移动到其他歌单；操作前会自动备份当前曲目清单。")
+                self.track_hint.setText("双击任意歌曲可直接播放；勾选左侧方框可批量移除或移动到其他歌单，操作前会自动备份当前曲目清单。")
 
     def _on_track_item_changed(self, item) -> None:
         if item.column() == 0:
@@ -743,6 +751,8 @@ class PlaylistPage(QWidget):
 # 喜欢管理
 # =========================================================================
 class LikesPage(QWidget):
+    play_requested = Signal(str, object, int, bool)
+
     def __init__(self, state, platform: str = "qq", parent=None):
         super().__init__(parent)
         self.setObjectName("pageRoot")
@@ -785,7 +795,7 @@ class LikesPage(QWidget):
         root.addLayout(bar)
 
         self.hint_label = make_label(""
-            "提示：取消喜欢会从「我喜欢的音乐」移除歌曲，不会删除平台曲库；操作前会保存快照，执行后可在「重新喜欢…」里选回来。",
+            "提示：双击任意歌曲可直接播放；取消喜欢会从「我喜欢的音乐」移除歌曲，不会删除平台曲库；操作前会保存快照，执行后可在「重新喜欢…」里选回来。",
             "tinyMuted", wrap=True)
         root.addWidget(self.hint_label)
 
@@ -801,6 +811,7 @@ class LikesPage(QWidget):
         self.table.horizontalHeader().setSectionResizeMode(3, QHeaderView.ResizeMode.Stretch)
         self.table.verticalHeader().setDefaultSectionSize(36)
         self.table.itemChanged.connect(self._on_item_changed)
+        self.table.cellDoubleClicked.connect(self._on_double_clicked)
         cl.addWidget(self.table)
         self.status_label = make_label("", "muted")
         cl.addWidget(self.status_label)
@@ -873,6 +884,11 @@ class LikesPage(QWidget):
         else:
             self.last_metric.set_value("暂无记录", "取消或恢复喜欢后会显示在这里")
         self._update_actions()
+
+    def _on_double_clicked(self, row: int, col: int) -> None:
+        if col == 0 or row < 0 or row >= len(self._filtered) or not self._filtered:
+            return
+        self.play_requested.emit(self.platform, list(self._filtered), int(row), True)
 
     def _checked_rows(self) -> list[dict]:
         out = []

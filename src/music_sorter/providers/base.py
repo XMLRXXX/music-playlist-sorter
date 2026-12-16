@@ -99,6 +99,31 @@ class BaseProvider(ABC):
         """批量取消喜欢。"""
         raise ProviderError("当前平台暂不支持取消喜欢")
 
+    # ---------------- 2.1 直接播放 / 歌词 / 评论 ----------------
+    def play_url(self, row: dict, quality: str = "standard") -> dict:
+        """获取可直接播放的音频地址与展示信息。
+
+        返回：{url, quality_label, quality_level, vip, cover_url, duration_ms, trial}
+        quality: standard / sq。平台没有对应音质时应自动降级并在 quality_label 里体现实际音质。
+        """
+        raise ProviderError("当前平台暂不支持直接播放")
+
+    def lyrics(self, row: dict) -> str:
+        """返回原始 LRC 歌词文本；没有歌词时返回空串。"""
+        return ""
+
+    def comment_count(self, row: dict) -> dict:
+        """返回 {count, display}，失败时可返回空展示，不应打断播放。"""
+        return {"count": 0, "display": ""}
+
+    def hot_comments(self, row: dict, limit: int = 20) -> list[dict]:
+        """返回热评列表 [{user, content, likes}]。"""
+        return []
+
+    def web_url(self, row: dict) -> str:
+        """歌曲对应的平台网页地址。"""
+        return ""
+
     def close(self) -> None:
         pass
 
@@ -135,3 +160,19 @@ def format_release_time(value) -> str:
     if text.isdigit():
         return format_release_time(int(text))
     return ""
+
+def format_comment_count(count) -> str:
+    """把评论数压缩成界面友好的短文本。"""
+    try:
+        n = int(count or 0)
+    except (TypeError, ValueError):
+        return ""
+    if n <= 0:
+        return ""
+    if n >= 100000:
+        return "999+"
+    if n >= 10000:
+        text = f"{n / 10000:.1f}万"
+        return text.replace(".0万", "万")
+    return str(n)
+

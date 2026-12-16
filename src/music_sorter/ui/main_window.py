@@ -8,6 +8,7 @@ from PySide6.QtWidgets import (
 
 from . import theme
 from .pages import LikesPage, PlaylistPage, SettingsPage, TaxonomyPage
+from .player import LyricsPanel, PlayerBar, PlayerController, QueuePanel
 from .widgets import SegmentedControl, hbox, make_label, vbox
 from .wizard import WizardPage
 from .workers import run_task
@@ -36,12 +37,16 @@ class MainWindow(QMainWindow):
 
         content = QWidget()
         content.setObjectName("appRoot")
+        self._content = content
         cl = QVBoxLayout(content)
         cl.setContentsMargins(0, 0, 0, 0)
         cl.setSpacing(0)
         cl.addWidget(self._build_topbar())
         self.stack = QStackedWidget()
         cl.addWidget(self.stack, 1)
+        self.player = PlayerController(state, self)
+        self.player_bar = PlayerBar(self.player)
+        cl.addWidget(self.player_bar)
         outer.addWidget(content, 1)
 
         self.wizard = WizardPage(state, self.platform)
@@ -60,6 +65,15 @@ class MainWindow(QMainWindow):
             self.stack.addWidget(page)
         self.wizard.account_changed.connect(self._update_account_pill)
         self.wizard.navigate_page.connect(self.show_page)
+        self.playlist_page.play_requested.connect(self._on_play_requested)
+        self.likes_page.play_requested.connect(self._on_play_requested)
+
+        self.lyrics_panel = LyricsPanel(self.player, self._content)
+        self.queue_panel = QueuePanel(self.player, self._content)
+        self.lyrics_panel.closed.connect(lambda: self.player_bar.set_external_toggle("lyrics", False))
+        self.queue_panel.closed.connect(lambda: self.player_bar.set_external_toggle("queue", False))
+        self.player_bar.toggle_lyrics_requested.connect(self._toggle_lyrics_panel)
+        self.player_bar.toggle_queue_requested.connect(self._toggle_queue_panel)
 
         self.nav_buttons["wizard"].setChecked(True)
         self.stack.setCurrentWidget(self.wizard)
@@ -177,6 +191,11 @@ class MainWindow(QMainWindow):
         self.playlist_page.set_platform(key)
         self.likes_page.set_platform(key)
         self.taxonomy_page.set_platform(key)
+        self.lyrics_panel.hide()
+        self.queue_panel.hide()
+        self.player_bar.set_external_toggle("lyrics", False)
+        self.player_bar.set_external_toggle("queue", False)
+        self.player.set_platform(key)
         current = self.stack.currentWidget()
         if current is not self.wizard and hasattr(current, "on_show"):
             current.on_show()
@@ -212,7 +231,57 @@ class MainWindow(QMainWindow):
     def _update_account_pill(self, st: dict) -> None:
         self._set_account_pill(st or {})
 
+    # ---------------- 播放栏 ----------------
+    def _on_play_requested(self, platform: str, rows, index: int, liked_all: bool) -> None:
+        if platform != self.platform:
+            return
+        self.player.play_queue(platform, rows, index, liked_all=liked_all)
+
+    def _place_panels(self) -> None:
+        content = getattr(self, "_content", None)
+        if content is None:
+            return
+        bar_h = self.player_bar.height() if hasattr(self, "player_bar") else 92
+        for panel in (getattr(self, "lyrics_panel", None), getattr(self, "queue_panel", None)):
+            if panel is None:
+                continue
+            x = max(8, content.width() - panel.width() - 18)
+            y = max(8, content.height() - bar_h - panel.height() - 12)
+            panel.move(x, y)
+
+    def _toggle_lyrics_panel(self) -> None:
+        show = not self.lyrics_panel.isVisible()
+        if show:
+            self.queue_panel.hide()
+            self.player_bar.set_external_toggle("queue", False)
+            self._place_panels()
+            self.lyrics_panel.show()
+            self.lyrics_panel.raise_()
+        else:
+            self.lyrics_panel.hide()
+        self.player_bar.set_external_toggle("lyrics", show)
+
+    def _toggle_queue_panel(self) -> None:
+        show = not self.queue_panel.isVisible()
+        if show:
+            self.lyrics_panel.hide()
+            self.player_bar.set_external_toggle("lyrics", False)
+            self._place_panels()
+            self.queue_panel.show()
+            self.queue_panel.raise_()
+        else:
+            self.queue_panel.hide()
+        self.player_bar.set_external_toggle("queue", show)
+
+    def resizeEvent(self, event) -> None:  # noqa: N802
+        super().resizeEvent(event)
+        self._place_panels()
+
     def closeEvent(self, event) -> None:  # noqa: N802
+        try:
+            self.player.shutdown()
+        except Exception:
+            pass
         try:
             self.wizard.flush_schemes()
         except Exception:

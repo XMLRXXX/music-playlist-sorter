@@ -38,6 +38,8 @@ hiddenimports += [
     "certifi",
     "charset_normalizer",
     "idna",
+    "PySide6.QtMultimedia",
+    "PySide6.QtNetwork",
 ]
 
 a = Analysis(

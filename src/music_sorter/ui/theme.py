@@ -144,6 +144,121 @@ def paint_glyph(painter: QPainter, kind: str, rect: QRectF, color: QColor) -> No
         path.lineTo(8.2, 8.2)
         path.closeSubpath()
         painter.drawPath(path)
+    elif kind in ("heart", "heart_outline", "heart_filled"):
+        path = QPainterPath()
+        path.moveTo(10, 16.4)
+        path.cubicTo(4.0, 12.3, 2.4, 9.4, 2.4, 7.1)
+        path.cubicTo(2.4, 4.7, 4.3, 3.2, 6.5, 3.2)
+        path.cubicTo(8.1, 3.2, 9.4, 4.1, 10, 5.5)
+        path.cubicTo(10.6, 4.1, 11.9, 3.2, 13.5, 3.2)
+        path.cubicTo(15.7, 3.2, 17.6, 4.7, 17.6, 7.1)
+        path.cubicTo(17.6, 9.4, 16.0, 12.3, 10, 16.4)
+        if kind == "heart_filled":
+            painter.setBrush(color)
+            painter.setPen(QPen(color, 1.2, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+        else:
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.drawPath(path)
+    elif kind == "shuffle":
+        p1 = QPainterPath()
+        p1.moveTo(3.0, 6.2)
+        p1.lineTo(6.2, 6.2)
+        p1.cubicTo(10.0, 6.2, 10.0, 13.8, 13.8, 13.8)
+        p1.lineTo(16.6, 13.8)
+        p2 = QPainterPath()
+        p2.moveTo(3.0, 13.8)
+        p2.lineTo(6.2, 13.8)
+        p2.cubicTo(10.0, 13.8, 10.0, 6.2, 13.8, 6.2)
+        p2.lineTo(16.6, 6.2)
+        painter.drawPath(p1)
+        painter.drawPath(p2)
+        painter.drawLine(QPointF(14.3, 3.8), QPointF(17.0, 6.2))
+        painter.drawLine(QPointF(14.3, 8.6), QPointF(17.0, 6.2))
+        painter.drawLine(QPointF(14.3, 11.4), QPointF(17.0, 13.8))
+        painter.drawLine(QPointF(14.3, 16.2), QPointF(17.0, 13.8))
+    elif kind == "prev":
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(color)
+        painter.drawRoundedRect(QRectF(4.0, 5.0, 2.0, 10.0), 1.0, 1.0)
+        tri = QPainterPath()
+        tri.moveTo(15.4, 4.7)
+        tri.lineTo(15.4, 15.3)
+        tri.lineTo(7.1, 10.0)
+        tri.closeSubpath()
+        painter.setPen(QPen(color, 1.2, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+        painter.drawPath(tri)
+    elif kind == "next":
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(color)
+        painter.drawRoundedRect(QRectF(14.0, 5.0, 2.0, 10.0), 1.0, 1.0)
+        tri = QPainterPath()
+        tri.moveTo(4.6, 4.7)
+        tri.lineTo(4.6, 15.3)
+        tri.lineTo(12.9, 10.0)
+        tri.closeSubpath()
+        painter.setPen(QPen(color, 1.2, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+        painter.drawPath(tri)
+    elif kind == "play":
+        tri = QPainterPath()
+        tri.moveTo(6.7, 4.3)
+        tri.lineTo(15.5, 10.0)
+        tri.lineTo(6.7, 15.7)
+        tri.closeSubpath()
+        painter.setBrush(color)
+        painter.setPen(QPen(color, 1.5, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+        painter.drawPath(tri)
+    elif kind == "pause":
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(color)
+        painter.drawRoundedRect(QRectF(5.7, 4.5, 3.2, 11.0), 1.4, 1.4)
+        painter.drawRoundedRect(QRectF(11.1, 4.5, 3.2, 11.0), 1.4, 1.4)
+    elif kind in ("volume", "mute"):
+        sp = QPainterPath()
+        sp.moveTo(2.6, 8.0)
+        sp.lineTo(5.8, 8.0)
+        sp.lineTo(9.6, 4.8)
+        sp.lineTo(9.6, 15.2)
+        sp.lineTo(5.8, 12.0)
+        sp.lineTo(2.6, 12.0)
+        sp.closeSubpath()
+        painter.setBrush(color)
+        painter.drawPath(sp)
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        if kind == "volume":
+            painter.drawArc(QRectF(8.2, 6.7, 6.3, 6.6), -55 * 16, 110 * 16)
+            painter.drawArc(QRectF(7.4, 4.4, 10.6, 11.2), -45 * 16, 90 * 16)
+        else:
+            painter.drawLine(QPointF(12.4, 8.0), QPointF(16.8, 12.4))
+            painter.drawLine(QPointF(16.8, 8.0), QPointF(12.4, 12.4))
+    elif kind == "more":
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(color)
+        for cx in (4.6, 10.0, 15.4):
+            painter.drawEllipse(QPointF(cx, 10.0), 1.35, 1.35)
+    elif kind == "comment":
+        path = QPainterPath()
+        path.addRoundedRect(QRectF(2.8, 4.0, 14.4, 10.2), 3.2, 3.2)
+        path.moveTo(6.3, 14.0)
+        path.lineTo(5.0, 17.0)
+        path.lineTo(9.2, 14.0)
+        painter.drawPath(path)
+    elif kind == "queue":
+        for y in (6.0, 10.0, 14.0):
+            painter.drawLine(QPointF(3.5, y), QPointF(12.6, y))
+        tri = QPainterPath()
+        tri.moveTo(14.0, 4.8)
+        tri.lineTo(17.5, 6.9)
+        tri.lineTo(14.0, 9.0)
+        tri.closeSubpath()
+        painter.setBrush(color)
+        painter.drawPath(tri)
+    elif kind == "sound":
+        painter.setPen(QPen(color, 2.6, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+        for x, y1, y2 in ((4.4, 8.0, 12.5), (7.9, 4.5, 15.5), (11.4, 6.5, 13.5), (14.9, 3.2, 16.8)):
+            painter.drawLine(QPointF(x, y1), QPointF(x, y2))
+    elif kind == "close":
+        painter.drawLine(QPointF(5.2, 5.2), QPointF(14.8, 14.8))
+        painter.drawLine(QPointF(14.8, 5.2), QPointF(5.2, 14.8))
     painter.restore()
 
 
@@ -559,4 +674,213 @@ QToolTip {{
     border-radius: 6px;
     font-size: 9pt;
 }}
+
+/* ---------- 2.1 底部播放栏 / 歌词 / 队列 ---------- */
+QFrame#playerBar {{
+    background: #fcfcfd;
+    border-top: 1px solid #e3e3e8;
+}}
+QLabel#playerTitle {{
+    font-size: 10pt;
+    font-weight: 600;
+    color: {TEXT};
+    background: transparent;
+}}
+QLabel#vipBadge {{
+    font-size: 8pt;
+    font-weight: 700;
+    color: #b25000;
+    background: #fff5e6;
+    border: 1px solid #f0c58f;
+    border-radius: 4px;
+    padding: 1px 4px;
+}}
+QLabel#timeLabel {{
+    font-size: 9pt;
+    color: {TEXT_TERTIARY};
+    background: transparent;
+}}
+QPushButton#playerIconBtn {{
+    background: transparent;
+    border-radius: 16px;
+    padding: 0px;
+    min-width: 30px;
+    max-width: 30px;
+    min-height: 30px;
+    max-height: 30px;
+}}
+QPushButton#playerIconBtn:hover {{ background: #ececf0; }}
+QPushButton#playerIconBtn:pressed {{ background: #e0e0e6; }}
+QPushButton#playerIconBtn:checked {{ background: {ACCENT_SOFT}; }}
+QPushButton#playerIconBtn:disabled {{ background: transparent; }}
+QPushButton#playerMiniBtn {{
+    background: transparent;
+    border-radius: 8px;
+    padding: 2px 6px;
+    min-height: 26px;
+    max-height: 26px;
+    font-size: 9pt;
+    color: {TEXT_SECONDARY};
+    text-align: left;
+}}
+QPushButton#playerMiniBtn:hover {{ background: #f0f0f4; color: {TEXT}; }}
+QPushButton#playerMiniBtn:disabled {{ background: transparent; }}
+QPushButton#playBtn {{
+    background: {ACCENT};
+    border-radius: 22px;
+    padding: 0px;
+    min-width: 44px;
+    max-width: 44px;
+    min-height: 44px;
+    max-height: 44px;
+}}
+QPushButton#playBtn:hover {{ background: {ACCENT_HOVER}; }}
+QPushButton#playBtn:pressed {{ background: {ACCENT_PRESSED}; }}
+QPushButton#playBtn:disabled {{ background: #d2d2d7; }}
+QPushButton#qualityBtn {{
+    background: #f0f0f4;
+    color: {TEXT_SECONDARY};
+    border-radius: 8px;
+    padding: 4px 8px;
+    min-width: 34px;
+    max-width: 42px;
+    min-height: 26px;
+    max-height: 26px;
+    font-size: 9pt;
+    font-weight: 700;
+}}
+QPushButton#qualityBtn:hover {{ background: #e6e6ec; }}
+QPushButton#qualityBtn:checked {{ background: {ACCENT_SOFT}; color: {ACCENT}; }}
+QPushButton#lyricsBtn {{
+    background: transparent;
+    color: {TEXT_SECONDARY};
+    border-radius: 9px;
+    padding: 0px;
+    min-width: 30px;
+    max-width: 30px;
+    min-height: 28px;
+    max-height: 28px;
+    font-size: 10pt;
+    font-weight: 700;
+}}
+QPushButton#lyricsBtn:hover {{ background: #ececf0; color: {TEXT}; }}
+QPushButton#lyricsBtn:checked {{ background: {ACCENT_SOFT}; color: {ACCENT}; }}
+QFrame#playerSep {{
+    background: #e3e3e8;
+    border: none;
+    min-width: 1px;
+    max-width: 1px;
+    min-height: 22px;
+    max-height: 22px;
+}}
+QSlider#seekSlider::groove:horizontal {{
+    height: 4px;
+    background: #e5e5ea;
+    border-radius: 2px;
+}}
+QSlider#seekSlider::sub-page:horizontal {{
+    height: 4px;
+    background: {ACCENT};
+    border-radius: 2px;
+}}
+QSlider#seekSlider::add-page:horizontal {{
+    height: 4px;
+    background: #e5e5ea;
+    border-radius: 2px;
+}}
+QSlider#seekSlider::handle:horizontal {{
+    width: 12px;
+    height: 12px;
+    margin: -4px 0;
+    border-radius: 6px;
+    background: {ACCENT};
+    border: 2px solid #ffffff;
+}}
+QSlider#seekSlider::handle:horizontal:hover {{ background: {ACCENT_HOVER}; }}
+QSlider#seekSlider:disabled::sub-page:horizontal {{ background: #c7c7cc; }}
+QSlider#seekSlider::handle:horizontal:disabled {{ background: #c7c7cc; border: 2px solid #f2f2f5; }}
+QSlider#volumeSlider::groove:horizontal {{
+    height: 3px;
+    background: #e2e2e7;
+    border-radius: 2px;
+}}
+QSlider#volumeSlider::sub-page:horizontal {{
+    height: 3px;
+    background: #8e8e93;
+    border-radius: 2px;
+}}
+QSlider#volumeSlider::handle:horizontal {{
+    width: 10px;
+    height: 10px;
+    margin: -4px 0;
+    border-radius: 5px;
+    background: #ffffff;
+    border: 1px solid #b8b8be;
+}}
+QMenu {{
+    background: {SURFACE};
+    border: 1px solid {BORDER};
+    border-radius: 10px;
+    padding: 5px;
+}}
+QMenu::item {{
+    padding: 7px 22px 7px 12px;
+    border-radius: 6px;
+    font-size: 10pt;
+    color: {TEXT};
+}}
+QMenu::item:selected {{ background: {ACCENT_SOFT}; color: {TEXT}; }}
+QFrame#lyricsPanel, QFrame#queuePanel {{
+    background: #ffffff;
+    border: 1px solid {BORDER};
+    border-radius: 16px;
+}}
+QLabel#panelTitle {{
+    font-size: 11pt;
+    font-weight: 700;
+    color: {TEXT};
+    background: transparent;
+}}
+QLabel#panelSub {{
+    font-size: 9pt;
+    color: {TEXT_TERTIARY};
+    background: transparent;
+}}
+QPushButton#panelClose {{
+    background: transparent;
+    border-radius: 12px;
+    padding: 0px;
+    min-width: 24px;
+    max-width: 24px;
+    min-height: 24px;
+    max-height: 24px;
+}}
+QPushButton#panelClose:hover {{ background: #f0f0f4; }}
+QListWidget#lyricsList, QListWidget#queueList {{
+    background: transparent;
+    border: none;
+    outline: none;
+}}
+QListWidget#lyricsList::item {{
+    padding: 6px 10px;
+    border-radius: 8px;
+    color: {TEXT_TERTIARY};
+}}
+QListWidget#lyricsList::item:hover {{ background: #f6f6f8; }}
+QListWidget#lyricsList::item:selected {{ background: transparent; color: {ACCENT}; }}
+QListWidget#queueList::item {{
+    padding: 8px 10px;
+    border-radius: 8px;
+    color: {TEXT};
+}}
+QListWidget#queueList::item:selected {{ background: {ACCENT_SOFT}; color: {TEXT}; }}
+QDialog#commentsDialog {{
+    background: {SURFACE};
+}}
+QTextBrowser#commentsView {{
+    background: transparent;
+    border: none;
+    font-size: 10pt;
+}}
+
 """

@@ -1,0 +1,1748 @@
+from __future__ import annotations
+
+import html as html_mod
+import os
+import random
+import re
+import time
+from bisect import bisect_right
+from urllib.parse import urlparse
+
+import requests
+from PySide6.QtCore import QObject, QPoint, QRectF, QSize, Qt, QTimer, QUrl, Signal
+from PySide6.QtGui import (
+    QColor, QDesktopServices, QFontMetrics, QGuiApplication, QLinearGradient,
+    QPainter, QPainterPath, QPixmap,
+)
+from PySide6.QtWidgets import (
+    QAbstractItemView, QDialog, QFrame, QGraphicsDropShadowEffect, QHBoxLayout, QLabel,
+    QListWidget, QListWidgetItem, QMenu, QMessageBox, QPushButton, QSizePolicy,
+    QSlider, QTextBrowser, QToolTip, QVBoxLayout, QWidget,
+)
+
+from . import theme
+from .widgets import make_label, secondary_button
+from .workers import run_task
+from ..config import load_config, save_config
+from ..providers.base import format_comment_count
+from ..storage import read_csv, song_key
+
+try:
+    from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
+    MULTIMEDIA_AVAILABLE = True
+except Exception:  # pragma: no cover - 缺少 QtMultimedia 时界面仍可打开，只禁用播放
+    QAudioOutput = None
+    QMediaPlayer = None
+    MULTIMEDIA_AVAILABLE = False
+
+
+# =========================================================================
+# 纯函数工具
+# =========================================================================
+_LRC_TIME_RE = re.compile(r"\[(\d{1,3}):(\d{1,2})(?:[.:](\d{1,3}))?\]")
+_LRC_TAG_RE = re.compile(r"<[^>]+>")
+
+
+def format_time(ms) -> str:
+    try:
+        total = max(0, int(float(ms or 0) // 1000))
+    except (TypeError, ValueError):
+        total = 0
+    return f"{total // 60:02d}:{total % 60:02d}"
+
+
+def parse_lrc(text: str) -> list[tuple[int, str]]:
+    """把 LRC 歌词解析成按时间排序的 [(毫秒, 文本)]。"""
+    if not text:
+        return []
+    entries: list[tuple[int, str]] = []
+    raw_text = str(text).replace("\r\n", "\n").replace("\r", "\n")
+    for raw in raw_text.split("\n"):
+        line = raw.strip()
+        if not line:
+            continue
+        matches = list(_LRC_TIME_RE.finditer(line))
+        if not matches:
+            continue
+        lyric = _LRC_TIME_RE.sub("", line)
+        lyric = _LRC_TAG_RE.sub("", lyric).strip()
+        if not lyric:
+            continue
+        for m in matches:
+            mm = int(m.group(1))
+            ss = int(m.group(2))
+            frac = m.group(3) or "0"
+            if len(frac) == 1:
+                ms = int(frac) * 100
+            elif len(frac) == 2:
+                ms = int(frac) * 10
+            else:
+                ms = int(frac[:3])
+            entries.append((mm * 60000 + ss * 1000 + ms, lyric))
+    entries.sort(key=lambda x: x[0])
+    out: list[tuple[int, str]] = []
+    for item in entries:
+        if out and out[-1] == item:
+            continue
+        out.append(item)
+    return out
+
+
+def _rounded_cover(src: QPixmap | None, size: int = 52, radius: int = 10, dpr: float = 1.0) -> QPixmap:
+    dpr = max(1.0, float(dpr or 1.0))
+    w = int(round(size * dpr))
+    h = w
+    out = QPixmap(w, h)
+    out.fill(Qt.GlobalColor.transparent)
+    p = QPainter(out)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+    p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+    path = QPainterPath()
+    path.addRoundedRect(QRectF(0, 0, w, h), radius * dpr, radius * dpr)
+    p.setClipPath(path)
+    if src is not None and not src.isNull():
+        sw, sh = max(1, src.width()), max(1, src.height())
+        scale = max(w / sw, h / sh)
+        dw, dh = sw * scale, sh * scale
+        p.drawPixmap(QRectF((w - dw) / 2, (h - dh) / 2, dw, dh), src, QRectF(0, 0, sw, sh))
+    else:
+        grad = QLinearGradient(0, 0, w, h)
+        grad.setColorAt(0.0, QColor("#eaf3ff"))
+        grad.setColorAt(1.0, QColor("#d6e5fb"))
+        p.fillRect(0, 0, w, h, grad)
+        gsize = w * 0.54
+        theme.paint_glyph(p, "wizard", QRectF((w - gsize) / 2, (h - gsize) / 2, gsize, gsize), QColor("#8ab4ee"))
+    p.end()
+    out.setDevicePixelRatio(dpr)
+    return out
+
+
+class ElidedLabel(QLabel):
+    """自动省略过长的文本，同时保留完整文本在 tooltip 里。"""
+
+    def __init__(self, text: str = "", parent=None, mode=Qt.TextElideMode.ElideRight):
+        super().__init__(parent)
+        self._full_text = str(text or "")
+        self._mode = mode
+        self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
+        self.setMinimumWidth(0)
+        self._apply()
+
+    def set_full_text(self, text: str) -> None:
+        self._full_text = str(text or "")
+        self.setToolTip(self._full_text)
+        self.updateGeometry()
+        self._apply()
+
+    def full_text(self) -> str:
+        return self._full_text
+
+    def sizeHint(self) -> QSize:  # noqa: N802
+        fm = self.fontMetrics()
+        ideal = min(232, fm.horizontalAdvance(self._full_text) + 4)
+        return QSize(max(20, ideal), super().sizeHint().height())
+
+    def minimumSizeHint(self) -> QSize:  # noqa: N802
+        return QSize(20, super().minimumSizeHint().height())
+
+    def resizeEvent(self, event) -> None:  # noqa: N802
+        super().resizeEvent(event)
+        self._apply()
+
+    def _apply(self) -> None:
+        fm = self.fontMetrics()
+        width = max(0, self.width() - 2)
+        if width > 0:
+            self.setText(fm.elidedText(self._full_text, self._mode, width))
+        else:
+            self.setText(self._full_text)
+
+
+class SeekSlider(QSlider):
+    """支持点击任意位置直接跳转的进度条。"""
+
+    def __init__(self, parent=None):
+        super().__init__(Qt.Orientation.Horizontal, parent)
+        self.setObjectName("seekSlider")
+        self.setRange(0, 0)
+        self.setSingleStep(1000)
+        self.setPageStep(10000)
+        self.setFixedHeight(20)
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+
+    def _set_from_x(self, x: float) -> None:
+        span_value = self.maximum() - self.minimum()
+        if span_value <= 0:
+            return
+        usable = max(1.0, self.width() - 14.0)
+        ratio = (float(x) - 7.0) / usable
+        ratio = min(1.0, max(0.0, ratio))
+        value = int(self.minimum() + ratio * span_value)
+        self.setValue(value)
+        self.sliderMoved.emit(value)
+
+    def mousePressEvent(self, event) -> None:  # noqa: N802
+        if event.button() == Qt.MouseButton.LeftButton and self.maximum() > self.minimum():
+            self.setSliderDown(True)
+            self._set_from_x(event.position().x())
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event) -> None:  # noqa: N802
+        if self.isSliderDown():
+            self._set_from_x(event.position().x())
+            event.accept()
+            return
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event) -> None:  # noqa: N802
+        if self.isSliderDown() and event.button() == Qt.MouseButton.LeftButton:
+            self._set_from_x(event.position().x())
+            self.setSliderDown(False)
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
+
+
+# =========================================================================
+# 播放控制器
+# =========================================================================
+class PlayerController(QObject):
+    track_changed = Signal(object)
+    playback_changed = Signal(bool)
+    loading_changed = Signal(bool)
+    position_changed = Signal(int, int)
+    volume_changed = Signal(int)
+    quality_changed = Signal(str, str)
+    liked_changed = Signal(bool)
+    comments_ready = Signal(object)
+    cover_changed = Signal(object)
+    lyrics_loaded = Signal(object)
+    queue_changed = Signal(object)
+    shuffle_changed = Signal(bool)
+    message = Signal(str)
+    error = Signal(str)
+
+    def __init__(self, state, parent=None):
+        super().__init__(parent)
+        self.state = state
+        self.platform = "qq"
+        self.queue: list[dict] = []
+        self.index = -1
+        self._liked_all = False
+        self.quality_mode = "standard"
+        self.shuffle = False
+        self._shuffle_history: list[int] = []
+        self._resolve_token = 0
+        self._current_row: dict | None = None
+        self._info: dict | None = None
+        self._loading = False
+        self._pending_autoplay = True
+        self._resume_ms = 0
+        self._duration_ms = 0
+        self._player = None
+        self._audio = None
+        self._fallback_for_token = -1
+        self._like_busy = False
+        self._last_volume = 70
+        self._volume = 70
+        self._liked_sets: dict[str, set[str]] = {}
+        self._lyrics_cache: dict[tuple, list] = {}
+        self._comment_cache: dict[tuple, dict] = {}
+        self._info_cache: dict[tuple, tuple] = {}
+        self._cover_cache: dict[str, QPixmap] = {}
+        self._tasks = set()
+
+        cfg = {}
+        try:
+            cfg = load_config(state.data_dir) or {}
+        except Exception:
+            cfg = {}
+        player_cfg = cfg.get("player") if isinstance(cfg.get("player"), dict) else {}
+        if str(player_cfg.get("quality") or "").lower() == "sq":
+            self.quality_mode = "sq"
+        self.shuffle = bool(player_cfg.get("shuffle", False))
+        try:
+            self._volume = int(player_cfg.get("volume", 70))
+        except (TypeError, ValueError):
+            self._volume = 70
+        self._volume = max(0, min(100, self._volume))
+        self._last_volume = self._volume or 70
+        self._save_timer = QTimer(self)
+        self._save_timer.setSingleShot(True)
+        self._save_timer.timeout.connect(self._write_settings)
+
+    # ---------- 基础状态 ----------
+    def current_row(self) -> dict | None:
+        return self._current_row
+
+    def current_info(self) -> dict | None:
+        return self._info
+
+    def volume(self) -> int:
+        return int(self._volume)
+
+    def provider(self):
+        return self.state.platform(self.platform)
+
+    def _ensure_player(self) -> bool:
+        if self._player is not None:
+            return True
+        if not MULTIMEDIA_AVAILABLE or QMediaPlayer is None or QAudioOutput is None:
+            return False
+        self._audio = QAudioOutput(self)
+        self._audio.setVolume(self._volume / 100.0)
+        self._player = QMediaPlayer(self)
+        self._player.setAudioOutput(self._audio)
+        self._player.positionChanged.connect(self._on_player_position)
+        self._player.durationChanged.connect(self._on_player_duration)
+        self._player.playbackStateChanged.connect(self._on_playback_state)
+        self._player.mediaStatusChanged.connect(self._on_media_status)
+        self._player.errorOccurred.connect(self._on_player_error)
+        return True
+
+    # ---------- 配置 ----------
+    def _save_settings_later(self) -> None:
+        try:
+            self._save_timer.start(400)
+        except Exception:
+            pass
+
+    def _write_settings(self) -> None:
+        try:
+            cfg = load_config(self.state.data_dir) or {}
+            cfg["player"] = {
+                "quality": self.quality_mode,
+                "shuffle": bool(self.shuffle),
+                "volume": int(self._volume),
+            }
+            save_config(cfg, self.state.data_dir)
+        except Exception:
+            pass
+
+    # ---------- 平台与队列 ----------
+    def set_platform(self, platform: str) -> None:
+        platform = str(platform or "qq")
+        if platform == self.platform and not self.queue and self._current_row is None:
+            return
+        self.platform = platform
+        self.stop()
+        self.queue = []
+        self.index = -1
+        self._current_row = None
+        self._info = None
+        self._liked_all = False
+        self._shuffle_history = []
+        self._duration_ms = 0
+        self._resume_ms = 0
+        self.queue_changed.emit([])
+        self.track_changed.emit(None)
+        self.position_changed.emit(0, 0)
+        self.comments_ready.emit({"count": 0, "display": "", "loading": False})
+        self.cover_changed.emit(None)
+        self.liked_changed.emit(False)
+        self.quality_changed.emit(self.quality_mode, "")
+        self.shuffle_changed.emit(self.shuffle)
+        self.playback_changed.emit(False)
+
+    def play_queue(self, platform: str, rows, index: int, liked_all: bool = False) -> None:
+        rows_list = [dict(r) for r in (rows or []) if isinstance(r, dict)]
+        try:
+            idx = int(index)
+        except (TypeError, ValueError):
+            return
+        if not rows_list or idx < 0 or idx >= len(rows_list):
+            return
+        self.platform = str(platform or self.platform)
+        self.stop()
+        self.queue = rows_list
+        self.index = idx
+        self._liked_all = bool(liked_all)
+        if liked_all:
+            self._liked_set(self.platform).update(song_key(r) for r in rows_list)
+        self._shuffle_history = []
+        self.queue_changed.emit(list(self.queue))
+        self._load_current(autoplay=True, resume_ms=0)
+
+    def play_index(self, index: int, autoplay: bool = True) -> None:
+        try:
+            idx = int(index)
+        except (TypeError, ValueError):
+            return
+        if 0 <= idx < len(self.queue):
+            if self.shuffle and self.index != idx and self.index >= 0:
+                self._shuffle_history.append(self.index)
+            self.index = idx
+            self._load_current(autoplay=autoplay, resume_ms=0)
+
+    def next(self) -> None:
+        if not self.queue:
+            return
+        if self.shuffle and len(self.queue) > 1:
+            choices = [i for i in range(len(self.queue)) if i != self.index]
+            nxt = random.choice(choices)
+        else:
+            nxt = (self.index + 1) % len(self.queue)
+        if self.shuffle and self.index >= 0:
+            self._shuffle_history.append(self.index)
+        self.index = nxt
+        self._load_current(autoplay=True, resume_ms=0)
+
+    def previous(self) -> None:
+        if not self.queue:
+            return
+        if self.shuffle and self._shuffle_history:
+            prev = self._shuffle_history.pop()
+        else:
+            prev = (self.index - 1) % len(self.queue)
+        self.index = prev
+        self._load_current(autoplay=True, resume_ms=0)
+
+    # ---------- 播放 ----------
+    def _load_current(self, autoplay: bool = True, resume_ms: int = 0) -> None:
+        if self.index < 0 or self.index >= len(self.queue):
+            return
+        row = dict(self.queue[self.index])
+        self._current_row = row
+        self._resolve_token += 1
+        token = self._resolve_token
+        self._info = None
+        self._pending_autoplay = bool(autoplay)
+        self._resume_ms = max(0, int(resume_ms or 0))
+        self._duration_ms = 0
+        self._fallback_for_token = -1
+        self._loading = True
+        platform = self.platform
+        quality = self.quality_mode
+        provider = self.state.platform(platform)
+        key = song_key(row)
+
+        self.track_changed.emit({
+            "row": row, "index": self.index, "total": len(self.queue),
+            "loading": True, "quality_mode": quality, "platform": platform,
+        })
+        self.loading_changed.emit(True)
+        self.cover_changed.emit(None)
+        self.liked_changed.emit(self.is_liked(row))
+        self.comments_ready.emit({"count": 0, "display": "", "loading": True})
+        self.quality_changed.emit(quality, "")
+        self.position_changed.emit(self._resume_ms, 0)
+
+        info_key = (platform, key, quality)
+        cached_info = self._info_cache.get(info_key)
+        if cached_info and time.time() - cached_info[0] < 600:
+            self._on_info_ready(token, row, platform, dict(cached_info[1]))
+        else:
+            def work(_log):
+                return provider.play_url(row, quality=quality)
+
+            def done(info):
+                if token != self._resolve_token:
+                    return
+                if isinstance(info, dict):
+                    self._info_cache[info_key] = (time.time(), dict(info))
+                self._on_info_ready(token, row, platform, info)
+
+            def failed(msg):
+                if token != self._resolve_token:
+                    return
+                self._loading = False
+                self.loading_changed.emit(False)
+                if self._player is not None:
+                    try:
+                        self._player.stop()
+                    except Exception:
+                        pass
+                self.error.emit(str(msg))
+
+            run_task(self, work, done, failed)
+
+        # 歌词异步加载
+        lyr_key = (platform, key)
+        if lyr_key in self._lyrics_cache:
+            self.lyrics_loaded.emit(list(self._lyrics_cache[lyr_key]))
+        else:
+            def lwork(_log):
+                return parse_lrc(provider.lyrics(row))
+
+            def ldone(entries):
+                if token != self._resolve_token:
+                    return
+                entries = list(entries or [])
+                self._lyrics_cache[lyr_key] = entries
+                self.lyrics_loaded.emit(entries)
+
+            def lfailed(_msg):
+                if token != self._resolve_token:
+                    return
+                self._lyrics_cache[lyr_key] = []
+                self.lyrics_loaded.emit([])
+
+            run_task(self, lwork, ldone, lfailed)
+
+        # 评论数异步加载
+        if info_key + ("comments",) in self._comment_cache:
+            payload = dict(self._comment_cache[info_key + ("comments",)])
+            payload["loading"] = False
+            self.comments_ready.emit(payload)
+        else:
+            def cwork(_log):
+                return provider.comment_count(row)
+
+            def cdone(res):
+                if token != self._resolve_token:
+                    return
+                payload = dict(res or {})
+                payload.setdefault("count", 0)
+                payload.setdefault("display", format_comment_count(payload.get("count", 0)))
+                self._comment_cache[info_key + ("comments",)] = dict(payload)
+                payload["loading"] = False
+                self.comments_ready.emit(payload)
+
+            def cfailed(_msg):
+                if token != self._resolve_token:
+                    return
+                self.comments_ready.emit({"count": 0, "display": "", "loading": False})
+
+            run_task(self, cwork, cdone, cfailed)
+
+    def _on_info_ready(self, token: int, row: dict, platform: str, info) -> None:
+        if token != self._resolve_token:
+            return
+        if not isinstance(info, dict) or not info.get("url"):
+            self._loading = False
+            self.loading_changed.emit(False)
+            self.error.emit("没有获取到可播放的音频地址")
+            return
+        self._info = dict(info)
+        self._loading = False
+        self.loading_changed.emit(False)
+        try:
+            self._duration_ms = int(info.get("duration_ms") or 0)
+        except (TypeError, ValueError):
+            self._duration_ms = 0
+        quality_label = str(info.get("quality_label") or "")
+        self.quality_changed.emit(self.quality_mode, quality_label)
+        self.track_changed.emit({
+            "row": row, "index": self.index, "total": len(self.queue),
+            "loading": False, "quality_mode": self.quality_mode, "platform": platform,
+            "vip": bool(info.get("vip")), "trial": bool(info.get("trial")),
+            "quality_label": quality_label, "duration_ms": self._duration_ms,
+        })
+        if self.quality_mode == "sq" and quality_label and quality_label != "SQ":
+            self.message.emit(f"当前歌曲没有可用的 SQ 音质，已自动降级为 {quality_label} 播放")
+
+        cover_url = str(info.get("cover_url") or "")
+        if cover_url:
+            if cover_url in self._cover_cache:
+                self.cover_changed.emit(self._cover_cache[cover_url])
+            else:
+                referer = "https://y.qq.com/" if platform == "qq" else "https://music.163.com/"
+
+                def cover_work(_log):
+                    resp = requests.get(cover_url, timeout=8, headers={"User-Agent": "Mozilla/5.0", "Referer": referer})
+                    resp.raise_for_status()
+                    return resp.content if len(resp.content) > 100 else b""
+
+                def cover_done(data):
+                    if token != self._resolve_token or not data:
+                        return
+                    pix = QPixmap()
+                    if pix.loadFromData(data):
+                        self._cover_cache[cover_url] = pix
+                        self.cover_changed.emit(pix)
+
+                run_task(self, cover_work, cover_done, lambda _msg: None)
+        else:
+            self.cover_changed.emit(None)
+
+        if not self._ensure_player():
+            self.error.emit("当前环境缺少音频播放组件（QtMultimedia），无法播放")
+            return
+
+        cache_path = self._cache_path(info, row, platform, self.quality_mode)
+        try:
+            use_cache = cache_path.exists() and cache_path.stat().st_size > 100 * 1024
+        except Exception:
+            use_cache = False
+        source = QUrl.fromLocalFile(str(cache_path)) if use_cache else QUrl(str(info["url"]))
+        try:
+            if self._duration_ms > 0:
+                self._resume_ms = min(self._resume_ms, self._duration_ms)
+            self._player.setSource(source)
+            if self._pending_autoplay:
+                self._player.play()
+            self.position_changed.emit(self._resume_ms, self._duration_ms)
+        except Exception as e:  # noqa: BLE001
+            self.error.emit(f"播放器启动失败：{e}")
+
+    def toggle_play(self) -> None:
+        if not self.queue or self.index < 0:
+            return
+        if self._player is None or self._info is None or not self._player.source().isValid():
+            self._load_current(autoplay=True, resume_ms=0)
+            return
+        if self._player.playbackState() == QMediaPlayer.PlaybackState.PlayingState:
+            self._player.pause()
+        else:
+            self._player.play()
+
+    def stop(self) -> None:
+        self._resolve_token += 1
+        self._loading = False
+        self.loading_changed.emit(False)
+        if self._player is not None:
+            try:
+                self._player.stop()
+                self._player.setSource(QUrl())
+            except Exception:
+                pass
+        self._resume_ms = 0
+        self.playback_changed.emit(False)
+
+    def seek(self, ms: int) -> None:
+        if self._player is None or not self._player.source().isValid():
+            return
+        try:
+            self._player.setPosition(max(0, int(ms)))
+        except Exception:
+            pass
+
+    def set_volume(self, value: int) -> None:
+        try:
+            v = max(0, min(100, int(value)))
+        except (TypeError, ValueError):
+            v = 0
+        self._volume = v
+        if v > 0:
+            self._last_volume = v
+        if self._audio is not None:
+            self._audio.setVolume(v / 100.0)
+        self.volume_changed.emit(v)
+        self._save_settings_later()
+
+    def toggle_mute(self) -> None:
+        if self._volume > 0:
+            self.set_volume(0)
+        else:
+            self.set_volume(self._last_volume or 70)
+
+    def set_shuffle(self, enabled: bool) -> None:
+        enabled = bool(enabled)
+        if enabled == self.shuffle:
+            self.shuffle_changed.emit(self.shuffle)
+            return
+        self.shuffle = enabled
+        self._shuffle_history = []
+        self.shuffle_changed.emit(self.shuffle)
+        self._save_settings_later()
+
+    def set_quality(self, mode: str) -> None:
+        mode = "sq" if str(mode).lower() == "sq" else "standard"
+        if mode == self.quality_mode:
+            self.quality_changed.emit(self.quality_mode, str((self._info or {}).get("quality_label") or ""))
+            return
+        self.quality_mode = mode
+        self._save_settings_later()
+        self.quality_changed.emit(self.quality_mode, "")
+        if self._current_row is not None and self.index >= 0:
+            was_playing = False
+            pos = 0
+            if self._player is not None:
+                try:
+                    was_playing = self._player.playbackState() == QMediaPlayer.PlaybackState.PlayingState
+                    pos = int(self._player.position() or 0)
+                except Exception:
+                    was_playing, pos = False, 0
+            self._load_current(autoplay=was_playing, resume_ms=pos)
+
+    # ---------- 媒体信号 ----------
+    def _on_player_position(self, ms) -> None:
+        total = 0
+        if self._player is not None:
+            try:
+                total = int(self._player.duration() or 0)
+            except Exception:
+                total = 0
+        if total <= 0:
+            total = self._duration_ms
+        self.position_changed.emit(int(ms or 0), max(0, total))
+
+    def _on_player_duration(self, dur) -> None:
+        try:
+            d = int(dur or 0)
+        except (TypeError, ValueError):
+            d = 0
+        if d > 0:
+            self._duration_ms = d
+            pos = 0
+            if self._player is not None:
+                try:
+                    pos = int(self._player.position() or 0)
+                except Exception:
+                    pos = 0
+            self.position_changed.emit(pos, d)
+
+    def _on_playback_state(self, state) -> None:
+        playing = QMediaPlayer is not None and state == QMediaPlayer.PlaybackState.PlayingState
+        self.playback_changed.emit(bool(playing))
+
+    def _on_media_status(self, status) -> None:
+        if QMediaPlayer is None:
+            return
+        if status == QMediaPlayer.MediaStatus.EndOfMedia:
+            QTimer.singleShot(0, self.next)
+        elif status in (QMediaPlayer.MediaStatus.LoadedMedia, QMediaPlayer.MediaStatus.BufferedMedia):
+            if self._player is not None and self._resume_ms > 0:
+                resume = int(self._resume_ms)
+                self._resume_ms = 0
+                try:
+                    self._player.setPosition(resume)
+                except Exception:
+                    pass
+        elif status == QMediaPlayer.MediaStatus.InvalidMedia:
+            self._handle_media_failure("播放器无法打开该音频")
+
+    def _on_player_error(self, error, error_string="") -> None:
+        if QMediaPlayer is None:
+            return
+        try:
+            if error == QMediaPlayer.Error.NoError:
+                return
+        except Exception:
+            pass
+        self._handle_media_failure(str(error_string or error))
+
+    def _handle_media_failure(self, msg: str) -> None:
+        token = self._resolve_token
+        info = self._info
+        row = self._current_row
+        if not info or not row:
+            self.error.emit(f"播放失败：{msg}")
+            return
+        url = str(info.get("url") or "")
+        playing_local = False
+        if self._player is not None:
+            try:
+                playing_local = bool(self._player.source().isLocalFile())
+            except Exception:
+                playing_local = False
+        if url.startswith("http") and not playing_local:
+            if self._fallback_for_token == token:
+                # 在线地址失败后已经触发过缓存兜底，忽略随后重复的 InvalidMedia 信号
+                return
+            self._start_local_fallback(token, info, row)
+            return
+        self._loading = False
+        self.loading_changed.emit(False)
+        self.error.emit(f"播放失败：{msg}")
+
+    # ---------- 本地缓存兜底 ----------
+    def _cache_dir(self):
+        path = self.state.data_dir / "player_cache"
+        path.mkdir(parents=True, exist_ok=True)
+        return path
+
+    def _cache_path(self, info: dict, row: dict, platform: str, mode: str):
+        url = str((info or {}).get("url") or "")
+        ext = os.path.splitext(urlparse(url).path)[1].lower()
+        if ext not in (".mp3", ".flac", ".m4a", ".aac", ".ogg", ".wav"):
+            ext = ".mp3"
+        sid = re.sub(r"[^0-9A-Za-z_-]", "_", str((row or {}).get("song_id") or ""))[:40] or "track"
+        level = re.sub(r"[^0-9A-Za-z]", "", str((info or {}).get("quality_level") or mode))
+        return self._cache_dir() / f"{platform}_{sid}_{mode}_{level}{ext}"
+
+    def _download_to_cache(self, url: str, path, platform: str) -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_name(path.name + ".part")
+        headers = {
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+            "Referer": "https://y.qq.com/" if platform == "qq" else "https://music.163.com/",
+        }
+        with requests.get(url, headers=headers, stream=True, timeout=(10, 60)) as resp:
+            resp.raise_for_status()
+            with open(tmp, "wb") as fh:
+                for chunk in resp.iter_content(chunk_size=64 * 1024):
+                    if chunk:
+                        fh.write(chunk)
+        try:
+            size = tmp.stat().st_size
+        except Exception:
+            size = 0
+        if size < 4096:
+            try:
+                tmp.unlink()
+            except Exception:
+                pass
+            raise RuntimeError("下载的音频文件为空")
+        os.replace(tmp, path)
+
+    def _start_local_fallback(self, token: int, info: dict, row: dict) -> None:
+        self._fallback_for_token = token
+        self._loading = True
+        self.loading_changed.emit(True)
+        self.message.emit("在线播放失败，正在缓存到本地后重试…")
+        platform = self.platform
+        mode = self.quality_mode
+        url = str(info.get("url") or "")
+        cache_path = self._cache_path(info, row, platform, mode)
+        old_resume = int(self._resume_ms or 0)
+
+        def work(_log):
+            try:
+                if cache_path.exists() and cache_path.stat().st_size > 100 * 1024:
+                    return str(cache_path)
+            except Exception:
+                pass
+            self._download_to_cache(url, cache_path, platform)
+            return str(cache_path)
+
+        def done(path):
+            if token != self._resolve_token:
+                return
+            self._loading = False
+            self.loading_changed.emit(False)
+            if not self._ensure_player():
+                self.error.emit("当前环境缺少音频播放组件（QtMultimedia），无法播放")
+                return
+            self._resume_ms = old_resume
+            try:
+                self._player.setSource(QUrl.fromLocalFile(path))
+                if self._pending_autoplay:
+                    self._player.play()
+            except Exception as e:  # noqa: BLE001
+                self.error.emit(f"播放失败：{e}")
+
+        def failed(msg):
+            if token != self._resolve_token:
+                return
+            self._loading = False
+            self.loading_changed.emit(False)
+            self.error.emit(f"播放失败：{msg}")
+
+        run_task(self, work, done, failed)
+
+    # ---------- 喜欢 / 更多 / 评论 ----------
+    def _liked_set(self, platform: str) -> set[str]:
+        if platform not in self._liked_sets:
+            keys: set[str] = set()
+            try:
+                paths = self.state.paths(platform)
+                for r in read_csv(paths["liked"]):
+                    keys.add(song_key(r))
+            except Exception:
+                pass
+            self._liked_sets[platform] = keys
+        return self._liked_sets[platform]
+
+    def is_liked(self, row: dict | None) -> bool:
+        if not row:
+            return False
+        return song_key(row) in self._liked_set(self.platform)
+
+    def toggle_like(self) -> None:
+        row = self._current_row
+        if not row or self._like_busy:
+            return
+        platform = self.platform
+        key = song_key(row)
+        target = not self.is_liked(row)
+        self._like_busy = True
+
+        def work(_log):
+            provider = self.state.platform(platform)
+            if target:
+                return provider.like_tracks([dict(row)], batch=1)
+            return provider.unlike_tracks([dict(row)], batch=1)
+
+        def done(res):
+            self._like_busy = False
+            try:
+                ok = int((res or {}).get("ok", 0) or 0)
+            except (TypeError, ValueError):
+                ok = 0
+            if ok <= 0:
+                failed_list = (res or {}).get("failed") or []
+                reason = str(failed_list[0].get("原因") or "") if failed_list else "平台没有确认成功"
+                self.message.emit(f"喜欢操作未成功：{reason or '平台没有确认成功'}")
+                return
+            liked_set = self._liked_set(platform)
+            if target:
+                liked_set.add(key)
+            else:
+                liked_set.discard(key)
+            current = self._current_row
+            if current is not None and song_key(current) == key and self.platform == platform:
+                self.liked_changed.emit(bool(target))
+            self.message.emit("已加入喜欢" if target else "已取消喜欢")
+
+        def failed(msg):
+            self._like_busy = False
+            self.message.emit(f"喜欢操作失败：{msg}")
+
+        run_task(self, work, done, failed)
+
+    def copy_current_info(self) -> None:
+        row = self._current_row
+        if not row:
+            return
+        text = f"{row.get('歌名', '')} - {row.get('歌手', '')}".strip(" -")
+        try:
+            QGuiApplication.clipboard().setText(text)
+            self.message.emit("已复制歌名和歌手")
+        except Exception:
+            pass
+
+    def open_current_in_browser(self) -> None:
+        row = self._current_row
+        if not row:
+            return
+        try:
+            url = self.provider().web_url(row) or ""
+            if url:
+                QDesktopServices.openUrl(QUrl(url))
+        except Exception as e:  # noqa: BLE001
+            self.message.emit(f"打开网页失败：{e}")
+
+    def fetch_hot_comments(self, row: dict, owner, on_done, on_error) -> None:
+        platform = self.platform
+        provider = self.state.platform(platform)
+        row_copy = dict(row)
+        run_task(owner, lambda _log: provider.hot_comments(row_copy, 30), on_done, on_error)
+
+    def shutdown(self) -> None:
+        try:
+            self.stop()
+        except Exception:
+            pass
+        if self._save_timer.isActive():
+            self._save_timer.stop()
+        self._write_settings()
+        if self._player is not None:
+            try:
+                self._player.setAudioOutput(None)
+            except Exception:
+                pass
+
+
+# =========================================================================
+# 底部播放栏
+# =========================================================================
+class PlayerBar(QFrame):
+    toggle_lyrics_requested = Signal()
+    toggle_queue_requested = Signal()
+
+    def __init__(self, controller: PlayerController, parent=None):
+        super().__init__(parent)
+        self.controller = controller
+        self.setObjectName("playerBar")
+        self.setFixedHeight(92)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self._seeking = False
+        self._loading = False
+        self._meta: dict | None = None
+        self._for_row = False
+        self._syncing_volume = False
+        self._duration_ms = 0
+        self._comment_dialog: CommentsDialog | None = None
+        self._build()
+        self._connect()
+        self._apply_initial_state()
+        self._on_cover(None)
+
+    def _icon_button(self, kind: str, tooltip: str, icon_size: int = 19, checkable: bool = False) -> QPushButton:
+        btn = QPushButton()
+        btn.setObjectName("playerIconBtn")
+        btn.setFixedSize(30, 30)
+        btn.setIcon(theme.make_icon(kind, theme.TEXT_SECONDARY, icon_size))
+        btn.setIconSize(QSize(icon_size, icon_size))
+        btn.setToolTip(tooltip)
+        btn.setCheckable(checkable)
+        btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        return btn
+
+    def _build(self) -> None:
+        root = QHBoxLayout(self)
+        root.setContentsMargins(20, 8, 20, 8)
+        root.setSpacing(14)
+
+        # ---------- 左：封面 + 歌名/歌手 + 喜欢/评论/更多 ----------
+        left = QWidget()
+        left.setMinimumWidth(220)
+        left.setMaximumWidth(310)
+        ll = QHBoxLayout(left)
+        ll.setContentsMargins(0, 0, 0, 0)
+        ll.setSpacing(10)
+        self.cover_label = QLabel()
+        self.cover_label.setFixedSize(52, 52)
+        self.cover_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        ll.addWidget(self.cover_label, 0, Qt.AlignmentFlag.AlignVCenter)
+        info = QVBoxLayout()
+        info.setContentsMargins(0, 0, 0, 0)
+        info.setSpacing(2)
+        title_row = QHBoxLayout()
+        title_row.setContentsMargins(0, 0, 0, 0)
+        title_row.setSpacing(5)
+        self.title_label = ElidedLabel("未在播放")
+        self.title_label.setObjectName("playerTitle")
+        self.vip_badge = QLabel("VIP")
+        self.vip_badge.setObjectName("vipBadge")
+        self.vip_badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.vip_badge.hide()
+        title_row.addWidget(self.title_label, 0)
+        title_row.addWidget(self.vip_badge, 0, Qt.AlignmentFlag.AlignVCenter)
+        title_row.addStretch(1)
+        info.addLayout(title_row)
+        mini_row = QHBoxLayout()
+        mini_row.setContentsMargins(0, 0, 0, 0)
+        mini_row.setSpacing(2)
+        self.heart_btn = self._icon_button("heart", "喜欢", 18)
+        self.comment_btn = QPushButton("")
+        self.comment_btn.setObjectName("playerMiniBtn")
+        self.comment_btn.setIcon(theme.make_icon("comment", theme.TEXT_SECONDARY, 16))
+        self.comment_btn.setIconSize(QSize(16, 16))
+        self.comment_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.comment_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.comment_btn.setToolTip("查看热门评论")
+        self.more_btn = self._icon_button("more", "更多", 18)
+        mini_row.addWidget(self.heart_btn)
+        mini_row.addWidget(self.comment_btn)
+        mini_row.addWidget(self.more_btn)
+        mini_row.addStretch(1)
+        info.addLayout(mini_row)
+        info.addStretch(1)
+        ll.addLayout(info, 1)
+        root.addWidget(left, 2)
+
+        # ---------- 中：随机/上一首/播放/下一首 + 进度 ----------
+        center = QWidget()
+        center.setMinimumWidth(250)
+        cl = QVBoxLayout(center)
+        cl.setContentsMargins(0, 0, 0, 0)
+        cl.setSpacing(2)
+        ctrl = QHBoxLayout()
+        ctrl.setContentsMargins(0, 0, 0, 0)
+        ctrl.setSpacing(10)
+        self.shuffle_btn = self._icon_button("shuffle", "随机播放", 18, checkable=True)
+        self.prev_btn = self._icon_button("prev", "上一首", 19)
+        self.play_btn = QPushButton()
+        self.play_btn.setObjectName("playBtn")
+        self.play_btn.setFixedSize(44, 44)
+        self.play_btn.setIcon(theme.make_icon("play", "#ffffff", 20))
+        self.play_btn.setIconSize(QSize(20, 20))
+        self.play_btn.setToolTip("播放")
+        self.play_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.play_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.next_btn = self._icon_button("next", "下一首", 19)
+        ctrl.addStretch(1)
+        ctrl.addWidget(self.shuffle_btn)
+        ctrl.addWidget(self.prev_btn)
+        ctrl.addWidget(self.play_btn)
+        ctrl.addWidget(self.next_btn)
+        ctrl.addStretch(1)
+        cl.addLayout(ctrl)
+        prog = QHBoxLayout()
+        prog.setContentsMargins(0, 0, 0, 0)
+        prog.setSpacing(8)
+        self.elapsed_label = QLabel("00:00")
+        self.elapsed_label.setObjectName("timeLabel")
+        self.elapsed_label.setFixedWidth(36)
+        self.elapsed_label.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        self.seek_slider = SeekSlider()
+        self.total_label = QLabel("00:00")
+        self.total_label.setObjectName("timeLabel")
+        self.total_label.setFixedWidth(36)
+        self.total_label.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+        prog.addWidget(self.elapsed_label)
+        prog.addWidget(self.seek_slider, 1)
+        prog.addWidget(self.total_label)
+        cl.addLayout(prog)
+        root.addWidget(center, 3)
+
+        # ---------- 右：音量 + 音质 + 音效 + 歌词 + 队列 ----------
+        right = QWidget()
+        rl = QHBoxLayout(right)
+        rl.setContentsMargins(0, 0, 0, 0)
+        rl.setSpacing(5)
+        self.volume_btn = self._icon_button("volume", "静音", 18)
+        self.volume_slider = QSlider(Qt.Orientation.Horizontal)
+        self.volume_slider.setObjectName("volumeSlider")
+        self.volume_slider.setRange(0, 100)
+        self.volume_slider.setFixedWidth(64)
+        self.volume_slider.setFixedHeight(20)
+        self.volume_slider.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.volume_slider.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.volume_slider.setToolTip("音量")
+        sep = QFrame()
+        sep.setObjectName("playerSep")
+        sep.setFixedSize(1, 22)
+        self.quality_btn = QPushButton("标准")
+        self.quality_btn.setObjectName("qualityBtn")
+        self.quality_btn.setCheckable(True)
+        self.quality_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.quality_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.quality_btn.setFixedHeight(26)
+        self.sound_btn = self._icon_button("sound", "音效", 18)
+        self.sound_btn.setEnabled(False)
+        self.sound_btn.setToolTip("音效暂不支持：QQ 音乐 / 网易云的专有音效、均衡器属于平台私有能力，第三方播放器无法接入；可用系统音量或外放设备调节。")
+        self.lyrics_btn = QPushButton("词")
+        self.lyrics_btn.setObjectName("lyricsBtn")
+        self.lyrics_btn.setCheckable(True)
+        self.lyrics_btn.setFixedSize(30, 28)
+        self.lyrics_btn.setToolTip("显示 / 隐藏歌词")
+        self.lyrics_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.lyrics_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.queue_btn = self._icon_button("queue", "播放队列", 18, checkable=True)
+        for w in (self.volume_btn, self.volume_slider, sep, self.quality_btn, self.sound_btn, self.lyrics_btn, self.queue_btn):
+            rl.addWidget(w)
+        root.addWidget(right, 0)
+
+    def _connect(self) -> None:
+        c = self.controller
+        self.shuffle_btn.clicked.connect(lambda checked: c.set_shuffle(bool(checked)))
+        self.prev_btn.clicked.connect(c.previous)
+        self.play_btn.clicked.connect(c.toggle_play)
+        self.next_btn.clicked.connect(c.next)
+        self.heart_btn.clicked.connect(c.toggle_like)
+        self.comment_btn.clicked.connect(self._open_comments)
+        self.more_btn.clicked.connect(self._show_more_menu)
+        self.seek_slider.sliderPressed.connect(self._on_seek_pressed)
+        self.seek_slider.sliderMoved.connect(self._on_seek_moved)
+        self.seek_slider.sliderReleased.connect(self._on_seek_released)
+        self.volume_btn.clicked.connect(c.toggle_mute)
+        self.volume_slider.valueChanged.connect(self._on_volume_slider_changed)
+        self.quality_btn.clicked.connect(lambda checked: c.set_quality("sq" if checked else "standard"))
+        self.lyrics_btn.clicked.connect(self.toggle_lyrics_requested.emit)
+        self.queue_btn.clicked.connect(self.toggle_queue_requested.emit)
+
+        c.track_changed.connect(self._on_track_changed)
+        c.playback_changed.connect(self._on_playback_changed)
+        c.loading_changed.connect(self._on_loading)
+        c.position_changed.connect(self._on_position)
+        c.volume_changed.connect(self._on_volume_changed)
+        c.quality_changed.connect(self._on_quality_changed)
+        c.liked_changed.connect(self._on_liked_changed)
+        c.comments_ready.connect(self._on_comments_ready)
+        c.cover_changed.connect(self._on_cover)
+        c.shuffle_changed.connect(self._on_shuffle_changed)
+        c.message.connect(self._toast)
+        c.error.connect(self._on_error)
+
+    def _apply_initial_state(self) -> None:
+        c = self.controller
+        self.volume_slider.blockSignals(True)
+        self.volume_slider.setValue(c.volume())
+        self.volume_slider.blockSignals(False)
+        self._on_volume_changed(c.volume())
+        self._on_quality_changed(c.quality_mode, "")
+        self._on_shuffle_changed(c.shuffle)
+        self._reset_ui()
+
+    def _reset_ui(self) -> None:
+        self._meta = None
+        self._for_row = False
+        self._duration_ms = 0
+        self.title_label.set_full_text("未在播放")
+        self.title_label.setToolTip("在歌单管理中双击歌曲即可播放")
+        self.vip_badge.hide()
+        self.heart_btn.setEnabled(False)
+        self.comment_btn.setEnabled(False)
+        self.comment_btn.setText("")
+        self.comment_btn.setToolTip("查看热门评论")
+        self.more_btn.setEnabled(False)
+        self.prev_btn.setEnabled(False)
+        self.next_btn.setEnabled(False)
+        self.play_btn.setEnabled(False)
+        self.play_btn.setIcon(theme.make_icon("play", "#ffffff", 20))
+        self.play_btn.setToolTip("播放")
+        self.lyrics_btn.setEnabled(False)
+        self.queue_btn.setEnabled(False)
+        self.seek_slider.setEnabled(False)
+        self.seek_slider.blockSignals(True)
+        self.seek_slider.setRange(0, 0)
+        self.seek_slider.setValue(0)
+        self.seek_slider.blockSignals(False)
+        self.elapsed_label.setText("00:00")
+        self.total_label.setText("00:00")
+        self._on_liked_changed(False)
+
+    # ---------- 控制器信号处理 ----------
+    def _on_track_changed(self, meta) -> None:
+        if not isinstance(meta, dict):
+            self._reset_ui()
+            return
+        self._meta = dict(meta)
+        self._for_row = True
+        row = meta.get("row") or {}
+        title = str(row.get("歌名") or "未知歌曲")
+        artist = str(row.get("歌手") or "未知歌手")
+        self.title_label.set_full_text(f"{title} - {artist}")
+        parts = [f"歌名：{title}", f"歌手：{artist}"]
+        if row.get("专辑"):
+            parts.append(f"专辑：{row.get('专辑')}")
+        if row.get("发行时间"):
+            parts.append(f"发行时间：{row.get('发行时间')}")
+        self.title_label.setToolTip("\n".join(parts))
+        # 徽标在歌曲信息返回后再显示
+        if meta.get("loading"):
+            self.vip_badge.hide()
+        else:
+            if meta.get("trial"):
+                self.vip_badge.setText("试听")
+                self.vip_badge.show()
+            elif meta.get("vip"):
+                self.vip_badge.setText("VIP")
+                self.vip_badge.show()
+            else:
+                self.vip_badge.hide()
+        total = int(meta.get("total") or 0)
+        has_queue = total > 0
+        self.prev_btn.setEnabled(has_queue)
+        self.next_btn.setEnabled(has_queue)
+        self.play_btn.setEnabled(has_queue and not bool(meta.get("loading")))
+        self.shuffle_btn.setEnabled(has_queue)
+        self.heart_btn.setEnabled(True)
+        self.comment_btn.setEnabled(True)
+        self.more_btn.setEnabled(True)
+        self.lyrics_btn.setEnabled(True)
+        self.queue_btn.setEnabled(True)
+        if meta.get("loading"):
+            self.comment_btn.setText("")
+            self.comment_btn.setToolTip("正在读取评论数…")
+            self.elapsed_label.setText("00:00")
+            self.total_label.setText("--:--")
+            self.seek_slider.setEnabled(False)
+            self.seek_slider.blockSignals(True)
+            self.seek_slider.setRange(0, 0)
+            self.seek_slider.setValue(0)
+            self.seek_slider.blockSignals(False)
+            self.play_btn.setIcon(theme.make_icon("play", "#ffffff", 20))
+        else:
+            self._duration_ms = int(meta.get("duration_ms") or 0)
+            self.seek_slider.setEnabled(self._duration_ms > 0)
+            if self._duration_ms > 0:
+                self.seek_slider.blockSignals(True)
+                self.seek_slider.setRange(0, self._duration_ms)
+                self.seek_slider.setValue(0)
+                self.seek_slider.blockSignals(False)
+                self.total_label.setText(format_time(self._duration_ms))
+
+    def _on_playback_changed(self, playing: bool) -> None:
+        if playing:
+            self.play_btn.setIcon(theme.make_icon("pause", "#ffffff", 20))
+            self.play_btn.setToolTip("暂停")
+        else:
+            self.play_btn.setIcon(theme.make_icon("play", "#ffffff", 20))
+            self.play_btn.setToolTip("播放")
+
+    def _on_loading(self, loading: bool) -> None:
+        self._loading = bool(loading)
+        if self._for_row:
+            self.play_btn.setEnabled(not self._loading and bool(self._meta and int(self._meta.get("total") or 0) > 0))
+        if self._loading:
+            self.play_btn.setToolTip("正在获取播放地址…")
+        elif self._meta is not None:
+            self.play_btn.setToolTip("播放")
+
+    def _on_position(self, ms: int, total: int) -> None:
+        try:
+            total_i = int(total or 0)
+            ms_i = int(ms or 0)
+        except (TypeError, ValueError):
+            total_i, ms_i = 0, 0
+        if total_i > 0:
+            self._duration_ms = total_i
+            self.seek_slider.setEnabled(True)
+            if not self._seeking:
+                self.seek_slider.blockSignals(True)
+                if self.seek_slider.maximum() != total_i:
+                    self.seek_slider.setRange(0, total_i)
+                self.seek_slider.setValue(min(max(0, ms_i), total_i))
+                self.seek_slider.blockSignals(False)
+                self.elapsed_label.setText(format_time(min(max(0, ms_i), total_i)))
+            self.total_label.setText(format_time(total_i))
+        elif not self._seeking and not self._loading:
+            self.elapsed_label.setText(format_time(ms_i))
+
+    def _on_seek_pressed(self) -> None:
+        self._seeking = True
+
+    def _on_seek_moved(self, value: int) -> None:
+        self.elapsed_label.setText(format_time(value))
+
+    def _on_seek_released(self) -> None:
+        self._seeking = False
+        value = int(self.seek_slider.value())
+        self.elapsed_label.setText(format_time(value))
+        self.controller.seek(value)
+
+    def _on_volume_slider_changed(self, value: int) -> None:
+        if self._syncing_volume:
+            return
+        self.controller.set_volume(int(value))
+
+    def _on_volume_changed(self, value: int) -> None:
+        self._syncing_volume = True
+        self.volume_slider.blockSignals(True)
+        self.volume_slider.setValue(int(value))
+        self.volume_slider.blockSignals(False)
+        self._syncing_volume = False
+        muted = int(value) <= 0
+        self.volume_btn.setIcon(theme.make_icon("mute" if muted else "volume", theme.TEXT_SECONDARY, 18))
+        self.volume_btn.setToolTip("取消静音" if muted else "静音")
+
+    def _on_quality_changed(self, mode: str, actual: str) -> None:
+        self.quality_btn.blockSignals(True)
+        self.quality_btn.setChecked(mode == "sq")
+        self.quality_btn.setText("SQ" if mode == "sq" else "标准")
+        self.quality_btn.blockSignals(False)
+        if actual:
+            self.quality_btn.setToolTip(f"当前音质：{actual}；点击切换 标准 / SQ（无损）")
+        else:
+            self.quality_btn.setToolTip("音质：标准 / SQ（无损）；点击切换")
+
+    def _on_liked_changed(self, liked: bool) -> None:
+        if liked:
+            self.heart_btn.setIcon(theme.make_icon("heart_filled", "#ff3b30", 18))
+            self.heart_btn.setToolTip("已喜欢（点击取消喜欢）")
+        else:
+            self.heart_btn.setIcon(theme.make_icon("heart", theme.TEXT_SECONDARY, 18))
+            self.heart_btn.setToolTip("喜欢（加入「我喜欢的音乐」）")
+
+    def _on_comments_ready(self, payload) -> None:
+        if not isinstance(payload, dict):
+            return
+        if payload.get("loading"):
+            self.comment_btn.setText("…")
+            self.comment_btn.setToolTip("正在读取评论数…")
+            return
+        count = int(payload.get("count") or 0)
+        display = str(payload.get("display") or "") or format_comment_count(count)
+        self.comment_btn.setText(display)
+        if count > 0:
+            self.comment_btn.setToolTip(f"查看热门评论（共 {count} 条）")
+        else:
+            self.comment_btn.setToolTip("查看热门评论")
+        try:
+            self.comment_btn.adjustSize()
+        except Exception:
+            pass
+
+    def _on_cover(self, pixmap) -> None:
+        try:
+            dpr = float(self.devicePixelRatioF() or 1.0)
+        except Exception:
+            dpr = 1.0
+        src = pixmap if isinstance(pixmap, QPixmap) and not pixmap.isNull() else None
+        self.cover_label.setPixmap(_rounded_cover(src, 52, 10, dpr))
+
+    def _on_shuffle_changed(self, enabled: bool) -> None:
+        self.shuffle_btn.blockSignals(True)
+        self.shuffle_btn.setChecked(bool(enabled))
+        self.shuffle_btn.blockSignals(False)
+        color = theme.ACCENT if enabled else theme.TEXT_SECONDARY
+        self.shuffle_btn.setIcon(theme.make_icon("shuffle", color, 18))
+        self.shuffle_btn.setToolTip("随机播放：开（点击关闭）" if enabled else "随机播放：关（点击开启）")
+
+    def _toast(self, msg: str) -> None:
+        if not msg:
+            return
+        try:
+            QToolTip.showText(self.mapToGlobal(QPoint(max(20, self.width() // 2 - 60), 4)), str(msg), self)
+        except Exception:
+            pass
+
+    def _on_error(self, msg: str) -> None:
+        self._loading = False
+        if self._for_row and self._meta is not None:
+            self.play_btn.setEnabled(bool(int(self._meta.get("total") or 0) > 0))
+            self.play_btn.setToolTip("播放")
+        QMessageBox.warning(self.window(), "无法播放", str(msg))
+
+    # ---------- 按钮操作 ----------
+    def _open_comments(self) -> None:
+        row = self.controller.current_row()
+        if not row:
+            return
+        if self._comment_dialog is not None:
+            try:
+                if self._comment_dialog.isVisible():
+                    self._comment_dialog.raise_()
+                    self._comment_dialog.activateWindow()
+                    return
+            except RuntimeError:
+                self._comment_dialog = None
+        dlg = CommentsDialog(self.controller, row, self.window())
+        self._comment_dialog = dlg
+        dlg.show()
+
+    def _show_more_menu(self) -> None:
+        if not self.controller.current_row():
+            return
+        menu = QMenu(self)
+        act_copy = menu.addAction("复制歌名 - 歌手")
+        act_lyrics = menu.addAction("显示 / 隐藏歌词")
+        act_web = menu.addAction("在网页中打开")
+        chosen = menu.exec(self.more_btn.mapToGlobal(QPoint(0, self.more_btn.height())))
+        if chosen is act_copy:
+            self.controller.copy_current_info()
+        elif chosen is act_lyrics:
+            self.toggle_lyrics_requested.emit()
+        elif chosen is act_web:
+            self.controller.open_current_in_browser()
+
+    def set_external_toggle(self, kind: str, checked: bool) -> None:
+        btn = self.lyrics_btn if kind == "lyrics" else self.queue_btn
+        btn.blockSignals(True)
+        btn.setChecked(bool(checked))
+        btn.blockSignals(False)
+
+
+# =========================================================================
+# 歌词浮层
+# =========================================================================
+class LyricsPanel(QFrame):
+    closed = Signal()
+
+    def __init__(self, controller: PlayerController, parent=None):
+        super().__init__(parent)
+        self.controller = controller
+        self.setObjectName("lyricsPanel")
+        self.setFixedSize(440, 420)
+        self.hide()
+        shadow = QGraphicsDropShadowEffect(self)
+        shadow.setBlurRadius(30)
+        shadow.setOffset(0, 8)
+        shadow.setColor(QColor(0, 0, 0, 46))
+        self.setGraphicsEffect(shadow)
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(18, 14, 18, 10)
+        layout.setSpacing(6)
+        head = QHBoxLayout()
+        head.setContentsMargins(0, 0, 0, 0)
+        head.setSpacing(8)
+        self.title_label = make_label("歌词", "panelTitle")
+        self.sub_label = ElidedLabel("")
+        self.sub_label.setObjectName("panelSub")
+        close_btn = QPushButton()
+        close_btn.setObjectName("panelClose")
+        close_btn.setFixedSize(24, 24)
+        close_btn.setIcon(theme.make_icon("close", theme.TEXT_SECONDARY, 15))
+        close_btn.setIconSize(QSize(15, 15))
+        close_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        close_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        close_btn.setToolTip("关闭歌词")
+        close_btn.clicked.connect(self._close)
+        head.addWidget(self.title_label)
+        head.addWidget(self.sub_label, 1)
+        head.addWidget(close_btn)
+        layout.addLayout(head)
+
+        self.list = QListWidget()
+        self.list.setObjectName("lyricsList")
+        self.list.setWordWrap(True)
+        self.list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.list.setSelectionMode(QAbstractItemView.SelectionMode.NoSelection)
+        self.list.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.list.itemClicked.connect(self._on_item_clicked)
+        layout.addWidget(self.list, 1)
+
+        self._entries: list[tuple[int, str]] = []
+        self._times: list[int] = []
+        self._active = -1
+        self._last_ms = 0
+        controller.lyrics_loaded.connect(self._on_lyrics)
+        controller.track_changed.connect(self._on_track_changed)
+        controller.position_changed.connect(self._on_position)
+        self._set_placeholder("在歌单中双击歌曲即可播放并显示歌词")
+
+    def _close(self) -> None:
+        self.hide()
+        self.closed.emit()
+
+    def _on_track_changed(self, meta) -> None:
+        if not isinstance(meta, dict):
+            self.sub_label.set_full_text("")
+            self._set_placeholder("在歌单中双击歌曲即可播放并显示歌词")
+            return
+        row = meta.get("row") or {}
+        self.sub_label.set_full_text(f"{row.get('歌名', '')} - {row.get('歌手', '')}".strip(" -"))
+        if meta.get("loading"):
+            self._set_placeholder("正在加载歌词…")
+
+    def _set_placeholder(self, text: str) -> None:
+        self._entries = []
+        self._times = []
+        self._active = -1
+        self.list.clear()
+        item = QListWidgetItem(str(text))
+        item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+        item.setForeground(QColor(theme.TEXT_TERTIARY))
+        item.setFont(theme.font(10, 400))
+        item.setFlags(Qt.ItemFlag.ItemIsEnabled)
+        item.setData(Qt.ItemDataRole.UserRole, None)
+        self.list.addItem(item)
+
+    def _on_lyrics(self, entries) -> None:
+        items = [(int(t), str(txt)) for t, txt in (entries or []) if str(txt).strip()]
+        if not items:
+            self._set_placeholder("纯音乐或暂无歌词")
+            return
+        self._entries = items
+        self._times = [t for t, _ in items]
+        self._active = -1
+        self.list.clear()
+        base_font = theme.font(10, 500)
+        active_font = theme.font(11, 700)
+        fm_active = QFontMetrics(active_font)
+        fm_base = QFontMetrics(base_font)
+        for ms, text in items:
+            item = QListWidgetItem(text)
+            item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+            item.setData(Qt.ItemDataRole.UserRole, ms)
+            item.setFont(base_font)
+            item.setForeground(QColor(theme.TEXT_SECONDARY))
+            rect1 = fm_base.boundingRect(0, 0, 356, 10000, Qt.TextFlag.TextWordWrap, text)
+            rect2 = fm_active.boundingRect(0, 0, 356, 10000, Qt.TextFlag.TextWordWrap, text)
+            item.setSizeHint(QSize(360, max(28, max(rect1.height(), rect2.height()) + 14)))
+            self.list.addItem(item)
+        self._refresh_highlight(self._last_ms, force=True)
+
+    def _refresh_highlight(self, ms: int, force: bool = False) -> None:
+        if not self._entries:
+            return
+        idx = bisect_right(self._times, int(ms or 0)) - 1
+        if idx < 0:
+            idx = 0
+        if not force and idx == self._active:
+            return
+        old = self._active
+        self._active = idx
+        base_font = theme.font(10, 500)
+        active_font = theme.font(11, 700)
+        passed_font = theme.font(10, 400)
+        for i in range(self.list.count()):
+            item = self.list.item(i)
+            if i == idx:
+                item.setFont(active_font)
+                item.setForeground(QColor(theme.ACCENT))
+            elif i < idx:
+                item.setFont(passed_font)
+                item.setForeground(QColor("#b0b0b5"))
+            else:
+                item.setFont(base_font)
+                item.setForeground(QColor(theme.TEXT_SECONDARY))
+        if idx != old or force:
+            current = self.list.item(idx)
+            if current is not None:
+                self.list.scrollToItem(current, QAbstractItemView.ScrollHint.PositionAtCenter)
+
+    def _on_position(self, ms: int, _total: int) -> None:
+        self._last_ms = int(ms or 0)
+        if self.isVisible():
+            self._refresh_highlight(self._last_ms)
+
+    def _on_item_clicked(self, item) -> None:
+        if not self._entries or item is None:
+            return
+        ms = item.data(Qt.ItemDataRole.UserRole)
+        if isinstance(ms, (int, float)):
+            self.controller.seek(int(ms))
+            self._last_ms = int(ms)
+            self._refresh_highlight(self._last_ms)
+
+    def showEvent(self, event) -> None:  # noqa: N802
+        super().showEvent(event)
+        QTimer.singleShot(0, lambda: self._refresh_highlight(self._last_ms, force=True))
+
+
+# =========================================================================
+# 播放队列浮层
+# =========================================================================
+class QueuePanel(QFrame):
+    closed = Signal()
+
+    def __init__(self, controller: PlayerController, parent=None):
+        super().__init__(parent)
+        self.controller = controller
+        self.setObjectName("queuePanel")
+        self.setFixedSize(390, 440)
+        self.hide()
+        shadow = QGraphicsDropShadowEffect(self)
+        shadow.setBlurRadius(30)
+        shadow.setOffset(0, 8)
+        shadow.setColor(QColor(0, 0, 0, 46))
+        self.setGraphicsEffect(shadow)
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(16, 14, 16, 10)
+        layout.setSpacing(6)
+        head = QHBoxLayout()
+        head.setContentsMargins(0, 0, 0, 0)
+        head.setSpacing(8)
+        self.title_label = make_label("播放队列", "panelTitle")
+        self.sub_label = make_label("0 首", "panelSub")
+        close_btn = QPushButton()
+        close_btn.setObjectName("panelClose")
+        close_btn.setFixedSize(24, 24)
+        close_btn.setIcon(theme.make_icon("close", theme.TEXT_SECONDARY, 15))
+        close_btn.setIconSize(QSize(15, 15))
+        close_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        close_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        close_btn.setToolTip("关闭队列")
+        close_btn.clicked.connect(self._close)
+        head.addWidget(self.title_label)
+        head.addWidget(self.sub_label, 1)
+        head.addWidget(close_btn)
+        layout.addLayout(head)
+
+        self.hint_label = make_label("双击任意歌曲即可切换播放", "tinyMuted")
+        layout.addWidget(self.hint_label)
+
+        self.list = QListWidget()
+        self.list.setObjectName("queueList")
+        self.list.setWordWrap(False)
+        self.list.setTextElideMode(Qt.TextElideMode.ElideRight)
+        self.list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.list.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.list.itemDoubleClicked.connect(self._activate)
+        self.list.itemActivated.connect(self._activate)
+        layout.addWidget(self.list, 1)
+
+        self._rows: list[dict] = []
+        self._current_index = -1
+        controller.queue_changed.connect(self._on_queue)
+        controller.track_changed.connect(self._on_track)
+        self._on_queue(controller.queue)
+
+    def _close(self) -> None:
+        self.hide()
+        self.closed.emit()
+
+    def _on_queue(self, rows) -> None:
+        self._rows = list(rows or [])
+        self.sub_label.setText(f"{len(self._rows)} 首")
+        self.list.clear()
+        if not self._rows:
+            item = QListWidgetItem("当前没有播放队列\n在歌单管理中双击歌曲即可开始播放")
+            item.setForeground(QColor(theme.TEXT_TERTIARY))
+            item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+            item.setFlags(Qt.ItemFlag.ItemIsEnabled)
+            self.list.addItem(item)
+            return
+        for i, r in enumerate(self._rows):
+            title = str(r.get("歌名") or "未知歌曲")
+            artist = str(r.get("歌手") or "")
+            text = f"{i + 1}. {title}" + (f" — {artist}" if artist else "")
+            item = QListWidgetItem(text)
+            item.setToolTip(text)
+            item.setData(Qt.ItemDataRole.UserRole, i)
+            item.setSizeHint(QSize(340, 34))
+            self.list.addItem(item)
+        self._highlight(self._current_index, scroll=False)
+
+    def _on_track(self, meta) -> None:
+        if not isinstance(meta, dict):
+            self._current_index = -1
+            self._highlight(-1, scroll=False)
+            return
+        try:
+            self._current_index = int(meta.get("index"))
+        except (TypeError, ValueError):
+            self._current_index = -1
+        self._highlight(self._current_index, scroll=True)
+
+    def _highlight(self, index: int, scroll: bool = True) -> None:
+        if not self._rows:
+            return
+        for i in range(self.list.count()):
+            item = self.list.item(i)
+            if i == index:
+                item.setForeground(QColor(theme.ACCENT))
+                item.setFont(theme.font(10, 700))
+            else:
+                item.setForeground(QColor(theme.TEXT))
+                item.setFont(theme.font(10, 400))
+        if scroll and 0 <= index < self.list.count():
+            item = self.list.item(index)
+            self.list.scrollToItem(item, QAbstractItemView.ScrollHint.EnsureVisible)
+
+    def _activate(self, item) -> None:
+        if item is None or not self._rows:
+            return
+        idx = item.data(Qt.ItemDataRole.UserRole)
+        if isinstance(idx, int) and 0 <= idx < len(self._rows):
+            self.controller.play_index(idx)
+
+
+# =========================================================================
+# 热门评论弹窗
+# =========================================================================
+class CommentsDialog(QDialog):
+    def __init__(self, controller: PlayerController, row: dict, parent=None):
+        super().__init__(parent)
+        self.controller = controller
+        self.row = dict(row)
+        self.setObjectName("commentsDialog")
+        self.setWindowTitle("热门评论")
+        self.resize(540, 600)
+        self.setModal(False)
+        self._tasks = set()
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(18, 16, 18, 14)
+        layout.setSpacing(8)
+        title = f"热门评论 · {self.row.get('歌名', '')} - {self.row.get('歌手', '')}".strip(" - ")
+        self.title_label = make_label(title, "sectionTitle")
+        self.title_label.setWordWrap(True)
+        layout.addWidget(self.title_label)
+        self.status_label = make_label("正在加载评论…", "tinyMuted")
+        layout.addWidget(self.status_label)
+        self.view = QTextBrowser()
+        self.view.setObjectName("commentsView")
+        self.view.setOpenExternalLinks(False)
+        layout.addWidget(self.view, 1)
+        btn_row = QHBoxLayout()
+        btn_row.addStretch(1)
+        close_btn = secondary_button("关闭")
+        close_btn.clicked.connect(self.close)
+        btn_row.addWidget(close_btn)
+        layout.addLayout(btn_row)
+
+        controller.fetch_hot_comments(self.row, self, self._done, self._failed)
+
+    def _done(self, items) -> None:
+        items = list(items or [])
+        if not items:
+            self.status_label.setText("暂无热评")
+            self.view.setHtml("<p style='color:#8e8e93; font-size:10.5pt;'>这首歌暂时没有可展示的热评。</p>")
+            return
+        self.status_label.setText(f"已加载 {len(items)} 条热评")
+        blocks = []
+        for i, it in enumerate(items, 1):
+            user = html_mod.escape(str(it.get("user") or "匿名用户"))
+            content = html_mod.escape(str(it.get("content") or "")).replace("\n", "<br>")
+            try:
+                likes = int(it.get("likes") or 0)
+            except (TypeError, ValueError):
+                likes = 0
+            blocks.append(
+                "<div style='padding:9px 2px 11px 2px; border-bottom:1px solid #ececf0;'>"
+                f"<div style='color:#6e6e73; font-size:10pt;'>{i}. {user}"
+                f"<span style='color:#b0b0b5;'>&nbsp;&nbsp;赞 {likes}</span></div>"
+                f"<div style='color:#1d1d1f; font-size:10.5pt; line-height:150%; margin-top:4px;'>{content}</div>"
+                "</div>"
+            )
+        self.view.setHtml("".join(blocks))
+
+    def _failed(self, msg: str) -> None:
+        self.status_label.setText("评论加载失败")
+        self.view.setHtml(
+            "<p style='color:#d70015; font-size:10.5pt;'>"
+            + html_mod.escape(str(msg or "请稍后重试"))
+            + "</p>"
+        )

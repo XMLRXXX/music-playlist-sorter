@@ -7,7 +7,7 @@ import time
 from pathlib import Path
 from typing import Callable, Iterable
 
-from .base import BaseProvider, ProviderError, format_release_time
+from .base import BaseProvider, ProviderError, format_comment_count, format_release_time
 from ..storage import read_csv, read_json
 
 
@@ -27,6 +27,7 @@ class QQProvider(BaseProvider):
         self._thread: threading.Thread | None = None
         self._status_cache: tuple[float, dict] | None = None
         self._detail_id_map: dict[str, str] = {}
+        self._play_detail_cache: dict[str, tuple[float, object]] = {}
 
     # ---------------- 凭证 ----------------
     def _save_credential(self, cred) -> None:
@@ -507,3 +508,248 @@ class QQProvider(BaseProvider):
 
     def unlike_tracks(self, rows, batch: int = 50, sleep: float = 0.5, progress=None, cancel_check=None) -> dict:
         return self._batch_song_operation("unlike_song", rows, batch, sleep, progress, cancel_check, dirid=None)
+
+    # ---------------- 2.1 直接播放 / 歌词 / 评论 ----------------
+    def play_url(self, row: dict, quality: str = "standard") -> dict:
+        async def run():
+            from qqmusic_api.modules.song import SongFileInfo, SongFileType
+
+            cred, client = await self._authed()
+            sid = str(row.get("song_id") or "").strip()
+            mid_row = str(row.get("mid") or "").strip()
+            value = int(sid) if sid.isdigit() else mid_row
+            if not value:
+                raise ProviderError("这首歌缺少 QQ 音乐歌曲 ID，无法播放")
+
+            cache_key = f"{sid}|{mid_row}"
+            cached = self._play_detail_cache.get(cache_key)
+            if cached and time.time() - cached[0] < 1800:
+                track = cached[1]
+            else:
+                detail = await client.song.get_detail(value)
+                track = getattr(detail, "track", None)
+                if track is None:
+                    raise ProviderError("没有找到这首歌的详情，可能已下架")
+                self._play_detail_cache[cache_key] = (time.time(), track)
+
+            file_obj = getattr(track, "file", None)
+            media_mid = str(getattr(file_obj, "media_mid", "") or "").strip() or str(getattr(track, "mid", "") or mid_row).strip()
+            song_mid = str(getattr(track, "mid", "") or mid_row).strip()
+            if not song_mid:
+                raise ProviderError("这首歌缺少 QQ 音乐 mid，无法获取播放地址")
+            try:
+                stype = int(getattr(track, "type", 0) or 0)
+            except (TypeError, ValueError):
+                stype = int(str(row.get("song_type") or "0") or 0)
+
+            if str(quality).lower() == "sq":
+                candidates = [
+                    ("SQ", "sq", SongFileType.FLAC),
+                    ("HQ", "hq", SongFileType.MP3_320),
+                    ("标准", "standard", SongFileType.MP3_128),
+                    ("标准", "standard", SongFileType.ACC_192),
+                ]
+            else:
+                candidates = [
+                    ("标准", "standard", SongFileType.MP3_128),
+                    ("标准", "standard", SongFileType.ACC_192),
+                ]
+
+            sips: list[str] = []
+            try:
+                cdn = await client.song.get_cdn_dispatch()
+                sips = [str(x) for x in (getattr(cdn, "sip", None) or []) if x]
+            except Exception:
+                sips = []
+            if not sips:
+                sips = ["https://isure.stream.qqmusic.qq.com/", "https://ws.stream.qqmusic.qq.com/"]
+
+            last_result = None
+            last_err = None
+            for label, level, ftype in candidates:
+                info = SongFileInfo(mid=song_mid, file_type=ftype, song_type=stype, media_mid=media_mid or None)
+                try:
+                    resp = await client.song.get_song_urls(file_info=[info], file_type=ftype, credential=cred)
+                except Exception as e:  # 某个音质请求失败时继续降级
+                    last_err = e
+                    continue
+                items = list(getattr(resp, "data", None) or [])
+                if not items:
+                    continue
+                u = items[0]
+                try:
+                    result_code = int(getattr(u, "result", 0) or 0)
+                except (TypeError, ValueError):
+                    result_code = None
+                if result_code not in (None, 0) and last_result in (None, 0):
+                    last_result = result_code
+                purl = str(getattr(u, "purl", "") or "").strip()
+                if not purl:
+                    continue
+                if purl.startswith("http"):
+                    url = purl
+                else:
+                    url = sips[0].rstrip("/") + "/" + purl.lstrip("/")
+                if not url:
+                    continue
+
+                cover = ""
+                try:
+                    cover = str(track.cover_url() or "")
+                except Exception:
+                    cover = ""
+                try:
+                    duration_ms = int(float(getattr(track, "interval", 0) or 0) * 1000)
+                except (TypeError, ValueError):
+                    duration_ms = 0
+                pay = getattr(track, "pay", None)
+                vip = bool(
+                    int(getattr(pay, "pay_play", 0) or 0) > 0
+                    or int(getattr(pay, "pay_month", 0) or 0) > 0
+                )
+                filename = str(getattr(u, "filename", "") or "").upper()
+                trial = filename.startswith("RS02")
+                return {
+                    "url": url,
+                    "quality_label": label,
+                    "quality_level": level,
+                    "vip": vip,
+                    "cover_url": cover,
+                    "duration_ms": duration_ms,
+                    "trial": trial,
+                    "requested_quality": str(quality).lower(),
+                }
+
+            if last_result == 104003:
+                raise ProviderError("这首歌需要 VIP 或版权授权，当前账号无法播放")
+            if last_result == 104013:
+                raise ProviderError("这首歌的播放设备受限，当前账号无法播放")
+            if last_result == 104004:
+                raise ProviderError("QQ 音乐暂时没有返回播放地址（VKey 获取失败），请稍后重试")
+            if last_err is not None:
+                raise ProviderError(f"获取 QQ 音乐播放地址失败：{last_err}")
+            raise ProviderError("当前账号拿不到这首歌的播放地址：可能是 VIP/付费歌曲、版权受限或已下架")
+
+        try:
+            return asyncio.run(run())
+        except ProviderError:
+            raise
+        except Exception as e:
+            raise ProviderError(f"获取 QQ 音乐播放地址失败：{e}") from e
+
+    def lyrics(self, row: dict) -> str:
+        async def run():
+            cred, client = await self._authed()
+            sid = str(row.get("song_id") or "").strip()
+            mid = str(row.get("mid") or "").strip()
+            try:
+                stype = int(str(row.get("song_type") or "1") or 1)
+            except (TypeError, ValueError):
+                stype = 1
+            value = int(sid) if sid.isdigit() else mid
+            for candidate in (value, mid):
+                if not candidate:
+                    continue
+                try:
+                    resp = await client.lyric.get_lyric(candidate, song_type=stype, qrc=False)
+                    text = str(getattr(resp, "lyric", "") or "")
+                    if text.strip():
+                        return text
+                except Exception:
+                    continue
+            return ""
+        try:
+            return asyncio.run(run())
+        except Exception:
+            return ""
+
+    def comment_count(self, row: dict) -> dict:
+        async def run():
+            cred, client = await self._authed()
+            sid = str(row.get("song_id") or "").strip()
+            if not sid.isdigit():
+                return {"count": 0, "display": ""}
+            resp = await client.comment.get_comment_count(biz_id=int(sid))
+            count = 0
+            display = ""
+            layers = [resp, getattr(resp, "response", None), getattr(resp, "data", None)]
+            for obj in layers:
+                if obj is None:
+                    continue
+                if isinstance(obj, dict):
+                    if not count and obj.get("count") is not None:
+                        try:
+                            count = int(obj.get("count") or 0)
+                        except (TypeError, ValueError):
+                            count = 0
+                    if not display and obj.get("count_view") is not None:
+                        display = str(obj.get("count_view") or "")
+                else:
+                    if not count and getattr(obj, "count", None) is not None:
+                        try:
+                            count = int(getattr(obj, "count") or 0)
+                        except (TypeError, ValueError):
+                            count = 0
+                    if not display and getattr(obj, "count_view", None) is not None:
+                        display = str(getattr(obj, "count_view") or "")
+                if count:
+                    break
+            return {"count": count, "display": display or format_comment_count(count)}
+        try:
+            return asyncio.run(run())
+        except Exception:
+            return {"count": 0, "display": ""}
+
+    def hot_comments(self, row: dict, limit: int = 20) -> list[dict]:
+        async def run():
+            cred, client = await self._authed()
+            sid = str(row.get("song_id") or "").strip()
+            if not sid.isdigit():
+                return []
+            resp = await client.comment.get_hot_comments(
+                biz_id=int(sid), page_num=1, page_size=max(1, min(int(limit or 20), 50))
+            )
+            if isinstance(resp, (list, tuple)):
+                items = list(resp)
+            else:
+                items = (
+                    getattr(resp, "comments", None)
+                    or getattr(resp, "data", None)
+                    or getattr(resp, "items", None)
+                    or []
+                )
+                if not isinstance(items, (list, tuple)):
+                    try:
+                        items = list(items)
+                    except TypeError:
+                        items = []
+            out = []
+            for it in items[:max(1, int(limit or 20))]:
+                nick = str(getattr(it, "nick", "") or "")
+                if not nick:
+                    user = getattr(it, "user", None)
+                    nick = str(getattr(user, "nick", "") or "") if user is not None else ""
+                content = str(getattr(it, "content", "") or "")
+                if not content.strip():
+                    continue
+                try:
+                    likes = int(getattr(it, "praise_num", 0) or 0)
+                except (TypeError, ValueError):
+                    likes = 0
+                out.append({"user": nick or "匿名用户", "content": content, "likes": likes})
+            return out
+        try:
+            return asyncio.run(run())
+        except ProviderError:
+            raise
+        except Exception as e:
+            raise ProviderError(f"读取 QQ 音乐评论失败：{e}") from e
+
+    def web_url(self, row: dict) -> str:
+        from urllib.parse import quote
+        mid = str(row.get("mid") or "").strip()
+        if mid:
+            return f"https://y.qq.com/n/ryqq/songDetail/{mid}"
+        q = f"{row.get('歌名', '')} {row.get('歌手', '')}".strip()
+        return ("https://y.qq.com/n/ryqq/search?w=" + quote(q)) if q else "https://y.qq.com/"
+

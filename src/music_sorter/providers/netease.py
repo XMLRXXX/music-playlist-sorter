@@ -11,7 +11,7 @@ from urllib.parse import unquote
 import requests
 import segno
 
-from .base import BaseProvider, ProviderError, format_release_time
+from .base import BaseProvider, ProviderError, format_comment_count, format_release_time
 from .netease_crypto import eapi_encrypt, weapi_encrypt
 
 EAPI_BASE = "https://interface.music.163.com"
@@ -664,3 +664,167 @@ class NeteaseProvider(BaseProvider):
 
     def unlike_tracks(self, rows, batch: int = 50, sleep: float = 0.4, progress=None, cancel_check=None) -> dict:
         return self._like_operation(rows, False, sleep, progress, cancel_check)
+
+    # ---------------- 2.1 直接播放 / 歌词 / 评论 ----------------
+    def play_url(self, row: dict, quality: str = "standard") -> dict:
+        sid = str(row.get("song_id") or "").strip()
+        if not sid.isdigit():
+            raise ProviderError("这首歌缺少有效的网易云歌曲 ID，无法播放")
+        song: dict = {}
+        try:
+            detail = self._weapi("/api/v3/song/detail", {"c": json.dumps([{"id": int(sid)}])})
+            songs = detail.get("songs") or []
+            if songs:
+                song = songs[0] or {}
+        except Exception:
+            song = {}
+
+        al = song.get("al") or song.get("album") or {}
+        if not isinstance(al, dict):
+            al = {}
+        cover = str(al.get("picUrl") or al.get("pic_url") or "")
+        try:
+            duration_ms = int(song.get("dt") or song.get("duration") or 0)
+        except (TypeError, ValueError):
+            duration_ms = 0
+        try:
+            fee = int(song.get("fee") or 0)
+        except (TypeError, ValueError):
+            fee = 0
+        vip = fee in (1, 4)
+
+        if str(quality).lower() == "sq":
+            candidates = [
+                ("SQ", "lossless", "flac"),
+                ("HQ", "exhigh", "mp3"),
+                ("标准", "standard", "mp3"),
+            ]
+        else:
+            candidates = [("标准", "standard", "mp3")]
+
+        label_by_level = {
+            "lossless": "SQ", "hires": "SQ",
+            "exhigh": "HQ", "higher": "HQ",
+            "standard": "标准",
+        }
+        saw_ok = False
+        for label, level, enc in candidates:
+            try:
+                data = self._weapi(
+                    "/api/song/enhance/player/url/v1",
+                    {"ids": json.dumps([int(sid)]), "level": level, "encodeType": enc},
+                )
+            except Exception:
+                continue
+            if int(data.get("code", 0) or 0) != 200:
+                continue
+            saw_ok = True
+            arr = data.get("data") or []
+            item = arr[0] if arr else {}
+            if not isinstance(item, dict):
+                continue
+            url = str(item.get("url") or "").strip()
+            if not url:
+                continue
+            if url.startswith("http://"):
+                url = "https://" + url[len("http://"):]
+            actual_level = str(item.get("level") or "").lower()
+            actual_label = label_by_level.get(actual_level) or label
+            if actual_label == "SQ":
+                actual_key = "sq"
+            elif actual_label == "HQ":
+                actual_key = "hq"
+            else:
+                actual_key = "standard"
+            trial = bool(item.get("freeTrialInfo"))
+            try:
+                item_dur = int(item.get("time") or 0)
+            except (TypeError, ValueError):
+                item_dur = 0
+            return {
+                "url": url,
+                "quality_label": actual_label,
+                "quality_level": actual_key,
+                "vip": vip,
+                "cover_url": cover,
+                "duration_ms": item_dur or duration_ms,
+                "trial": trial,
+                "requested_quality": str(quality).lower(),
+                "encode_type": str(item.get("type") or enc or ""),
+            }
+
+        if saw_ok:
+            raise ProviderError("网易云没有返回播放地址：可能是 VIP/付费歌曲、无版权或已下架，请确认当前账号可以播放这首歌")
+        raise ProviderError("获取网易云播放地址失败，请检查网络后重试")
+
+    def lyrics(self, row: dict) -> str:
+        sid = str(row.get("song_id") or "").strip()
+        if not sid.isdigit():
+            return ""
+        try:
+            data = self._weapi("/api/song/lyric", {"id": int(sid), "lv": -1, "kv": -1, "tv": -1})
+            lrc = (data.get("lrc") or {}) if isinstance(data, dict) else {}
+            return str(lrc.get("lyric") or "")
+        except Exception:
+            return ""
+
+    def comment_count(self, row: dict) -> dict:
+        sid = str(row.get("song_id") or "").strip()
+        if not sid.isdigit():
+            return {"count": 0, "display": ""}
+        try:
+            headers = {"User-Agent": UA_WEB, "Referer": "https://music.163.com/"}
+            cookie = self._cookie_header()
+            if cookie:
+                headers["Cookie"] = cookie
+            data = self._request(
+                "GET",
+                f"https://music.163.com/api/v1/resource/comments/R_SO_4_{sid}",
+                params={"limit": 1, "offset": 0},
+                headers=headers,
+                timeout=12,
+            )
+            total = int(data.get("total") or 0)
+            return {"count": total, "display": format_comment_count(total)}
+        except Exception:
+            return {"count": 0, "display": ""}
+
+    def hot_comments(self, row: dict, limit: int = 20) -> list[dict]:
+        sid = str(row.get("song_id") or "").strip()
+        if not sid.isdigit():
+            return []
+        limit = max(1, min(int(limit or 20), 50))
+        headers = {"User-Agent": UA_WEB, "Referer": "https://music.163.com/"}
+        cookie = self._cookie_header()
+        if cookie:
+            headers["Cookie"] = cookie
+        data = self._request(
+            "GET",
+            f"https://music.163.com/api/v1/resource/comments/R_SO_4_{sid}",
+            params={"limit": limit, "offset": 0},
+            headers=headers,
+            timeout=15,
+        )
+        raw = data.get("hotComments") or data.get("comments") or []
+        out = []
+        for it in list(raw)[:limit]:
+            if not isinstance(it, dict):
+                continue
+            user = it.get("user") or {}
+            nick = str(user.get("nickname") or "匿名用户") if isinstance(user, dict) else "匿名用户"
+            content = str(it.get("content") or "")
+            if not content.strip():
+                continue
+            try:
+                likes = int(it.get("likedCount") or 0)
+            except (TypeError, ValueError):
+                likes = 0
+            out.append({"user": nick, "content": content, "likes": likes})
+        return out
+
+    def web_url(self, row: dict) -> str:
+        sid = str(row.get("song_id") or "").strip()
+        if sid:
+            return f"https://music.163.com/#/song?id={sid}"
+        return "https://music.163.com/"
+
