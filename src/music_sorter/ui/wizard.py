@@ -916,22 +916,30 @@ class WizardPage(QWidget):
             "refused": ("登录被拒绝", st.get("message") or "手机端拒绝了登录，请重新扫码。"),
             "cancelled": ("已取消登录", "可以重新点击「扫码登录」。" if not is_netease else "可以重新打开官方网页登录或使用二维码登录。"),
             "error": ("登录出错", st.get("message") or "请稍后重试。"),
+            "device_limit": ("登录设备超限", st.get("message") or "请先在手机 QQ 音乐设备管理中移除不用的设备，再重新扫码。"),
+            "restricted": ("账号受限", st.get("message") or "请在官方 App 查看账号状态。"),
+            "rate_limited": ("操作过于频繁", st.get("message") or "请稍等几分钟再重新扫码。"),
             "success": ("登录成功", "正在读取账号信息…"),
         }
         title, msg = messages.get(status, ("未登录", default_msg))
         self.login_status_title.setText(title)
         self.login_status_msg.setText(msg)
+        terminal = ("idle", "cancelled", "error", "refused", "expired", "device_limit", "restricted", "rate_limited")
         if is_netease:
             self.login_btn.setText("重新打开官方网页登录" if status and status not in ("idle", "cancelled") else "打开官方网页登录（推荐）")
             self.qr_login_btn.setText("重新生成二维码" if status in ("waiting", "scanned", "expired") else "二维码登录（备用）")
         else:
-            self.login_btn.setText("扫码登录" if not status or status in ("idle", "cancelled", "error", "refused", "expired") else "重新生成二维码")
+            self.login_btn.setText("重新扫码登录" if status in ("device_limit", "restricted", "rate_limited") else ("扫码登录" if not status or status in terminal else "重新生成二维码"))
         self.cancel_login_btn.setVisible(status in ("starting", "waiting", "scanned", "confirmed"))
-        if status in ("idle", "cancelled", "error", "refused", "expired"):
+        if status in terminal:
             if is_netease:
                 # 网易云主路径是官方网页窗口；未处于备用二维码轮询状态时不要展示旧二维码。
                 self.qr_label.setPixmap(QPixmap())
-            if is_netease or not self.qr_label.pixmap() or self.qr_label.pixmap().isNull():
+            if not is_netease and status in ("device_limit", "restricted", "rate_limited"):
+                # 已扫码但授权失败，旧二维码已经消费，不再继续展示。
+                self.qr_label.setPixmap(QPixmap())
+                self.qr_label.setText("请先移除旧设备\n再重新扫码" if status == "device_limit" else ("账号受限\n请在官方 App 查看" if status == "restricted" else "操作过于频繁\n请稍后再试"))
+            elif is_netease or not self.qr_label.pixmap() or self.qr_label.pixmap().isNull():
                 self.qr_label.setText("二维码将在这里显示" if not is_netease else "官方网页\n登录窗口")
 
     # =====================================================================

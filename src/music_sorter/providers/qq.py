@@ -20,8 +20,10 @@ class QQProvider(BaseProvider):
         self.dir = self.data_dir / "qq"
         self.dir.mkdir(parents=True, exist_ok=True)
         self.cred_path = self.dir / "credential.json"
+        self.device_path = self.dir / "device.json"
         self.qr_path = self.dir / "login_qr.png"
         self._lock = threading.Lock()
+        self._device_lock = threading.Lock()
         self._state = {"status": "idle", "message": "", "account": "", "qr_version": 0}
         self._cancel = threading.Event()
         self._thread: threading.Thread | None = None
@@ -42,12 +44,36 @@ class QQProvider(BaseProvider):
         data = json.loads(self.cred_path.read_text(encoding="utf-8"))
         return Credential.model_validate(data)
 
-    async def _authed(self):
+    def _ensure_device_file(self) -> str:
+        """为 QQ 音乐客户端固定一份本机设备指纹。
+
+        qqmusic-api 的 Client() 在未传 device_path 时会在内存里随机生成一套
+        OpenUDID / IMEI，每次登录都像一台全新设备，反复扫码很容易触发
+        「登录设备超限」(20279)。把设备信息落到数据目录后，同一份数据目录的
+        每次扫码、每次启动都复用同一台设备身份。
+        """
+        with self._device_lock:
+            if not self.device_path.exists():
+                try:
+                    from qqmusic_api.utils.device import DeviceManager
+
+                    async def _init():
+                        await DeviceManager(self.device_path).get_device()
+
+                    asyncio.run(_init())
+                except Exception:
+                    pass
+        return str(self.device_path)
+
+    def _make_client(self, credential=None):
         from qqmusic_api import Client
+        return Client(credential=credential, device_path=self._ensure_device_file())
+
+    async def _authed(self):
         cred = self._load_credential()
         if cred is None:
             raise ProviderError("还没有登录 QQ 音乐，请先扫码登录")
-        client = Client(credential=cred)
+        client = self._make_client(cred)
         try:
             expired = await client.login.check_expired(cred)
         except Exception:
@@ -66,11 +92,10 @@ class QQProvider(BaseProvider):
             return dict(result)
         try:
             async def probe():
-                from qqmusic_api import Client
                 cred = self._load_credential()
                 if cred is None:
                     return False, ""
-                client = Client(credential=cred)
+                client = self._make_client(cred)
                 try:
                     expired = await client.login.check_expired(cred)
                 except Exception:
@@ -88,14 +113,34 @@ class QQProvider(BaseProvider):
         self._status_cache = (time.time(), result)
         return dict(result)
 
+    def has_session(self) -> bool:
+        return self.cred_path.exists()
+
     def clear_login(self) -> None:
+        """退出 QQ 音乐登录：先通知服务端注销当前设备，再清理本地凭证。"""
         self.cancel_login()
+        cred = None
+        try:
+            cred = self._load_credential()
+        except Exception:
+            cred = None
+        if cred is not None:
+            async def run():
+                client = self._make_client(cred)
+                await client.login.logout(cred)
+
+            try:
+                asyncio.run(run())
+            except Exception:
+                # 网络异常或凭证已过期时仍然允许清理本地登录，避免卡在退出流程里。
+                pass
         try:
             if self.cred_path.exists():
                 self.cred_path.unlink()
         except Exception:
             pass
         self._status_cache = None
+        self._set_state(status="idle", message="已退出登录", account="", qr_version=int(time.time() * 1000))
 
     # ---------------- 扫码登录 ----------------
     def login_state(self) -> dict:
@@ -142,13 +187,19 @@ class QQProvider(BaseProvider):
             self._set_state(status="error", message=f"登录流程出错：{e}")
 
     async def _login_loop(self) -> None:
-        from qqmusic_api import Client
+        from qqmusic_api.core import (
+            LoginAccountRestrictedError,
+            LoginDeviceLimitError,
+            LoginError,
+            LoginRateLimitError,
+        )
         from qqmusic_api.modules.login import QRLoginType, QRCodeLoginEvents
 
-        client = Client()
+        client = self._make_client()
         deadline = time.time() + 300
         last_event = None
         qr = None
+        fail_count = 0
 
         async def new_qr():
             nonlocal qr
@@ -169,10 +220,42 @@ class QQProvider(BaseProvider):
                 return
             try:
                 res = await client.login.check_qrcode(qr)
+            except LoginDeviceLimitError:
+                self._set_state(
+                    status="device_limit",
+                    message=(
+                        "QQ 音乐登录设备已达上限（20279）。请打开手机 QQ 音乐「我的 → 设置 → "
+                        "设备管理 / 账号与安全 → 已登录设备」，移除一台不用的设备（或退出其他电脑端），"
+                        "再重新扫码登录。"
+                    ),
+                )
+                return
+            except LoginAccountRestrictedError as e:
+                code = getattr(e, "code", "") or ""
+                self._set_state(
+                    status="restricted",
+                    message=f"QQ 音乐账号受限，暂时无法登录（{code or '受限'}）。请在官方 App 查看账号状态。",
+                )
+                return
+            except LoginRateLimitError:
+                self._set_state(
+                    status="rate_limited",
+                    message="QQ 音乐登录操作过于频繁（104604），请等几分钟后重新扫码登录。",
+                )
+                return
+            except LoginError as e:
+                # 已扫码后业务校验失败（参数错误/账号绑定异常等）时二维码已消费，不能继续轮询。
+                self._set_state(status="error", message=f"QQ 音乐登录失败：{e}")
+                return
             except Exception as e:
+                fail_count += 1
+                if fail_count >= 3:
+                    self._set_state(status="error", message=f"查询扫码状态失败：{e}。请重新扫码登录。")
+                    return
                 self._set_state(message=f"查询扫码状态出错，稍后重试：{e}")
                 await asyncio.sleep(2)
                 continue
+            fail_count = 0
             ev = res.event
             if ev == QRCodeLoginEvents.DONE and res.credential is not None:
                 self._save_credential(res.credential)

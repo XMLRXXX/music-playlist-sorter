@@ -1664,6 +1664,21 @@ class SettingsPage(QWidget):
         cl.addLayout(row)
         layout.addWidget(card)
 
+        # QQ 音乐登录
+        qq_card = make_card()
+        qc = vbox(qq_card, (20, 16, 20, 16), 8)
+        qc.addWidget(make_label("QQ 音乐登录", "cardTitle"))
+        self.qq_login_label = make_label("", "muted", wrap=True)
+        qc.addWidget(self.qq_login_label)
+        qq_row = hbox()
+        qq_row.setSpacing(8)
+        self.qq_logout_btn = ghost_button("退出 QQ 音乐登录")
+        self.qq_logout_btn.clicked.connect(self._logout_qq)
+        qq_row.addWidget(self.qq_logout_btn)
+        qq_row.addStretch(1)
+        qc.addLayout(qq_row)
+        layout.addWidget(qq_card)
+
         # 外观与动效
         anim_card = make_card()
         ac = vbox(anim_card, (20, 16, 20, 16), 8)
@@ -1785,8 +1800,60 @@ class SettingsPage(QWidget):
                 self.ui_scale_combo.setCurrentIndex(idx)
                 self.ui_scale_combo.blockSignals(False)
             self.ui_scale_status.setText("当前：" + (self.ui_scale_combo.currentText() if val != "auto" else "跟随系统"))
+        self._refresh_qq_login_ui()
         self._refresh_netease_risk_ui()
         self.refresh_logs()
+
+    def _refresh_qq_login_ui(self) -> None:
+        if not hasattr(self, "qq_login_label"):
+            return
+        try:
+            p = self.state.platform("qq")
+            logged = bool(p.has_session())
+        except Exception:
+            logged = False
+        if logged:
+            self.qq_login_label.setText(
+                "本机已保存 QQ 音乐登录凭证。退出时会向 QQ 音乐注销当前设备，释放这台设备的登录名额。"
+            )
+            self.qq_logout_btn.setEnabled(True)
+        else:
+            self.qq_login_label.setText("本机尚未登录 QQ 音乐。")
+            self.qq_logout_btn.setEnabled(False)
+
+    def _logout_qq(self) -> None:
+        if QMessageBox.question(
+            self, "退出 QQ 音乐登录",
+            "将向 QQ 音乐注销本机当前登录设备，并删除本机保存的 QQ 音乐凭证（不会影响账号里的歌单和喜欢数据）。\n"
+            "注销后可释放这台设备的登录名额。确认退出？",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        ) != QMessageBox.StandardButton.Yes:
+            return
+        try:
+            p = self.state.platform("qq")
+        except Exception as e:  # noqa: BLE001
+            QMessageBox.warning(self, "退出失败", str(e))
+            return
+        self.qq_logout_btn.setEnabled(False)
+        self.qq_login_label.setText("正在注销本机设备并清理本地凭证…")
+
+        def work(_log):
+            p.clear_login()
+            return True
+
+        def done(_res):
+            self._refresh_qq_login_ui()
+            win = self.window()
+            if hasattr(win, "refresh_account_async"):
+                win.refresh_account_async()
+            QMessageBox.information(self, "已退出 QQ 音乐登录", "已注销本机当前登录设备，并清除本地 QQ 音乐凭证。")
+
+        def failed(msg):
+            self._refresh_qq_login_ui()
+            QMessageBox.warning(self, "退出失败", msg)
+
+        run_task(self, work, done, failed)
 
     def _on_ui_scale_changed(self, _idx: int) -> None:
         val = str(self.ui_scale_combo.currentData() or "auto")
