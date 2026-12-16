@@ -144,10 +144,27 @@ def _apply_app_config(state) -> None:
         pass
 
 
-def _instance_keys() -> tuple[Path, str]:
+def _windows_session_id() -> int:
+    """当前 Windows 登录会话 ID；非 Windows 或获取失败时返回 0。"""
+    if not sys.platform.startswith("win"):
+        return 0
+    try:
+        import ctypes
+        sid = ctypes.c_ulong(0)
+        if ctypes.windll.kernel32.ProcessIdToSessionId(os.getpid(), ctypes.byref(sid)):
+            return int(sid.value)
+    except Exception:
+        pass
+    return 0
+
+
+def _instance_keys(session_id: int | None = None) -> tuple[Path, str]:
+    """单实例锁按「临时目录 + Windows 会话」隔离，避免另一桌面/远程会话里的后台实例挡住本会话启动。"""
     temp_root = Path(tempfile.gettempdir())
-    token = hashlib.sha1(str(temp_root).encode("utf-8")).hexdigest()[:12]
-    return temp_root / "MusicSorter-instance.lock", f"MusicSorter-single-{token}"
+    sid = _windows_session_id() if session_id is None else int(session_id)
+    token = hashlib.sha1(f"{temp_root}|session:{sid}".encode("utf-8")).hexdigest()[:12]
+    filename = "MusicSorter-instance.lock" if sid == 0 else f"MusicSorter-instance-s{sid}.lock"
+    return temp_root / filename, f"MusicSorter-single-{token}"
 
 
 def _notify_existing_instance(server_name: str) -> bool:

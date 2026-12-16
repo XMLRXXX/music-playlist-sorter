@@ -68,9 +68,19 @@ class LifecycleTest(unittest.TestCase):
 
     def test_single_instance_lock_keys_are_stable(self):
         from music_sorter.ui.entry import _instance_keys
-        path1, name1 = _instance_keys()
-        path2, name2 = _instance_keys()
-        self.assertEqual(path1, path2)
-        self.assertEqual(name1, name2)
-        self.assertTrue(str(path1).endswith(".lock"))
-        self.assertTrue(name1.startswith("MusicSorter-single-"))
+        for sid in (0, 1, 7):
+            path1, name1 = _instance_keys(sid)
+            path2, name2 = _instance_keys(sid)
+            self.assertEqual(path1, path2)
+            self.assertEqual(name1, name2)
+            self.assertTrue(str(path1).endswith(".lock"))
+            self.assertTrue(name1.startswith("MusicSorter-single-"))
+
+    def test_single_instance_lock_keys_are_isolated_per_windows_session(self):
+        from music_sorter.ui.entry import _instance_keys
+        path1, name1 = _instance_keys(1)
+        path2, name2 = _instance_keys(7)
+        self.assertNotEqual(path1, path2)
+        self.assertNotEqual(name1, name2)
+        self.assertIn("s1", path1.name)
+        self.assertIn("s7", path2.name)
