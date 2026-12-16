@@ -47,8 +47,9 @@ def _configure_high_dpi() -> None:
         except Exception:
             pass
         try:
-            # 125%/150% 是分数 DPR；PassThrough 会让文字落在半像素上发虚，改用 Round。
-            QGuiApplication.setHighDpiScaleFactorRoundingPolicy(Qt.HighDpiScaleFactorRoundingPolicy.Round)
+            # 保留 Windows 125%/150% 的分数 DPR（PassThrough），避免 Round 把 150% 变成 200%、
+            # 把 125% 变成 100%；文字清晰度由 Per-Monitor V2、pt 字号向量字体和 SVG 图标保证。
+            QGuiApplication.setHighDpiScaleFactorRoundingPolicy(Qt.HighDpiScaleFactorRoundingPolicy.PassThrough)
         except Exception:
             pass
     except Exception:

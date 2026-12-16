@@ -9,7 +9,7 @@
 - 第 5 步高级设置：改为固定高度 56px 的占位栈，展开/收起只切换内容页，不再改变整页布局高度；三张统计卡、预览表高度保持不变，消除展开瞬间的压扁、文字裁切与重排卡顿。
 - 统计卡 `StatCard`：设置明确最小高度（普通 92px / 紧凑 76px）和固定纵向尺寸策略，说明文字禁止换行。
 - 文字清晰度：Windows 优先使用 `Microsoft YaHei UI` 字体栈，字重只保留 400/700（取消 500/600 合成粗体）；字体改用灰度抗锯齿与完整 hinting；Tabler 图标改为 `QIconEngine` 实时矢量绘制，不再预渲染栅格；移除 QSS 全局 `font-family` 覆盖。
-- 高 DPI：启用 Qt `Round` 缩放取整策略，创建 QApplication 前声明 `AA_ShareOpenGLContexts`；设置页新增「界面缩放（重启后生效）」（跟随系统 / 100% / 125% / 150%）；新增 `--ui-diag` 输出屏幕 DPR、字体与缩放诊断到控制台和 `ui_diag.txt`。
+- 高 DPI：保留 Windows 125%/150% 分数缩放（Qt `PassThrough`，配合每显示器 DPI 感知），创建 QApplication 前声明 `AA_ShareOpenGLContexts`；设置页新增「界面缩放（重启后生效）」（跟随系统 / 100% / 125% / 150%）；新增 `--ui-diag` 输出屏幕 DPR、字体与缩放诊断到控制台和 `ui_diag.txt`。
 
 ### 网易云登录与风控保护（借鉴开源 Mineradio）
 
