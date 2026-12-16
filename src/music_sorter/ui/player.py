@@ -12,10 +12,10 @@ import requests
 from PySide6.QtCore import QObject, QPoint, QRectF, QSize, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import (
     QColor, QDesktopServices, QFontMetrics, QGuiApplication, QLinearGradient,
-    QPainter, QPainterPath, QPixmap,
+    QPainter, QPainterPath, QPen, QPixmap,
 )
 from PySide6.QtWidgets import (
-    QAbstractItemView, QDialog, QFrame, QGraphicsDropShadowEffect, QHBoxLayout, QLabel,
+    QAbstractItemView, QDialog, QFrame, QGraphicsDropShadowEffect, QGridLayout, QHBoxLayout, QLabel,
     QListWidget, QListWidgetItem, QMenu, QMessageBox, QPushButton, QSizePolicy,
     QSlider, QTextBrowser, QToolTip, QVBoxLayout, QWidget,
 )
@@ -159,7 +159,11 @@ class ElidedLabel(QLabel):
 
 
 class SeekSlider(QSlider):
-    """支持点击任意位置直接跳转的进度条。"""
+    """支持点击任意位置直接跳转的进度条（自绘轨道，避免禁用态出现粗灰框）。"""
+
+    TRACK_HEIGHT = 4
+    KNOB_SIZE = 12
+    TRACK_INSET = 6
 
     def __init__(self, parent=None):
         super().__init__(Qt.Orientation.Horizontal, parent)
@@ -170,17 +174,56 @@ class SeekSlider(QSlider):
         self.setFixedHeight(20)
         self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setAttribute(Qt.WidgetAttribute.WA_Hover, True)
 
     def _set_from_x(self, x: float) -> None:
         span_value = self.maximum() - self.minimum()
         if span_value <= 0:
             return
-        usable = max(1.0, self.width() - 14.0)
-        ratio = (float(x) - 7.0) / usable
+        usable = max(1.0, float(self.width()) - 2.0 * self.TRACK_INSET)
+        ratio = (float(x) - self.TRACK_INSET) / usable
         ratio = min(1.0, max(0.0, ratio))
         value = int(self.minimum() + ratio * span_value)
         self.setValue(value)
         self.sliderMoved.emit(value)
+
+    def paintEvent(self, event) -> None:  # noqa: N802
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        w = float(self.width())
+        h = float(self.height())
+        inset = float(self.TRACK_INSET)
+        track_h = float(self.TRACK_HEIGHT)
+        track = QRectF(inset, (h - track_h) / 2.0, max(0.0, w - 2.0 * inset), track_h)
+        enabled = self.isEnabled()
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor("#e5e5ea" if enabled else "#ececf0"))
+        p.drawRoundedRect(track, track_h / 2.0, track_h / 2.0)
+
+        span = self.maximum() - self.minimum()
+        ratio = 0.0
+        if span > 0:
+            ratio = min(1.0, max(0.0, (self.value() - self.minimum()) / float(span)))
+        if ratio > 0.0:
+            active = QRectF(track.x(), track.y(), max(track_h, track.width() * ratio), track_h)
+            p.setBrush(QColor(theme.ACCENT if enabled else "#c7c7cc"))
+            p.drawRoundedRect(active, track_h / 2.0, track_h / 2.0)
+
+        knob = float(self.KNOB_SIZE) if (enabled and self.isSliderDown()) else float(self.KNOB_SIZE - 2)
+        cx = track.x() + track.width() * ratio
+        cy = h / 2.0
+        knob_rect = QRectF(cx - knob / 2.0, cy - knob / 2.0, knob, knob)
+        if enabled:
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(QColor("#ffffff"))
+            p.drawEllipse(knob_rect.adjusted(-1, -1, 1, 1))
+            p.setBrush(QColor(theme.ACCENT))
+            p.drawEllipse(knob_rect.adjusted(1.5, 1.5, -1.5, -1.5))
+        else:
+            p.setBrush(QColor("#ffffff"))
+            p.setPen(QPen(QColor("#d2d2d7" if span > 0 else "#dcdce2"), 1.2))
+            p.drawEllipse(knob_rect)
+        p.end()
 
     def mousePressEvent(self, event) -> None:  # noqa: N802
         if event.button() == Qt.MouseButton.LeftButton and self.maximum() > self.minimum():
@@ -977,10 +1020,11 @@ class PlayerBar(QFrame):
         super().__init__(parent)
         self.controller = controller
         self.setObjectName("playerBar")
-        self.setFixedHeight(76)
+        self.setFixedHeight(theme.PLAYER_HEIGHT)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self._seeking = False
         self._loading = False
+        self._playing = False
         self._meta: dict | None = None
         self._for_row = False
         self._syncing_volume = False
@@ -1011,14 +1055,15 @@ class PlayerBar(QFrame):
         return btn
 
     def _build(self) -> None:
-        root = QHBoxLayout(self)
+        root = QGridLayout(self)
         root.setContentsMargins(20, 8, 20, 8)
-        root.setSpacing(14)
+        root.setHorizontalSpacing(14)
+        root.setVerticalSpacing(0)
 
         # ---------- 左：封面 + 歌名/歌手 + 喜欢/评论/更多 ----------
         left = QWidget()
-        left.setMinimumWidth(220)
-        left.setMaximumWidth(310)
+        left.setMinimumWidth(200)
+        left.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
         ll = QHBoxLayout(left)
         ll.setContentsMargins(0, 0, 0, 0)
         ll.setSpacing(10)
@@ -1061,15 +1106,19 @@ class PlayerBar(QFrame):
         info.addLayout(mini_row)
         info.addStretch(1)
         ll.addLayout(info, 1)
-        root.addWidget(left, 2)
 
         # ---------- 中：随机/上一首/播放/下一首 + 进度 ----------
+        # 固定宽度 + 左右等弹性列，保证整个中区严格居中于播放栏；播放键与进度条共用同一中轴。
         center = QWidget()
-        center.setMinimumWidth(250)
+        center.setFixedWidth(460)
+        center.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Preferred)
         cl = QVBoxLayout(center)
         cl.setContentsMargins(0, 0, 0, 0)
-        cl.setSpacing(2)
-        ctrl = QHBoxLayout()
+        cl.setSpacing(4)
+
+        ctrl_wrap = QWidget()
+        ctrl_wrap.setFixedHeight(44)
+        ctrl = QHBoxLayout(ctrl_wrap)
         ctrl.setContentsMargins(0, 0, 0, 0)
         ctrl.setSpacing(10)
         self.shuffle_btn = self._icon_button("shuffle", "随机播放", 18, checkable=True)
@@ -1083,14 +1132,21 @@ class PlayerBar(QFrame):
         self.play_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.play_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.next_btn = self._icon_button("next", "下一首", 19)
+        # 右侧占位与「随机」等宽，使播放键精确落在中轴上，而不是被左侧多出的按钮推偏。
+        self._shuffle_balance = QWidget()
+        self._shuffle_balance.setFixedSize(30, 30)
         ctrl.addStretch(1)
-        ctrl.addWidget(self.shuffle_btn)
-        ctrl.addWidget(self.prev_btn)
-        ctrl.addWidget(self.play_btn)
-        ctrl.addWidget(self.next_btn)
+        ctrl.addWidget(self.shuffle_btn, 0, Qt.AlignmentFlag.AlignVCenter)
+        ctrl.addWidget(self.prev_btn, 0, Qt.AlignmentFlag.AlignVCenter)
+        ctrl.addWidget(self.play_btn, 0, Qt.AlignmentFlag.AlignVCenter)
+        ctrl.addWidget(self.next_btn, 0, Qt.AlignmentFlag.AlignVCenter)
+        ctrl.addWidget(self._shuffle_balance, 0, Qt.AlignmentFlag.AlignVCenter)
         ctrl.addStretch(1)
-        cl.addLayout(ctrl)
-        prog = QHBoxLayout()
+        cl.addWidget(ctrl_wrap)
+
+        prog_wrap = QWidget()
+        prog_wrap.setFixedHeight(20)
+        prog = QHBoxLayout(prog_wrap)
         prog.setContentsMargins(0, 0, 0, 0)
         prog.setSpacing(8)
         self.elapsed_label = QLabel("00:00")
@@ -1105,19 +1161,22 @@ class PlayerBar(QFrame):
         prog.addWidget(self.elapsed_label)
         prog.addWidget(self.seek_slider, 1)
         prog.addWidget(self.total_label)
-        cl.addLayout(prog)
-        root.addWidget(center, 3)
+        cl.addWidget(prog_wrap)
+        root.addWidget(left, 0, 0, 1, 1)
+        root.addWidget(center, 0, 0, 1, 3, Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignVCenter)
 
         # ---------- 右：音量 + 音质 + 音效 + 歌词 + 队列 ----------
         right = QWidget()
+        right.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
         rl = QHBoxLayout(right)
         rl.setContentsMargins(0, 0, 0, 0)
-        rl.setSpacing(5)
+        rl.setSpacing(4)
+        rl.addStretch(1)
         self.volume_btn = self._icon_button("volume", "静音", 18)
         self.volume_slider = QSlider(Qt.Orientation.Horizontal)
         self.volume_slider.setObjectName("volumeSlider")
         self.volume_slider.setRange(0, 100)
-        self.volume_slider.setFixedWidth(64)
+        self.volume_slider.setFixedWidth(56)
         self.volume_slider.setFixedHeight(20)
         self.volume_slider.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.volume_slider.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -1130,7 +1189,7 @@ class PlayerBar(QFrame):
         self.quality_btn.setCheckable(True)
         self.quality_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.quality_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.quality_btn.setFixedHeight(26)
+        self.quality_btn.setFixedSize(40, 26)
         self.sound_btn = self._icon_button("sound", "音效", 18)
         self.sound_btn.setEnabled(False)
         self.sound_btn.setToolTip("音效暂不支持：QQ 音乐 / 网易云的专有音效、均衡器属于平台私有能力，第三方播放器无法接入；可用系统音量或外放设备调节。")
@@ -1144,7 +1203,10 @@ class PlayerBar(QFrame):
         self.queue_btn = self._icon_button("queue", "播放队列", 18, checkable=True)
         for w in (self.volume_btn, self.volume_slider, sep, self.quality_btn, self.sound_btn, self.lyrics_btn, self.queue_btn):
             rl.addWidget(w)
-        root.addWidget(right, 0)
+        root.addWidget(right, 0, 2, 1, 1, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        root.setColumnStretch(0, 1)
+        root.setColumnStretch(1, 0)
+        root.setColumnStretch(2, 1)
 
     def resizeEvent(self, event) -> None:  # noqa: N802
         super().resizeEvent(event)
@@ -1212,8 +1274,9 @@ class PlayerBar(QFrame):
         self.more_btn.setEnabled(False)
         self.prev_btn.setEnabled(False)
         self.next_btn.setEnabled(False)
+        self._playing = False
         self.play_btn.setEnabled(False)
-        self.play_btn.setIcon(self._icon("play", "#ffffff", 20))
+        self._refresh_play_icon()
         self.play_btn.setToolTip("播放")
         self.lyrics_btn.setEnabled(False)
         self.queue_btn.setEnabled(False)
@@ -1260,6 +1323,7 @@ class PlayerBar(QFrame):
         self.prev_btn.setEnabled(has_queue)
         self.next_btn.setEnabled(has_queue)
         self.play_btn.setEnabled(has_queue and not bool(meta.get("loading")))
+        self._refresh_play_icon()
         self.shuffle_btn.setEnabled(has_queue)
         self.heart_btn.setEnabled(True)
         self.comment_btn.setEnabled(True)
@@ -1276,7 +1340,7 @@ class PlayerBar(QFrame):
             self.seek_slider.setRange(0, 0)
             self.seek_slider.setValue(0)
             self.seek_slider.blockSignals(False)
-            self.play_btn.setIcon(self._icon("play", "#ffffff", 20))
+            self._refresh_play_icon()
         else:
             self._duration_ms = int(meta.get("duration_ms") or 0)
             self.seek_slider.setEnabled(self._duration_ms > 0)
@@ -1287,18 +1351,21 @@ class PlayerBar(QFrame):
                 self.seek_slider.blockSignals(False)
                 self.total_label.setText(format_time(self._duration_ms))
 
+    def _refresh_play_icon(self) -> None:
+        kind = "pause" if self._playing else "play"
+        color = "#ffffff" if self.play_btn.isEnabled() else theme.TEXT_TERTIARY
+        self.play_btn.setIcon(self._icon(kind, color, 20))
+
     def _on_playback_changed(self, playing: bool) -> None:
-        if playing:
-            self.play_btn.setIcon(self._icon("pause", "#ffffff", 20))
-            self.play_btn.setToolTip("暂停")
-        else:
-            self.play_btn.setIcon(self._icon("play", "#ffffff", 20))
-            self.play_btn.setToolTip("播放")
+        self._playing = bool(playing)
+        self._refresh_play_icon()
+        self.play_btn.setToolTip("暂停" if playing else "播放")
 
     def _on_loading(self, loading: bool) -> None:
         self._loading = bool(loading)
         if self._for_row:
             self.play_btn.setEnabled(not self._loading and bool(self._meta and int(self._meta.get("total") or 0) > 0))
+            self._refresh_play_icon()
         if self._loading:
             self.play_btn.setToolTip("正在获取播放地址…")
         elif self._meta is not None:

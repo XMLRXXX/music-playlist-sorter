@@ -46,7 +46,7 @@ RADIUS_PILL = 999
 CONTROL_HEIGHT = 36
 BUTTON_HEIGHT = 36
 TABLE_ROW_HEIGHT = 44
-PLAYER_HEIGHT = 76
+PLAYER_HEIGHT = 84
 SHADOW_CARD = "0 1px 3px rgba(0,0,0,.06)"
 SHADOW_POPUP = "0 8px 24px rgba(0,0,0,.12)"
 
@@ -828,6 +828,7 @@ QPushButton#playerMiniBtn:hover {{ background: #f0f0f4; color: {TEXT}; }}
 QPushButton#playerMiniBtn:disabled {{ background: transparent; }}
 QPushButton#playBtn {{
     background: {ACCENT};
+    border: none;
     border-radius: 22px;
     padding: 0px;
     min-width: 44px;
@@ -837,14 +838,15 @@ QPushButton#playBtn {{
 }}
 QPushButton#playBtn:hover {{ background: {ACCENT_HOVER}; }}
 QPushButton#playBtn:pressed {{ background: {ACCENT_PRESSED}; }}
-QPushButton#playBtn:disabled {{ background: #d2d2d7; }}
+QPushButton#playBtn:disabled {{ background: #eef0f3; }}
 QPushButton#qualityBtn {{
     background: #f0f0f4;
     color: {TEXT_SECONDARY};
+    border: none;
     border-radius: 8px;
-    padding: 4px 8px;
-    min-width: 34px;
-    max-width: 42px;
+    padding: 0px;
+    min-width: 40px;
+    max-width: 40px;
     min-height: 26px;
     max-height: 26px;
     font-size: 9pt;
@@ -874,32 +876,7 @@ QFrame#playerSep {{
     min-height: 22px;
     max-height: 22px;
 }}
-QSlider#seekSlider::groove:horizontal {{
-    height: 4px;
-    background: #e5e5ea;
-    border-radius: 2px;
-}}
-QSlider#seekSlider::sub-page:horizontal {{
-    height: 4px;
-    background: {ACCENT};
-    border-radius: 2px;
-}}
-QSlider#seekSlider::add-page:horizontal {{
-    height: 4px;
-    background: #e5e5ea;
-    border-radius: 2px;
-}}
-QSlider#seekSlider::handle:horizontal {{
-    width: 12px;
-    height: 12px;
-    margin: -4px 0;
-    border-radius: 6px;
-    background: {ACCENT};
-    border: 2px solid #ffffff;
-}}
-QSlider#seekSlider::handle:horizontal:hover {{ background: {ACCENT_HOVER}; }}
-QSlider#seekSlider:disabled::sub-page:horizontal {{ background: #c7c7cc; }}
-QSlider#seekSlider::handle:horizontal:disabled {{ background: #c7c7cc; border: 2px solid #f2f2f5; }}
+/* seekSlider 由 SeekSlider.paintEvent 自绘（细轨道 + 圆形滑块），不再走 QSS 子控件，避免 Windows 禁用态画出粗灰框。 */
 QSlider#volumeSlider::groove:horizontal {{
     height: 3px;
     background: #e2e2e7;
