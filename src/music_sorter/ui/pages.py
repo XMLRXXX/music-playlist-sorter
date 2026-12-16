@@ -11,16 +11,16 @@ from pathlib import Path
 from PySide6.QtCore import Qt, QUrl, Signal
 from PySide6.QtGui import QColor, QDesktopServices, QFont
 from PySide6.QtWidgets import (
-    QAbstractItemView, QCheckBox, QFileDialog, QFrame, QHBoxLayout, QHeaderView, QInputDialog,
+    QAbstractItemView, QCheckBox, QComboBox, QFileDialog, QFrame, QHBoxLayout, QHeaderView, QInputDialog,
     QLabel, QLineEdit, QListWidget, QListWidgetItem, QMessageBox, QScrollArea,
     QSplitter, QStackedWidget, QTableWidget, QTableWidgetItem, QTreeWidget,
     QTreeWidgetItem, QVBoxLayout, QWidget,
 )
 
 from . import theme
-from .dialogs import LabelEditorDialog, ReLikeDialog, TrackPickerDialog
+from .dialogs import LabelEditorDialog, ReLikeDialog, RiskControlDialog, TrackPickerDialog
 from .widgets import (
-    ElidedLabel, MetricCard, StatCard, TagChip, Toast, configure_table, danger_button, ghost_button,
+    ElidedLabel, MetricCard, RiskBanner, StatCard, TagChip, Toast, configure_table, danger_button, ghost_button,
     hbox, make_card, make_label, page_header, primary_button, secondary_button, vbox,
 )
 from .workers import run_task
@@ -39,6 +39,55 @@ from ..taxonomy import default_taxonomy, resolve_row_taxonomy
 
 # =========================================================================
 # 歌单管理
+def _risk_banner_state(widget) -> None:
+    """刷新页面顶部的网易云风控横幅（QQ 始终隐藏）。"""
+    banner = getattr(widget, "risk_banner", None)
+    if banner is None:
+        return
+    if getattr(widget, "platform", "") != "netease":
+        banner.setVisible(False)
+        return
+    try:
+        info = widget.state.platform("netease").risk_info()
+    except Exception:
+        info = {}
+    banner.set_risk(info, "netease")
+
+
+def _show_risk_details_for(widget, provider, reason: str = "") -> None:
+    try:
+        info = provider.risk_info()
+    except Exception:
+        info = {}
+    _risk_banner_state(widget)
+    win = widget.window()
+    if hasattr(win, "refresh_account_async"):
+        try:
+            win.refresh_account_async()
+        except Exception:
+            pass
+    if info.get("active") or str(reason):
+        RiskControlDialog(widget, info=info, reason=reason).exec()
+
+
+def _notify_risk_if_blocked(widget, provider, res: dict | None) -> bool:
+    res = res or {}
+    blocked = bool(res.get("risk_blocked"))
+    try:
+        blocked = blocked or bool(provider.in_cooldown())
+    except Exception:
+        pass
+    if blocked:
+        reason = str(res.get("risk_error") or "")
+        if not reason:
+            try:
+                reason = str(provider.risk_info().get("reason") or "")
+            except Exception:
+                reason = ""
+        _show_risk_details_for(widget, provider, reason)
+    return blocked
+
+
 # =========================================================================
 class PlaylistPage(QWidget):
     tracks_chunk = Signal(int, object)
@@ -65,6 +114,9 @@ class PlaylistPage(QWidget):
     def _build(self) -> None:
         root = vbox(self, (24, 10, 24, 16), 10)
         root.addLayout(page_header("歌单管理", "管理自建歌单、批量增删和移动曲目；喜欢歌单和收藏歌单只读。"))
+        self.risk_banner = RiskBanner()
+        self.risk_banner.details_clicked.connect(lambda: _show_risk_details_for(self, self.state.platform(self.platform)))
+        root.addWidget(self.risk_banner)
 
         metrics = hbox()
         metrics.setSpacing(10)
@@ -177,8 +229,10 @@ class PlaylistPage(QWidget):
             self.editable_stat.set_value("—", "可增删改曲目")
             self.tracks_stat.set_value("—", "未选择歌单")
         self._update_action_state()
+        _risk_banner_state(self)
 
     def on_show(self) -> None:
+        _risk_banner_state(self)
         self.refresh_playlists_async()
 
     def _set_busy(self, busy: bool, message: str = "") -> None:
@@ -248,7 +302,7 @@ class PlaylistPage(QWidget):
             wl.setContentsMargins(8, 6, 8, 6)
             wl.setSpacing(2)
             name_lbl = QLabel(f"{p.get('name') or '（未命名）'}")
-            name_lbl.setStyleSheet("font-size: 10pt; font-weight: 600; background: transparent;")
+            name_lbl.setStyleSheet("font-size: 10pt; font-weight: 700; background: transparent;")
             sub_lbl = QLabel(f"{int(p.get('track_count', 0) or 0)} 首 · {self._kind_text(p)}")
             sub_lbl.setStyleSheet(f"font-size: 9pt; color: {theme.TEXT_SECONDARY}; background: transparent;")
             wl.addWidget(name_lbl)
@@ -630,8 +684,8 @@ class PlaylistPage(QWidget):
         name = self.current.get("name") or ""
         platform = self.platform
         provider = self.state.platform(platform)
-        batch = 50 if platform == "qq" else 100
-        sleep = 0.6 if platform == "qq" else 1.0
+        batch = 50 if platform == "qq" else 20
+        sleep = 0.6 if platform == "qq" else 2.5
         self._set_busy(True, f"正在添加 {len(selected)} 首到「{name}」…")
 
         def work(log):
@@ -641,6 +695,14 @@ class PlaylistPage(QWidget):
             if platform != self.platform:
                 return
             failed = res.get("failed") or []
+            if res.get("risk_blocked"):
+                append_operation_log(self.state.data_dir, platform, "歌单添加歌曲",
+                                     {"playlist": name, "id": pid, "requested": len(selected),
+                                      "ok": res.get("ok", 0), "failed": len(failed), "risk_blocked": True})
+                self._set_busy(False, f"已触发网易云风控，任务中止（已成功 {res.get('ok', 0)} 首）")
+                _risk_banner_state(self)
+                _notify_risk_if_blocked(self, provider, res)
+                return
             append_operation_log(self.state.data_dir, platform, "歌单添加歌曲",
                                  {"playlist": name, "id": pid, "requested": len(selected),
                                   "ok": res.get("ok", 0), "failed": len(failed)})
@@ -654,7 +716,11 @@ class PlaylistPage(QWidget):
             if platform != self.platform:
                 return
             self._set_busy(False, "添加歌曲失败")
-            QMessageBox.warning(self, "添加歌曲失败", msg)
+            _risk_banner_state(self)
+            if platform == "netease" and provider.in_cooldown():
+                _show_risk_details_for(self, provider, msg)
+            else:
+                QMessageBox.warning(self, "添加歌曲失败", msg)
 
         run_task(self, work, done, failed, on_log=None)
 
@@ -676,8 +742,8 @@ class PlaylistPage(QWidget):
         backup = self._backup("remove", {"playlist": dict(self.current), "removed": selected, "all_tracks": self.tracks, "time": now_text()})
         platform = self.platform
         provider = self.state.platform(platform)
-        batch = 50 if platform == "qq" else 100
-        sleep = 0.6 if platform == "qq" else 1.0
+        batch = 50 if platform == "qq" else 20
+        sleep = 0.6 if platform == "qq" else 2.5
         self._set_busy(True, f"正在从「{name}」移除 {len(selected)} 首…")
 
         def work(log):
@@ -687,6 +753,15 @@ class PlaylistPage(QWidget):
             if platform != self.platform:
                 return
             failed = res.get("failed") or []
+            if res.get("risk_blocked"):
+                append_operation_log(self.state.data_dir, platform, "歌单移除歌曲",
+                                     {"playlist": name, "id": pid, "requested": len(selected),
+                                      "ok": res.get("ok", 0), "failed": len(failed),
+                                      "backup": str(backup), "risk_blocked": True})
+                self._set_busy(False, f"已触发网易云风控，任务中止（已成功 {res.get('ok', 0)} 首）")
+                _risk_banner_state(self)
+                _notify_risk_if_blocked(self, provider, res)
+                return
             append_operation_log(self.state.data_dir, platform, "歌单移除歌曲",
                                  {"playlist": name, "id": pid, "requested": len(selected),
                                   "ok": res.get("ok", 0), "failed": len(failed), "backup": str(backup)})
@@ -700,7 +775,11 @@ class PlaylistPage(QWidget):
             if platform != self.platform:
                 return
             self._set_busy(False, "移除失败")
-            QMessageBox.warning(self, "移除失败", msg)
+            _risk_banner_state(self)
+            if platform == "netease" and provider.in_cooldown():
+                _show_risk_details_for(self, provider, msg)
+            else:
+                QMessageBox.warning(self, "移除失败", msg)
 
         run_task(self, work, done, failed)
 
@@ -737,8 +816,8 @@ class PlaylistPage(QWidget):
         backup = self._backup("move", {"from": dict(self.current), "to": target, "moved": selected, "time": now_text()})
         platform = self.platform
         provider = self.state.platform(platform)
-        batch = 50 if platform == "qq" else 100
-        sleep = 0.6 if platform == "qq" else 1.0
+        batch = 50 if platform == "qq" else 20
+        sleep = 0.6 if platform == "qq" else 2.5
         self._set_busy(True, f"正在移动 {len(selected)} 首到「{dst_name}」…")
 
         def work(log):
@@ -755,6 +834,15 @@ class PlaylistPage(QWidget):
             if platform != self.platform:
                 return
             add_res, rem_res = res["add"], res["remove"]
+            if add_res.get("risk_blocked") or rem_res.get("risk_blocked"):
+                append_operation_log(self.state.data_dir, platform, "移动歌曲",
+                                     {"from": src_name, "to": dst_name, "requested": len(selected),
+                                      "added": add_res.get("ok", 0), "removed": rem_res.get("ok", 0),
+                                      "risk_blocked": True, "backup": str(backup)})
+                self._set_busy(False, "已触发网易云风控，移动任务中止")
+                _risk_banner_state(self)
+                _notify_risk_if_blocked(self, provider, add_res if add_res.get("risk_blocked") else rem_res)
+                return
             append_operation_log(self.state.data_dir, platform, "移动歌曲",
                                  {"from": src_name, "to": dst_name, "requested": len(selected),
                                   "added": add_res.get("ok", 0), "removed": rem_res.get("ok", 0),
@@ -772,7 +860,11 @@ class PlaylistPage(QWidget):
             if platform != self.platform:
                 return
             self._set_busy(False, "移动失败")
-            QMessageBox.warning(self, "移动失败", msg)
+            _risk_banner_state(self)
+            if platform == "netease" and provider.in_cooldown():
+                _show_risk_details_for(self, provider, msg)
+            else:
+                QMessageBox.warning(self, "移动失败", msg)
 
         run_task(self, work, done, failed)
 
@@ -797,6 +889,9 @@ class LikesPage(QWidget):
     def _build(self) -> None:
         root = vbox(self, (24, 10, 24, 16), 10)
         root.addLayout(page_header("喜欢管理", "批量取消喜欢、重新喜欢、批量改分类；执行前自动保存本地快照，可从历史里恢复。"))
+        self.risk_banner = RiskBanner()
+        self.risk_banner.details_clicked.connect(lambda: _show_risk_details_for(self, self.state.platform(self.platform)))
+        root.addWidget(self.risk_banner)
 
         metrics = hbox()
         metrics.setSpacing(10)
@@ -868,8 +963,10 @@ class LikesPage(QWidget):
         self._filtered = []
         self.taxonomy = self.state.get_taxonomy()
         self._fill_table()
+        _risk_banner_state(self)
 
     def on_show(self) -> None:
+        _risk_banner_state(self)
         self.refresh_data()
 
     def refresh_data(self) -> None:
@@ -1112,6 +1209,9 @@ class LikesPage(QWidget):
                                   "backup": str(backup)})
             self._set_busy(False, f"已取消喜欢 {len(ok_rows)} 首" + (f"，失败 {len(failed)} 首" if failed else ""))
             self.refresh_data()
+            _risk_banner_state(self)
+            if _notify_risk_if_blocked(self, provider, res):
+                return
             if failed:
                 details = "\n".join(f"• {x.get('歌名', '')} — {x.get('歌手', '')}：{x.get('原因', '')}" for x in failed[:5])
                 QMessageBox.warning(self, "部分歌曲未取消喜欢", f"成功 {len(ok_rows)} 首，失败 {len(failed)} 首。\n\n" + details)
@@ -1120,7 +1220,11 @@ class LikesPage(QWidget):
             if platform != self.platform:
                 return
             self._set_busy(False, "取消喜欢失败")
-            QMessageBox.warning(self, "取消喜欢失败", msg)
+            _risk_banner_state(self)
+            if platform == "netease" and provider.in_cooldown():
+                _show_risk_details_for(self, provider, msg)
+            else:
+                QMessageBox.warning(self, "取消喜欢失败", msg)
 
         run_task(self, work, done, failed_cb)
 
@@ -1178,6 +1282,9 @@ class LikesPage(QWidget):
                                  {"requested": len(selected), "ok": len(ok_rows), "failed": len(failed)})
             self._set_busy(False, f"已重新喜欢 {len(ok_rows)} 首" + (f"，失败 {len(failed)} 首" if failed else ""))
             self.refresh_data()
+            _risk_banner_state(self)
+            if _notify_risk_if_blocked(self, provider, res):
+                return
             if failed:
                 details = "\n".join(f"• {x.get('歌名', '')} — {x.get('歌手', '')}：{x.get('原因', '')}" for x in failed[:5])
                 QMessageBox.warning(self, "部分歌曲未重新喜欢", f"成功 {len(ok_rows)} 首，失败 {len(failed)} 首。\n\n" + details)
@@ -1186,7 +1293,11 @@ class LikesPage(QWidget):
             if platform != self.platform:
                 return
             self._set_busy(False, "重新喜欢失败")
-            QMessageBox.warning(self, "重新喜欢失败", msg)
+            _risk_banner_state(self)
+            if platform == "netease" and provider.in_cooldown():
+                _show_risk_details_for(self, provider, msg)
+            else:
+                QMessageBox.warning(self, "重新喜欢失败", msg)
 
         run_task(self, work, done, failed_cb)
 
@@ -1540,7 +1651,7 @@ class SettingsPage(QWidget):
         self.data_dir_label = make_label("", "muted", wrap=True)
         self.data_dir_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         cl.addWidget(self.data_dir_label)
-        cl.addWidget(make_label(f"MusicSorter {__version__} · PySide6 原生桌面窗口 · 不打开浏览器、不依赖 WebView2", "tinyMuted", wrap=True))
+        cl.addWidget(make_label(f"MusicSorter {__version__} · PySide6 桌面应用 · 主界面为原生控件，网易云登录使用内嵌官方网页窗口（不依赖系统 WebView2）", "tinyMuted", wrap=True))
         row = hbox()
         open_dir_btn = secondary_button("打开数据目录")
         theme.apply_button_icon(open_dir_btn, "external-link", theme.TEXT, 16)
@@ -1565,7 +1676,41 @@ class SettingsPage(QWidget):
         ac.addWidget(self.reduce_motion_check)
         self.motion_status = make_label("", "tinyMuted")
         ac.addWidget(self.motion_status)
+        self.ui_scale_combo = QComboBox()
+        self.ui_scale_combo.addItem("跟随系统 DPI", "auto")
+        self.ui_scale_combo.addItem("100%", "1.0")
+        self.ui_scale_combo.addItem("125%", "1.25")
+        self.ui_scale_combo.addItem("150%", "1.5")
+        self.ui_scale_combo.currentIndexChanged.connect(self._on_ui_scale_changed)
+        scale_row = hbox()
+        scale_row.setSpacing(8)
+        scale_row.addWidget(make_label("界面缩放（重启后生效）", "muted"))
+        scale_row.addWidget(self.ui_scale_combo)
+        self.ui_scale_status = make_label("", "tinyMuted")
+        scale_row.addWidget(self.ui_scale_status, 1)
+        ac.addLayout(scale_row)
         layout.addWidget(anim_card)
+
+        # 网易云登录与风控保护
+        net_card = make_card()
+        nc = vbox(net_card, (20, 16, 20, 16), 8)
+        nc.addWidget(make_label("网易云登录与风控保护", "cardTitle"))
+        nc.addWidget(make_label(
+            "网易云登录默认使用内嵌官方网页登录窗口；若此前触发了平台风控，软件会本地冷却 24 小时并暂停所有网易云联网操作，"
+            "不会绕过风控。本地分类、歌单方案与离线导出始终可用。", "muted", wrap=True))
+        self.netease_risk_label = make_label("", "muted", wrap=True)
+        nc.addWidget(self.netease_risk_label)
+        net_row = hbox()
+        net_row.setSpacing(8)
+        self.clear_risk_btn = secondary_button("解除冷却…")
+        self.clear_risk_btn.clicked.connect(self._clear_netease_risk)
+        self.netease_logout_btn = ghost_button("退出网易云登录")
+        self.netease_logout_btn.clicked.connect(self._logout_netease)
+        net_row.addWidget(self.clear_risk_btn)
+        net_row.addWidget(self.netease_logout_btn)
+        net_row.addStretch(1)
+        nc.addLayout(net_row)
+        layout.addWidget(net_card)
 
         # LLM
         llm_card = make_card()
@@ -1631,7 +1776,100 @@ class SettingsPage(QWidget):
             self.reduce_motion_check.setChecked(bool(cfg.get("reduce_motion", False)))
             self.reduce_motion_check.blockSignals(False)
             self.motion_status.setText("当前：减少动效" if self.reduce_motion_check.isChecked() else "当前：默认轻动效")
+        if hasattr(self, "ui_scale_combo"):
+            ui_cfg = cfg.get("ui") if isinstance(cfg.get("ui"), dict) else {}
+            val = str(ui_cfg.get("scale") or "auto")
+            idx = self.ui_scale_combo.findData(val)
+            if idx >= 0:
+                self.ui_scale_combo.blockSignals(True)
+                self.ui_scale_combo.setCurrentIndex(idx)
+                self.ui_scale_combo.blockSignals(False)
+            self.ui_scale_status.setText("当前：" + (self.ui_scale_combo.currentText() if val != "auto" else "跟随系统"))
+        self._refresh_netease_risk_ui()
         self.refresh_logs()
+
+    def _on_ui_scale_changed(self, _idx: int) -> None:
+        val = str(self.ui_scale_combo.currentData() or "auto")
+        cfg = load_config(self.state.data_dir)
+        ui_cfg = cfg.get("ui") if isinstance(cfg.get("ui"), dict) else {}
+        ui_cfg["scale"] = val
+        cfg["ui"] = ui_cfg
+        try:
+            save_config(cfg, self.state.data_dir)
+        except Exception as e:  # noqa: BLE001
+            QMessageBox.warning(self, "保存失败", str(e))
+            return
+        self.ui_scale_status.setText("已保存，下次重启生效：" + self.ui_scale_combo.currentText())
+
+    def _refresh_netease_risk_ui(self) -> None:
+        if not hasattr(self, "netease_risk_label"):
+            return
+        try:
+            p = self.state.platform("netease")
+            info = p.risk_info()
+        except Exception:
+            p, info = None, {}
+        if info.get("active"):
+            state = info.get("state") or {}
+            until = state.get("until") or info.get("until") or "约 24 小时后"
+            reason = str(info.get("reason") or state.get("reason") or "").strip()
+            self.netease_risk_label.setText(
+                f"当前状态：风控冷却中，截止 {until}（约剩 {float(info.get('remaining_hours') or 0):.1f} 小时）。"
+                + (f"原因：{reason}" if reason else "")
+            )
+            self.clear_risk_btn.setEnabled(True)
+            self.clear_risk_btn.setText("解除冷却…")
+        else:
+            logged = bool(p and p.has_session()) if p is not None else False
+            self.netease_risk_label.setText(
+                "当前状态：未处于风控冷却。" + ("本机已保存网易云登录会话。" if logged else "本机尚未登录网易云。")
+            )
+            self.clear_risk_btn.setEnabled(False)
+            self.clear_risk_btn.setText("解除冷却")
+
+    def _clear_netease_risk(self) -> None:
+        try:
+            p = self.state.platform("netease")
+            info = p.risk_info()
+        except Exception as e:  # noqa: BLE001
+            QMessageBox.warning(self, "无法读取风控状态", str(e))
+            return
+        if not info.get("active"):
+            self._refresh_netease_risk_ui()
+            return
+        if QMessageBox.question(
+            self, "手动解除网易云风控冷却",
+            "请先在手机网易云音乐 App 里确认账号已经可以正常使用，并等待足够时间。\n\n"
+            "现在手动解除冷却后，软件会允许下一次联网请求；如果账号仍处于平台风控中，可能再次被拦截并重新进入 24 小时冷却。\n\n确认解除？",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        ) != QMessageBox.StandardButton.Yes:
+            return
+        p.clear_risk_state()
+        self._refresh_netease_risk_ui()
+        win = self.window()
+        if hasattr(win, "refresh_account_async"):
+            win.refresh_account_async()
+        QMessageBox.information(self, "已解除冷却", "已清除本地风控冷却状态。请先只做少量操作，观察账号是否恢复正常。")
+
+    def _logout_netease(self) -> None:
+        if QMessageBox.question(
+            self, "退出网易云登录",
+            "将删除本机保存的网易云 Cookie 与官方网页登录窗口会话（不会影响账号里的歌单和喜欢数据）。\n确认退出？",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        ) != QMessageBox.StandardButton.Yes:
+            return
+        try:
+            self.state.platform("netease").clear_login()
+        except Exception as e:  # noqa: BLE001
+            QMessageBox.warning(self, "退出失败", str(e))
+            return
+        self._refresh_netease_risk_ui()
+        win = self.window()
+        if hasattr(win, "refresh_account_async"):
+            win.refresh_account_async()
+        QMessageBox.information(self, "已退出网易云登录", "本机网易云登录会话已清除。")
 
     def _on_reduce_motion_toggled(self, checked: bool) -> None:
         cfg = load_config(self.state.data_dir)

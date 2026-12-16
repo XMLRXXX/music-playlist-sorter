@@ -15,6 +15,29 @@ class ProviderError(RuntimeError):
     """可以直接展示给用户的平台错误。"""
 
 
+class RiskControlError(ProviderError):
+    """平台服务端风控拦截（如网易云「环境异常/操作被拦截」）。"""
+
+    def __init__(self, message: str, *, platform: str = "", code: str = "",
+                 raw_message: str = "", detected_at: float | None = None,
+                 source: str = ""):
+        super().__init__(message)
+        self.platform = platform
+        self.code = str(code or "")
+        self.raw_message = str(raw_message or message)
+        self.detected_at = float(detected_at or time.time())
+        self.source = str(source or "")
+
+
+class RiskCooldownError(ProviderError):
+    """处于平台风控冷却期，本地直接拦截，不发出任何网络请求。"""
+
+    def __init__(self, message: str, *, platform: str = "", state: dict | None = None):
+        super().__init__(message)
+        self.platform = platform
+        self.state = dict(state or {})
+
+
 class BaseProvider(ABC):
     platform: str = ""
     display_name: str = ""

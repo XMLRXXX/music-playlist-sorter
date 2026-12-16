@@ -3,8 +3,8 @@ from __future__ import annotations
 import copy
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QPixmap
+from PySide6.QtCore import Qt, QTimer, QUrl, Signal
+from PySide6.QtGui import QColor, QDesktopServices, QPixmap
 from PySide6.QtWidgets import (
     QAbstractItemView, QCheckBox, QDoubleSpinBox, QFileDialog, QFrame, QGridLayout,
     QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMessageBox, QPlainTextEdit,
@@ -13,9 +13,9 @@ from PySide6.QtWidgets import (
 )
 
 from . import theme
-from .dialogs import LabelEditorDialog, QuickLookDialog, SchemeFilterDialog
+from .dialogs import LabelEditorDialog, QuickLookDialog, RiskControlDialog, SchemeFilterDialog
 from .widgets import (
-    ElidedLabel, FilterEditorWidget, SlidingPill, StableComboBox, StatCard, StepRail, TagChip,
+    ElidedLabel, FilterEditorWidget, RiskBanner, SlidingPill, StableComboBox, StatCard, StepRail, TagChip,
     Toast, configure_table, danger_button, ghost_button, hbox, make_card, make_label, page_header,
     primary_button, secondary_button, vbox,
 )
@@ -66,13 +66,13 @@ class SchemeCard(QFrame):
         self.badge = make_label(f"歌单 {index}", "accentText")
         self.badge.setStyleSheet(
             f"background: {theme.ACCENT_SOFT}; color: {theme.ACCENT}; border-radius: 8px; "
-            "padding: 3px 9px; font-weight: 600; font-size: 9pt;"
+            "padding: 3px 9px; font-weight: 700; font-size: 9pt;"
         )
         self.name_edit = QLineEdit()
         self.name_edit.setPlaceholderText("输入歌单名称，例如：周杰伦精选 / 夜晚通勤")
         self.name_edit.setText(self.scheme.get("name", ""))
         self.name_edit.setMinimumHeight(36)
-        self.name_edit.setStyleSheet("font-size: 11pt; font-weight: 500;")
+        self.name_edit.setStyleSheet("font-size: 11pt; font-weight: 400;")
         self.name_edit.textEdited.connect(self._on_name_changed)
         remove_btn = ghost_button("移除")
         remove_btn.clicked.connect(lambda: self.removed.emit(self))
@@ -256,11 +256,15 @@ class WizardPage(QWidget):
         self._verify_result: dict | None = None
         self._result_rows: list[dict] = []
         self._scheme_dedupe_mode = "same_playlist"
+        self._risk_notified = False
 
         root = vbox(self, (28, 10, 28, 14), 10)
         root.addLayout(page_header("开始整理", "把「我喜欢的音乐」整理成你自己的歌单，一步一步来。"))
         self.rail = StepRail()
         root.addWidget(self.rail)
+        self.risk_banner = RiskBanner()
+        self.risk_banner.details_clicked.connect(self._show_risk_details)
+        root.addWidget(self.risk_banner)
         self.stack = QStackedWidget()
         root.addWidget(self.stack, 1)
         self.stack.addWidget(self._build_login_step())
@@ -335,6 +339,9 @@ class WizardPage(QWidget):
         if platform == self.platform:
             return
         self.platform = platform
+        self._risk_notified = False
+        if hasattr(self, "risk_banner"):
+            self.risk_banner.setVisible(False)
         self._reset_platform_state()
         self._refresh_status_async()
         self._go_to(0)
@@ -588,6 +595,15 @@ class WizardPage(QWidget):
             if cb is not None:
                 cb(snap)
             self._update_footer()
+            if snap.get("risk_blocked"):
+                res = snap.get("result") or {}
+                reason = str(res.get("risk_error") or snap.get("error") or "")
+                if not reason:
+                    try:
+                        reason = str(self.state.platform("netease").risk_info().get("reason") or "")
+                    except Exception:
+                        reason = ""
+                QTimer.singleShot(0, lambda r=reason: self._on_risk_blocked(r))
 
     # =====================================================================
     # 第 1 步：登录
@@ -621,13 +637,20 @@ class WizardPage(QWidget):
         self.login_status_msg.setMinimumHeight(40)
         hint = make_label("• 登录凭证只保存在本机数据目录\n• 不会读取密码，也不会向第三方上传\n• 登录成功后即可在桌面窗口内继续操作", "tinyMuted", wrap=True)
         btns = hbox()
+        btns.setSpacing(8)
         self.login_btn = primary_button("扫码登录")
         theme.apply_button_icon(self.login_btn, "message-circle", "#ffffff")
-        self.login_btn.clicked.connect(self._start_login)
+        self.login_btn.clicked.connect(self._on_login_primary_clicked)
+        self.qr_login_btn = secondary_button("二维码登录（备用）")
+        self.qr_login_btn.clicked.connect(self._start_login)
+        self.cookie_import_btn = secondary_button("粘贴网页会话")
+        self.cookie_import_btn.clicked.connect(self._open_cookie_import_dialog)
         self.cancel_login_btn = secondary_button("取消登录")
         self.cancel_login_btn.clicked.connect(self._cancel_login)
         self.cancel_login_btn.setVisible(False)
         btns.addWidget(self.login_btn)
+        btns.addWidget(self.qr_login_btn)
+        btns.addWidget(self.cookie_import_btn)
         btns.addWidget(self.cancel_login_btn)
         btns.addStretch(1)
         right.addWidget(self.login_platform_title)
@@ -648,6 +671,33 @@ class WizardPage(QWidget):
         self._update_login_ui()
         return page
 
+    def _apply_risk_banner(self, st: dict | None) -> None:
+        st = st or {}
+        if self.platform == "netease":
+            self.risk_banner.set_risk(st.get("risk"), "netease")
+        else:
+            self.risk_banner.setVisible(False)
+
+    def _show_risk_details(self) -> None:
+        info = (self.account_status or {}).get("risk") or {}
+        if not info:
+            try:
+                info = self.state.platform("netease").risk_info()
+            except Exception:
+                info = {}
+        dlg = RiskControlDialog(self, info=info)
+        dlg.exec()
+
+    def _on_risk_blocked(self, reason: str = "") -> None:
+        try:
+            info = self.state.platform("netease").risk_info()
+        except Exception:
+            info = {}
+        self._apply_risk_banner({"risk": info})
+        self._refresh_status_async()
+        dlg = RiskControlDialog(self, info=info, reason=reason)
+        dlg.exec()
+
     def _refresh_status_async(self) -> None:
         platform = self.platform
 
@@ -658,6 +708,7 @@ class WizardPage(QWidget):
             if platform != self.platform:
                 return
             self.account_status = st or {}
+            self._apply_risk_banner(self.account_status)
             self._update_login_ui()
             self.account_changed.emit(dict(self.account_status))
             self._update_footer()
@@ -672,6 +723,74 @@ class WizardPage(QWidget):
 
         run_task(self, work, done, failed)
 
+    def _on_login_primary_clicked(self) -> None:
+        if self.platform == "netease":
+            self._open_netease_web_login()
+        else:
+            self._start_login()
+
+    def _show_netease_cooldown(self) -> None:
+        try:
+            info = self.state.platform("netease").risk_info()
+        except Exception:
+            info = {}
+        hours = float(info.get("remaining_hours") or 0)
+        msg = (f"网易云账号处于风控冷却中（约剩 {hours:.1f} 小时），暂时不能登录或写入。\n\n"
+               "请先在手机网易云音乐 App 确认账号状态，等待冷却结束后再试；"
+               "不会自动重试，也不会绕过平台风控。")
+        QMessageBox.warning(self, "网易云风控冷却中", msg)
+
+    def _open_netease_web_login(self) -> None:
+        p = self.state.platform("netease")
+        try:
+            if p.in_cooldown():
+                self._show_netease_cooldown()
+                return
+        except Exception:
+            pass
+        try:
+            from .netease_web_login import NeteaseWebLoginDialog
+        except Exception:
+            # QtWebEngine 不可用时退到系统浏览器 + 粘贴会话。
+            QDesktopServices.openUrl(QUrl("https://music.163.com/#/login"))
+            self._open_cookie_import_dialog()
+            return
+        dlg = NeteaseWebLoginDialog(p, self)
+        dlg.login_succeeded.connect(self._on_web_login_succeeded)
+        dlg.exec()
+
+    def _open_cookie_import_dialog(self) -> None:
+        p = self.state.platform("netease")
+        try:
+            if p.in_cooldown():
+                self._show_netease_cooldown()
+                return
+        except Exception:
+            pass
+        try:
+            from .netease_web_login import CookieImportDialog
+        except Exception as e:  # noqa: BLE001
+            QMessageBox.warning(self, "无法打开会话导入", str(e))
+            return
+        dlg = CookieImportDialog(p, self)
+        dlg.login_succeeded.connect(self._on_web_login_succeeded)
+        dlg.exec()
+
+    def _on_web_login_succeeded(self, info: dict | None) -> None:
+        info = info or {}
+        self.account_status = {
+            "logged_in": True,
+            "account": info.get("nickname") or "网易云用户",
+            "user_id": info.get("user_id") or "",
+            "platform": "netease",
+            "pending_profile": bool(info.get("pending_profile", True)),
+        }
+        self.login_state_cache = {"status": "success", "message": "已保存官方网页登录会话"}
+        self.account_changed.emit(dict(self.account_status))
+        self._update_login_ui()
+        self._update_footer()
+        self._refresh_status_async()
+
     def _poll_login(self) -> None:
         if self.current_step != 0:
             return
@@ -682,6 +801,19 @@ class WizardPage(QWidget):
         except Exception:
             return
         self.login_state_cache = st
+        if platform == "netease" and hasattr(p, "in_cooldown"):
+            try:
+                if p.in_cooldown():
+                    info = p.risk_info()
+                    self.risk_banner.set_risk(info, "netease")
+                    if st.get("status") == "error" and not self._risk_notified:
+                        self._risk_notified = True
+                        self.account_status = {**(self.account_status or {}), "risk": info, "risk_cooldown": True}
+                        reason = str(st.get("message") or info.get("reason") or "")
+                        QTimer.singleShot(0, lambda r=reason: self._on_risk_blocked(r))
+                        return
+            except Exception:
+                pass
         qr_version = st.get("qr_version")
         logged = bool(self.account_status.get("logged_in"))
         status = st.get("status")
@@ -714,6 +846,13 @@ class WizardPage(QWidget):
             self.qr_label.setText("正在生成二维码…")
             p.start_login()
         except Exception as e:  # noqa: BLE001
+            if self.platform == "netease":
+                try:
+                    if p.in_cooldown():
+                        self._show_netease_cooldown()
+                        return
+                except Exception:
+                    pass
             QMessageBox.warning(self, "无法开始登录", str(e))
             return
         self.login_state_cache = {"status": "starting", "message": "正在生成二维码…"}
@@ -731,41 +870,56 @@ class WizardPage(QWidget):
         if not hasattr(self, "login_platform_title"):
             return
         name = "QQ 音乐" if self.platform == "qq" else "网易云音乐"
+        is_netease = self.platform == "netease"
         self.login_platform_title.setText(f"登录 {name}")
         logged = bool(self.account_status.get("logged_in"))
         st = self.login_state_cache or {}
         status = st.get("status", "")
         active = status in ("starting", "waiting", "scanned", "confirmed")
+        if hasattr(self, "qr_login_btn"):
+            self.qr_login_btn.setVisible(is_netease and not logged)
+            self.cookie_import_btn.setVisible(is_netease and not logged)
         if logged and not active:
             self.qr_label.setPixmap(QPixmap())
             self.qr_label.setText("✓\n已登录")
             self.qr_label.setStyleSheet(f"color: {theme.ACCENT}; font-size: 20pt; font-weight: 700;")
-            self.login_status_title.setText(self.account_status.get("account") or f"{name} 已登录")
+            acct = self.account_status.get("account") or f"{name} 已登录"
+            if self.account_status.get("pending_profile"):
+                acct = f"{acct}（资料稍后刷新）"
+            self.login_status_title.setText(acct)
             self.login_status_msg.setText("登录状态有效。可以点击右下角「下一步」继续同步「我喜欢的音乐」。")
-            self.login_btn.setText("重新扫码登录")
+            self.login_btn.setText("重新打开官方网页登录" if is_netease else "重新扫码登录")
             self.cancel_login_btn.setVisible(False)
             return
         self.qr_label.setStyleSheet(f"color: {theme.TEXT_SECONDARY}; font-size: 10pt;")
+        default_msg = (
+            "点击「打开官方网页登录（推荐）」，在网易云官方页面里扫码，避开接口二维码风控。"
+            if is_netease else "点击「扫码登录」，用手机 QQ 或 QQ 音乐 App 扫描二维码并确认。"
+        )
         messages = {
-            "idle": ("未登录", "点击「扫码登录」，用手机 App 扫描二维码并确认。"),
+            "idle": ("未登录", default_msg),
             "starting": ("正在生成二维码…", "请稍候，二维码生成后会自动显示。"),
             "waiting": ("等待扫码", st.get("message") or "请用手机 App 扫码，并在手机上确认。"),
             "scanned": ("已扫码", st.get("message") or "请在手机上点击确认登录。"),
             "confirmed": ("正在登录…", "已确认，正在保存登录凭证。"),
             "expired": ("二维码已过期", st.get("message") or "请重新点击「扫码登录」。"),
             "refused": ("登录被拒绝", st.get("message") or "手机端拒绝了登录，请重新扫码。"),
-            "cancelled": ("已取消登录", "可以重新点击「扫码登录」。"),
+            "cancelled": ("已取消登录", "可以重新点击「扫码登录」。" if not is_netease else "可以重新打开官方网页登录或使用二维码登录。"),
             "error": ("登录出错", st.get("message") or "请稍后重试。"),
             "success": ("登录成功", "正在读取账号信息…"),
         }
-        title, msg = messages.get(status, ("未登录", "点击「扫码登录」，用手机 App 扫描二维码并确认。"))
+        title, msg = messages.get(status, ("未登录", default_msg))
         self.login_status_title.setText(title)
         self.login_status_msg.setText(msg)
-        self.login_btn.setText("扫码登录" if not status or status in ("idle", "cancelled", "error", "refused", "expired") else "重新生成二维码")
+        if is_netease:
+            self.login_btn.setText("重新打开官方网页登录" if status and status not in ("idle", "cancelled") else "打开官方网页登录（推荐）")
+            self.qr_login_btn.setText("重新生成二维码" if status in ("waiting", "scanned", "expired") else "二维码登录（备用）")
+        else:
+            self.login_btn.setText("扫码登录" if not status or status in ("idle", "cancelled", "error", "refused", "expired") else "重新生成二维码")
         self.cancel_login_btn.setVisible(status in ("starting", "waiting", "scanned", "confirmed"))
         if status in ("idle", "cancelled", "error", "refused", "expired"):
             if not self.qr_label.pixmap() or self.qr_label.pixmap().isNull():
-                self.qr_label.setText("二维码将在这里显示")
+                self.qr_label.setText("二维码将在这里显示" if not is_netease else "官方网页\n登录窗口")
 
     # =====================================================================
     # 第 2 步：同步我喜欢
@@ -1066,7 +1220,7 @@ class WizardPage(QWidget):
         info = QVBoxLayout()
         info.setSpacing(0)
         title = ElidedLabel(row.get("歌名", "") or "（未知歌名）")
-        title.setStyleSheet(f"color: {theme.TEXT}; font-size: 10pt; font-weight: 600; background: transparent;")
+        title.setStyleSheet(f"color: {theme.TEXT}; font-size: 10pt; font-weight: 700; background: transparent;")
         meta = ElidedLabel(" · ".join([x for x in [row.get("歌手", ""), row.get("专辑", "")] if x]) or "未知歌手")
         meta.setStyleSheet(f"color: {theme.TEXT_TERTIARY}; font-size: 8.5pt; background: transparent;")
         info.addWidget(title)
@@ -1498,6 +1652,7 @@ class WizardPage(QWidget):
         outer.setContentsMargins(0, 0, 0, 0)
         outer.setSpacing(10)
         top_card = make_card()
+        top_card.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
         tl = vbox(top_card, (20, 14, 20, 14), 10)
         row = hbox()
         left = QVBoxLayout()
@@ -1548,8 +1703,16 @@ class WizardPage(QWidget):
         al.addSpacing(12)
         al.addWidget(make_label("平台有频率限制，间隔过小容易触发风控；建议保持默认。", "tinyMuted"))
         al.addStretch(1)
-        self.advanced_frame.setVisible(False)
-        tl.addWidget(self.advanced_frame)
+        # 固定高度占位：展开/收起只切页，不增删布局高度，避免统计卡被压扁或整页重排。
+        self.advanced_stack = QStackedWidget()
+        self.advanced_stack.setObjectName("advancedStack")
+        self.advanced_stack.setFixedHeight(56)
+        self.advanced_stack.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self.advanced_placeholder = QWidget()
+        self.advanced_stack.addWidget(self.advanced_placeholder)
+        self.advanced_stack.addWidget(self.advanced_frame)
+        self.advanced_stack.setCurrentIndex(0)
+        tl.addWidget(self.advanced_stack)
         outer.addWidget(top_card)
 
         table_card = make_card()
@@ -1594,14 +1757,27 @@ class WizardPage(QWidget):
         return page
 
     def _toggle_advanced(self) -> None:
-        visible = not self.advanced_frame.isVisible()
-        self.advanced_frame.setVisible(visible)
+        if not hasattr(self, "advanced_stack"):
+            return
+        visible = self.advanced_stack.currentIndex() != 1
+        self.advanced_stack.setCurrentIndex(1 if visible else 0)
         self.advanced_btn.setText("高级设置（收起）" if visible else "高级设置")
 
     def _enter_preview_step(self) -> None:
         self._apply_done = False
         self._preview_loading = False
         self._clear_preview_table()
+        if hasattr(self, "batch_spin"):
+            if getattr(self, "_pacing_platform", None) != self.platform:
+                self._pacing_platform = self.platform
+                if self.platform == "netease":
+                    self.batch_spin.setMaximum(100)
+                    self.batch_spin.setValue(20)
+                    self.sleep_spin.setValue(2.5)
+                else:
+                    self.batch_spin.setMaximum(500)
+                    self.batch_spin.setValue(50)
+                    self.sleep_spin.setValue(0.6)
         self.preview_summary_label.setText("正在准备预览…")
         self.preview_caption.setText("正在读取账号歌单并检查已有曲目，请稍候。")
         self.preview_log.clear()
@@ -1764,12 +1940,23 @@ class WizardPage(QWidget):
             self.preview_schemes_card.set_value(str(len(sel)), f"共 {len(self.previews)} 个方案")
             self.preview_songs_card.set_value(str(will), f"命中 {matched} 首 · 已在歌单 {already} 首")
             self.preview_dup_card.set_value(str(dup_n), f"多占 {int(dup_stats.get('duplicate_extra', 0) or 0)} 个名额 · {mode_note}")
+        budget_note = ""
+        if self.platform == "netease":
+            from ..app import NETEASE_MAX_SONGS_PER_TASK, NETEASE_MAX_SCHEMES_PER_TASK
+            budget_note = f" 保守预算：单次 ≤{NETEASE_MAX_SONGS_PER_TASK} 首 / ≤{NETEASE_MAX_SCHEMES_PER_TASK} 个歌单。"
         self.preview_caption.setText(
             f"命中 {matched} 首，已在歌单 {already} 首（自动跳过）；跨歌单重复 {dup_n} 首。"
             " 双击任意一行可查看命中歌曲。"
+            + budget_note
             + (" 同步完成后才能继续核对。" if not self._apply_done else " 已同步，可点击右下角继续。")
         )
-        self.apply_btn.setEnabled(bool(sel) and not self.job_active and not self._preview_loading)
+        cooling = False
+        if self.platform == "netease":
+            try:
+                cooling = bool(self.state.platform("netease").in_cooldown())
+            except Exception:
+                cooling = bool((self.account_status or {}).get("risk_cooldown"))
+        self.apply_btn.setEnabled(bool(sel) and not self.job_active and not self._preview_loading and not cooling)
         self._update_footer()
 
     def _on_preview_double_click(self, row: int, _col: int) -> None:
@@ -1801,6 +1988,30 @@ class WizardPage(QWidget):
         new_count = sum(1 for p in sel if p.get("action") == "create_then_add")
         exist_count = sum(1 for p in sel if p.get("action") == "add_to_existing")
         will = sum(p.get("will_add_count", 0) for p in sel)
+        budget_confirmed = False
+        if self.platform == "netease":
+            p = self.state.platform("netease")
+            try:
+                if p.in_cooldown():
+                    self._show_netease_cooldown()
+                    return
+            except Exception:
+                pass
+            from ..app import NETEASE_MAX_SONGS_PER_TASK, NETEASE_MAX_SCHEMES_PER_TASK
+            if will > NETEASE_MAX_SONGS_PER_TASK or len(run_list) > NETEASE_MAX_SCHEMES_PER_TASK:
+                warn_text = (
+                    f"本次计划新增 {will} 首、涉及 {len(run_list)} 个歌单，超过网易云保守写入预算"
+                    f"（单次 ≤{NETEASE_MAX_SONGS_PER_TASK} 首 / ≤{NETEASE_MAX_SCHEMES_PER_TASK} 个歌单）。\n\n"
+                    "一次发送过多更容易触发平台风控。建议先取消，只勾选一部分方案分多次执行；\n"
+                    "如果仍要本次继续，软件会按每批保守节奏发送，但账号仍可能被风控限制。"
+                )
+                if QMessageBox.question(
+                    self, "超出网易云保守预算", warn_text,
+                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                    QMessageBox.StandardButton.No,
+                ) != QMessageBox.StandardButton.Yes:
+                    return
+                budget_confirmed = True
         text = (
             f"将修改你的音乐账号：\n\n"
             f"• 新建歌单：{new_count} 个\n"
@@ -1812,7 +2023,13 @@ class WizardPage(QWidget):
                                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                                 QMessageBox.StandardButton.No) != QMessageBox.StandardButton.Yes:
             return
-        options = {"schemes": run_list, "batch": int(self.batch_spin.value()), "sleep": float(self.sleep_spin.value())}
+        options = {
+            "schemes": run_list,
+            "batch": int(self.batch_spin.value()),
+            "sleep": float(self.sleep_spin.value()),
+            "planned_songs": will,
+            "budget_confirmed": budget_confirmed,
+        }
         if not self._start_state_job("apply_schemes", options, self.preview_log, self._on_apply_done, self.preview_status_label):
             return
         self._apply_done = False
@@ -1838,6 +2055,16 @@ class WizardPage(QWidget):
             self._update_preview_summary()
             return
         result = job.get("result") or {}
+        if job.get("risk_blocked") or result.get("risk_blocked"):
+            self.preview_status_label.setText("已触发网易云风控，任务中止")
+            self.preview_log.appendPlainText(
+                "网易云风控拦截：任务已中止，剩余曲目未发送；已进入 24 小时冷却。"
+                "本地分类和歌单方案导出仍可使用。"
+            )
+            self._apply_done = False
+            self.apply_btn.setEnabled(False)
+            self._update_footer()
+            return
         self._apply_done = True
         self.preview_status_label.setText(f"同步完成：成功 {result.get('total_ok', 0)} 首")
         self.preview_log.appendPlainText(

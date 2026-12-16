@@ -25,7 +25,7 @@ from .labels import (
     set_row_labels, split_label_path,
 )
 from .planner import build_plan, run_apply, verify_playlists
-from .providers import ProviderError, create_provider
+from .providers import ProviderError, RiskControlError, RiskCooldownError, create_provider
 from .rules import CATEGORY_DESC, CATEGORY_ORDER, UNKNOWN, Rules
 from . import schemes as schemes_mod
 from . import taxonomy as taxonomy_mod
@@ -92,11 +92,22 @@ class JobManager:
             def runner() -> None:
                 try:
                     result = fn(log, cancel)
+                    risk_blocked = bool(isinstance(result, dict) and (
+                        result.get("risk_blocked")
+                        or any(isinstance(v, dict) and v.get("risk_blocked") for v in result.values())
+                    ))
                     with self._lock:
                         if job["status"] == "running":
                             job["status"] = "done"
                             job["result"] = result
-                            job["message"] = "任务完成"
+                            if risk_blocked:
+                                job["risk_blocked"] = True
+                                job["message"] = "任务因网易云风控中止，已进入 24 小时冷却"
+                            else:
+                                job["message"] = "任务完成"
+                    if risk_blocked:
+                        # log() 会再次获取 self._lock（非重入锁），不能放在上面的 with 内。
+                        log("已触发网易云风控：任务中止，已进入 24 小时冷却；剩余曲目未发送。")
                 except JobCancelled:
                     with self._lock:
                         job["status"] = "cancelled"
@@ -133,6 +144,23 @@ class JobManager:
             if self._current and self._current.get("status") == "running":
                 self._current["message"] = "正在停止…"
         return self.snapshot()
+
+
+NETEASE_MAX_SONGS_PER_TASK = 100
+NETEASE_MAX_SCHEMES_PER_TASK = 3
+
+
+def enforce_netease_budget(platform: str, song_count: int, scheme_count: int,
+                           confirmed: bool = False) -> None:
+    """网易云保守写入预算：单次 ≤100 首、≤3 个歌单；超出必须用户明确确认。"""
+    if platform != "netease":
+        return
+    if int(song_count or 0) > NETEASE_MAX_SONGS_PER_TASK or int(scheme_count or 0) > NETEASE_MAX_SCHEMES_PER_TASK:
+        if not confirmed:
+            raise ProviderError(
+                f"单次写入超过网易云保守预算（≤{NETEASE_MAX_SONGS_PER_TASK} 首 / ≤{NETEASE_MAX_SCHEMES_PER_TASK} 个歌单），"
+                "请拆成多次执行，或在预览页明确确认后再继续。"
+            )
 
 
 class AppState:
@@ -548,8 +576,10 @@ class AppState:
         only = options.get("only") or None
         if isinstance(only, str):
             only = [x.strip() for x in only.split(",") if x.strip()]
-        batch = int(options.get("batch") or (50 if platform == "qq" else 100))
-        sleep = float(options.get("sleep") if options.get("sleep") is not None else (0.6 if platform == "qq" else 1.0))
+        batch = int(options.get("batch") or (50 if platform == "qq" else 20))
+        sleep = float(options.get("sleep") if options.get("sleep") is not None else (0.6 if platform == "qq" else 2.5))
+        planned_count = int(options.get("planned_songs") or (len(only) if only else len(rows)))
+        enforce_netease_budget(platform, planned_count, 1, bool(options.get("budget_confirmed")))
         dry_run = bool(options.get("dry_run"))
         result = run_apply(
             provider, rows, report_path=paths["apply_report"],
@@ -575,8 +605,11 @@ class AppState:
         schemes = options.get("schemes")
         if not isinstance(schemes, list) or not schemes:
             schemes = schemes_mod.load_schemes(self.data_dir, platform)
-        batch = int(options.get("batch") or (50 if platform == "qq" else 100))
-        sleep = float(options.get("sleep") if options.get("sleep") is not None else (0.6 if platform == "qq" else 1.0))
+        batch = int(options.get("batch") or (50 if platform == "qq" else 20))
+        sleep = float(options.get("sleep") if options.get("sleep") is not None else (0.6 if platform == "qq" else 2.5))
+        planned_count = int(options.get("planned_songs") or 0)
+        enforce_netease_budget(platform, planned_count, len([s for s in schemes if s.get("enabled", True)]),
+                               bool(options.get("budget_confirmed")))
         result = schemes_mod.run_schemes(
             provider, rows, schemes, taxonomy=taxonomy,
             report_path=paths["schemes_report"], batch=batch, sleep=sleep,
@@ -877,6 +910,7 @@ def main(argv: list[str] | None = None) -> int:
     p_gui.add_argument("--screenshot", default="", help="渲染窗口截图到指定路径后退出")
     p_gui.add_argument("--page", default="wizard", choices=["wizard", "playlist", "likes", "taxonomy", "settings"])
     p_gui.add_argument("--gallery", action="store_true", help="打开 v2.2 组件画廊（可配合 --screenshot 离屏截图）")
+    p_gui.add_argument("--ui-diag", action="store_true", help="输出现实 DPI/字体诊断到控制台和 ui_diag.txt 后退出")
     p_serve = sub.add_parser("serve", help="兼容旧版：启动本地网页控制台")
     p_serve.add_argument("--port", type=int, default=17890)
     p_serve.add_argument("--data-dir", default="")
@@ -902,7 +936,8 @@ def main(argv: list[str] | None = None) -> int:
                        self_test=args.self_test,
                        screenshot=args.screenshot or None,
                        page=args.page,
-                       gallery=args.gallery)
+                       gallery=args.gallery,
+                       ui_diag=args.ui_diag)
     return serve(args.port, Path(args.data_dir) if args.data_dir else None, not args.no_browser)
 
 

@@ -1,9 +1,12 @@
 from __future__ import annotations
 
+import random
+import time
 from collections import Counter
 from pathlib import Path
 from typing import Callable
 
+from .providers.base import RiskControlError, RiskCooldownError
 from .rules import CATEGORY_ORDER, UNKNOWN
 from .storage import now_text, write_json
 
@@ -103,13 +106,21 @@ def run_apply(provider, rows: list[dict], report_path: Path | str | None = None,
 
     total_ok = 0
     total_submitted = 0
+    risk_blocked = False
+    risk_error = ""
+    pause_before_next = False
     for cat in order:
+        if risk_blocked:
+            break
         songs = groups[cat]
         entry = by_name.get(cat)
         if entry is None:
             if is_cancelled():
                 log("已停止，不再新建歌单")
                 break
+            if pause_before_next and getattr(provider, "platform", "") == "netease":
+                time.sleep(random.uniform(10.0, 15.0))
+                pause_before_next = False
             if cat == "phonk" and getattr(provider, "platform", "") == "qq":
                 msg = "按约定 QQ 音乐不自动新建 phonk 歌单；账号里未找到同名歌单，已跳过"
                 log(f"「phonk」{msg}")
@@ -129,6 +140,17 @@ def run_apply(provider, rows: list[dict], report_path: Path | str | None = None,
                 entry = provider.create_playlist(cat)
                 entry["track_count"] = 0
                 by_name[cat] = entry
+            except (RiskControlError, RiskCooldownError) as e:
+                risk_blocked = True
+                risk_error = str(e)
+                report["categories"][cat] = {
+                    "error": f"网易云风控中止：{e}", "target": len(songs), "submitted": 0,
+                    "ok": 0, "failed": [], "status": "risk_blocked", "updated_at": now_text(),
+                }
+                log(f"创建歌单「{cat}」触发网易云风控：{e}；后续分类未执行")
+                if report_path:
+                    write_json(report_path, report)
+                break
             except Exception as e:
                 log(f"创建歌单「{cat}」失败：{e}")
                 report["categories"][cat] = {
@@ -143,11 +165,20 @@ def run_apply(provider, rows: list[dict], report_path: Path | str | None = None,
                     write_json(report_path, report)
                 continue
 
+        if pause_before_next and getattr(provider, "platform", "") == "netease":
+            time.sleep(random.uniform(10.0, 15.0))
+        pause_before_next = False
         log(f"「{cat}」目标 {len(songs)} 首，歌单 ID {entry.get('id')}，已有 {entry.get('track_count', 0)} 首")
         try:
             res = provider.add_tracks(entry["id"], songs, batch=batch, sleep=sleep,
                                       progress=lambda msg, c=cat: log(f"[{c}] {msg}"),
                                       cancel_check=cancel_check)
+        except (RiskControlError, RiskCooldownError) as e:
+            risk_blocked = True
+            risk_error = str(e)
+            log(f"「{cat}」加歌触发网易云风控：{e}")
+            res = {"submitted": 0, "ok": 0, "risk_blocked": True, "risk_error": str(e),
+                   "failed": [{"歌名": r.get("歌名", ""), "歌手": r.get("歌手", ""), "原因": str(e)} for r in songs]}
         except Exception as e:
             log(f"「{cat}」加歌失败：{e}")
             res = {"submitted": 0, "ok": 0, "failed": [
@@ -155,6 +186,10 @@ def run_apply(provider, rows: list[dict], report_path: Path | str | None = None,
             ]}
         total_ok += int(res.get("ok", 0))
         total_submitted += int(res.get("submitted", 0))
+        scheme_risk = bool(res.get("risk_blocked"))
+        if scheme_risk:
+            risk_blocked = True
+            risk_error = str(res.get("risk_error") or risk_error or "网易云风控拦截")
         report["categories"][cat] = {
             "playlist_id": str(entry.get("id", "")),
             "target": len(songs),
@@ -163,23 +198,44 @@ def run_apply(provider, rows: list[dict], report_path: Path | str | None = None,
             "failed": res.get("failed", []),
             "updated_at": now_text(),
         }
+        if scheme_risk:
+            report["categories"][cat]["status"] = "risk_blocked"
+            report["categories"][cat]["error"] = risk_error
         if report_path:
             write_json(report_path, report)
         log(f"「{cat}」提交 {res.get('submitted', 0)} 首，成功 {res.get('ok', 0)} 首，失败/跳过 {len(res.get('failed', []))} 首")
+        if scheme_risk:
+            log(f"网易云风控中止：{risk_error}；后续分类未执行，已进入 24 小时冷却。")
+            break
         if res.get("cancelled"):
             log("任务已停止，可稍后重新执行续传。")
             break
+        pause_before_next = True
 
+    if risk_blocked:
+        for cat in order:
+            if cat not in report["categories"]:
+                report["categories"][cat] = {
+                    "target": len(groups[cat]), "submitted": 0, "ok": 0,
+                    "failed": [], "status": "not_run", "error": "网易云风控中止，未执行",
+                    "updated_at": now_text(),
+                }
+        report["risk_blocked"] = True
+        report["risk_error"] = risk_error
     report["updated_at"] = now_text()
     if report_path:
         write_json(report_path, report)
-    return {
+    out = {
         "dry_run": False,
         "total_submitted": total_submitted,
         "total_ok": total_ok,
         "report": report,
         "cancelled": is_cancelled(),
     }
+    if risk_blocked:
+        out["risk_blocked"] = True
+        out["risk_error"] = risk_error
+    return out
 
 
 def verify_playlists(provider, rows: list[dict]) -> dict:

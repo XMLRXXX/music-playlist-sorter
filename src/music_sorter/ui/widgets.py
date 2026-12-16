@@ -483,6 +483,8 @@ class StatCard(QFrame):
         self.setObjectName("statCard")
         self.setProperty("accent", bool(accent))
         self.setProperty("compact", bool(compact))
+        self.setMinimumHeight(76 if compact else 92)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         layout = vbox(self, (12 if compact else 16, 8 if compact else 12,
                              12 if compact else 16, 8 if compact else 12), 1 if compact else 4)
         self.title_label = make_label(title, "statTitle")
@@ -492,7 +494,7 @@ class StatCard(QFrame):
             self.value_label.setStyleSheet(f"color: {color}; font-size: 16pt; font-weight: 700; background: transparent;")
         elif accent:
             self.value_label.setStyleSheet(f"color: {theme.ACCENT};")
-        self.caption_label = make_label(caption, "statCaption", wrap=True)
+        self.caption_label = make_label(caption, "statCaption", wrap=False)
         layout.addWidget(self.title_label)
         layout.addWidget(self.value_label)
         layout.addWidget(self.caption_label)
@@ -851,7 +853,7 @@ class FilterEditorWidget(QWidget):
         l = vbox(card, (18, 14, 18, 14), 8)
         top = hbox()
         self.genre_check = QCheckBox("按流派")
-        self.genre_check.setStyleSheet("font-size: 11pt; font-weight: 600;")
+        self.genre_check.setStyleSheet("font-size: 11pt; font-weight: 700;")
         self.genre_hint = make_label("小类多选为“或”，大类自动半选；点大类 = 整类", "muted", wrap=True)
         top.addWidget(self.genre_check)
         top.addSpacing(8)
@@ -902,7 +904,7 @@ class FilterEditorWidget(QWidget):
         l = vbox(card, (18, 14, 18, 14), 8)
         top = hbox()
         self.artist_check = QCheckBox("按歌手")
-        self.artist_check.setStyleSheet("font-size: 11pt; font-weight: 600;")
+        self.artist_check.setStyleSheet("font-size: 11pt; font-weight: 700;")
         self.artist_summary = make_label("未选择歌手", "muted", wrap=True)
         self.artist_btn = secondary_button("选择歌手…")
         self.artist_btn.clicked.connect(self._pick_artists)
@@ -922,7 +924,7 @@ class FilterEditorWidget(QWidget):
         l = vbox(card, (18, 14, 18, 14), 8)
         top = hbox()
         self.time_check = QCheckBox("按上线时间（发行时间）")
-        self.time_check.setStyleSheet("font-size: 11pt; font-weight: 600;")
+        self.time_check.setStyleSheet("font-size: 11pt; font-weight: 700;")
         top.addWidget(self.time_check)
         top.addStretch(1)
         self.time_hint = make_label("取不到发行时间的歌曲归入「时间未知」", "tinyMuted")
@@ -1321,3 +1323,38 @@ class FilterEditorWidget(QWidget):
         dialog = ArtistPickerDialog(self.rows, self._artist_names, self.window())
         if dialog.exec():
             self._apply_artist_selection(dialog.selected_names())
+
+
+class RiskBanner(QFrame):
+    """网易云风控冷却提示条（各页面共用，按需显示）。"""
+
+    details_clicked = Signal()
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setObjectName("warnBanner")
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(14, 9, 12, 9)
+        lay.setSpacing(10)
+        self.label = make_label("", "warningText", wrap=True)
+        lay.addWidget(self.label, 1)
+        self.detail_btn = QPushButton("查看说明")
+        self.detail_btn.setObjectName("ghostButton")
+        self.detail_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.detail_btn.clicked.connect(self.details_clicked.emit)
+        lay.addWidget(self.detail_btn)
+        self.setVisible(False)
+
+    def set_risk(self, info: dict | None, platform: str = "netease") -> None:
+        info = info or {}
+        active = bool(info.get("active"))
+        if not active or platform != "netease":
+            self.setVisible(False)
+            return
+        hours = float(info.get("remaining_hours") or 0)
+        reason = str(info.get("reason") or "").strip()
+        tail = f"（{reason[:48]}）" if reason else ""
+        self.label.setText(
+            f"网易云风控冷却中：约剩 {hours:.1f} 小时。已暂停网易云联网读写，只保留本地分类、歌单方案与导出。{tail}"
+        )
+        self.setVisible(True)

@@ -1,13 +1,16 @@
 from __future__ import annotations
 
 import copy
+import random
 import re
+import time
 import uuid
 from collections import Counter
 from pathlib import Path
 from typing import Callable
 
 from .labels import row_labels
+from .providers.base import RiskControlError, RiskCooldownError
 from .storage import now_text, read_json, song_key, write_json
 from .taxonomy import (
     PERIOD_LABELS, TIME_PERIODS, UNCLASSIFIED_BIG, load_taxonomy,
@@ -423,7 +426,12 @@ def run_schemes(provider, rows: list[dict], schemes: list[dict], taxonomy: list[
     report = make_scheme_apply_report(provider.platform)
     total_ok = total_submitted = 0
     claimed: set[str] = set()
+    risk_blocked = False
+    risk_error = ""
+    pause_before_next = False
     for raw_scheme in schemes:
+        if risk_blocked:
+            break
         s = normalize_scheme(raw_scheme)
         if not s.get("enabled", True) or s["target"] == "skip":
             report["schemes"][s["id"]] = {
@@ -454,6 +462,12 @@ def run_schemes(provider, rows: list[dict], schemes: list[dict], taxonomy: list[
             }
             break
 
+        if pause_before_next and getattr(provider, "platform", "") == "netease" and not is_cancelled():
+            delay = random.uniform(10.0, 15.0)
+            log(f"为避免请求过密，等待 {delay:.1f} 秒后继续下一个方案…")
+            time.sleep(delay)
+        pause_before_next = False
+
         entry = None
         if s["target"] == "existing":
             entry = next((p for p in playlists if str(p.get("id")) == str(s["playlist_id"])), None)
@@ -479,6 +493,19 @@ def run_schemes(provider, rows: list[dict], schemes: list[dict], taxonomy: list[
                     entry = provider.create_playlist(s["name"])
                     entry["track_count"] = 0
                     playlists.append(entry)
+                except (RiskControlError, RiskCooldownError) as e:
+                    risk_blocked = True
+                    risk_error = str(e)
+                    msg = f"网易云风控中止：{e}"
+                    log(f"「{s['name']}」{msg}；后续方案未执行")
+                    report["schemes"][s["id"]] = {
+                        "id": s["id"], "name": s["name"], "target": len(matched), "submitted": 0,
+                        "ok": 0, "failed": [{"原因": msg}], "error": msg, "status": "risk_blocked",
+                        "updated_at": now_text(),
+                    }
+                    if report_path:
+                        write_json(report_path, report)
+                    break
                 except Exception as e:
                     msg = f"创建歌单失败：{e}"
                     log(f"「{s['name']}」{msg}")
@@ -522,36 +549,67 @@ def run_schemes(provider, rows: list[dict], schemes: list[dict], taxonomy: list[
             res = provider.add_tracks(entry["id"], to_add, batch=batch, sleep=sleep,
                                       progress=lambda msg, nm=s["name"]: log(f"[{nm}] {msg}"),
                                       cancel_check=cancel_check)
+        except (RiskControlError, RiskCooldownError) as e:
+            risk_blocked = True
+            risk_error = str(e)
+            res = {"submitted": 0, "ok": 0, "cancelled": False, "risk_blocked": True,
+                   "failed": [{"歌名": r.get("歌名", ""), "歌手": r.get("歌手", ""), "原因": str(e)} for r in to_add]}
         except Exception as e:
             res = {"submitted": len(to_add), "ok": 0, "cancelled": False,
                    "failed": [{"歌名": r.get("歌名", ""), "歌手": r.get("歌手", ""), "原因": str(e)} for r in to_add]}
         ok_n = int(res.get("ok", 0) or 0)
         total_ok += ok_n
         total_submitted += int(res.get("submitted", 0) or 0)
+        scheme_risk = bool(res.get("risk_blocked"))
+        if scheme_risk:
+            risk_blocked = True
+            risk_error = str(res.get("risk_error") or risk_error or "网易云风控拦截")
         entry_for_report.update({
             "submitted": int(res.get("submitted", 0) or 0),
             "ok": ok_n,
             "failed": res.get("failed", []),
-            "status": "cancelled" if res.get("cancelled") else ("done" if ok_n == len(to_add) else "partial"),
+            "status": "risk_blocked" if scheme_risk else ("cancelled" if res.get("cancelled") else ("done" if ok_n == len(to_add) else "partial")),
             "expected_total": current_count + ok_n,
             "updated_at": now_text(),
         })
+        if scheme_risk:
+            entry_for_report["error"] = risk_error
         report["schemes"][s["id"]] = entry_for_report
         if report_path:
             write_json(report_path, report)
         log(f"「{s['name']}」提交 {res.get('submitted', 0)} 首，成功 {ok_n} 首，失败/跳过 {len(res.get('failed', []))} 首")
+        if scheme_risk:
+            log(f"网易云风控中止：{risk_error}；后续方案未执行，已进入 24 小时冷却。")
+            break
         if res.get("cancelled"):
             log("任务已停止，可稍后重新执行续传。")
             break
+        pause_before_next = True
+    if risk_blocked:
+        for raw_scheme in schemes:
+            s = normalize_scheme(raw_scheme)
+            if s["id"] in report["schemes"] or not s.get("enabled", True) or s["target"] == "skip":
+                continue
+            report["schemes"][s["id"]] = {
+                "id": s["id"], "name": s["name"], "target": 0, "submitted": 0, "ok": 0,
+                "failed": [{"原因": "网易云风控中止，未执行"}], "status": "not_run", "updated_at": now_text(),
+            }
     report["updated_at"] = now_text()
+    if risk_blocked:
+        report["risk_blocked"] = True
+        report["risk_error"] = risk_error
     if report_path:
         write_json(report_path, report)
-    return {
+    out = {
         "total_submitted": total_submitted,
         "total_ok": total_ok,
         "report": report,
         "cancelled": is_cancelled(),
     }
+    if risk_blocked:
+        out["risk_blocked"] = True
+        out["risk_error"] = risk_error
+    return out
 
 
 def verify_schemes(provider, report: dict | None) -> dict:

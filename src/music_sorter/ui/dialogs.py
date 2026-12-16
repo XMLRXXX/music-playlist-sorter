@@ -588,3 +588,48 @@ class LabelEditorDialog(QDialog):
 
     def result_labels(self) -> list[tuple[str, str]]:
         return list(self._labels)
+
+
+class RiskControlDialog(QDialog):
+    """网易云风控拦截说明：明确原因、冷却规则与可用替代动作。"""
+
+    def __init__(self, parent=None, info: dict | None = None,
+                 reason: str = "", export_callback=None, platform: str = "netease"):
+        super().__init__(parent)
+        self.setWindowTitle("网易云风控保护已触发")
+        self.setModal(True)
+        self.resize(600, 430)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(20, 18, 20, 16)
+        layout.setSpacing(10)
+        _dialog_header(layout, "已触发网易云风控保护",
+                       "这是网易云服务端对账号/环境下发的限制，不是 MusicSorter 界面报错，软件不会绕过它。")
+        info = info or {}
+        state = info.get("state") if isinstance(info.get("state"), dict) else {}
+        hours = float(info.get("remaining_hours") or 0)
+        until = state.get("until") or info.get("until") or "约 24 小时后"
+        detail = reason or str(info.get("reason") or state.get("reason") or "检测到当前设备环境异常，本次操作已拦截")
+        lines = [
+            f"拦截信息：{detail}",
+            f"冷却截止：{until}" + (f"（约剩 {hours:.1f} 小时）" if hours else "（24 小时冷却）"),
+            "冷却期间：所有网易云联网读写（登录、拉取、新建/加歌/删除/改名、喜欢/取消喜欢）都会在本机被拦截，不会发出请求。",
+            "仍然可用：本地分类、标签编辑、歌单方案预览/导出、QQ 音乐功能；离线导出不受影响。",
+            "建议：先在手机网易云音乐 App 确认账号能否正常使用；不要立刻反复重试或切换接口。若你已在官方 App 确认恢复，可在「设置 → 网易云风控保护」手动解除冷却后再试。",
+        ]
+        box = QLabel("\n\n".join(lines))
+        box.setWordWrap(True)
+        box.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        box.setObjectName("muted")
+        layout.addWidget(box, 1)
+        row = QHBoxLayout()
+        if export_callback is not None:
+            export_btn = QPushButton("导出歌单方案（离线整理）")
+            export_btn.setObjectName("secondaryButton")
+            export_btn.clicked.connect(export_callback)
+            row.addWidget(export_btn)
+        row.addStretch(1)
+        ok_btn = QPushButton("我了解")
+        ok_btn.setObjectName("primaryButton")
+        ok_btn.clicked.connect(self.accept)
+        row.addWidget(ok_btn)
+        layout.addLayout(row)

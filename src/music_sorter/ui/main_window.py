@@ -133,7 +133,7 @@ class MainWindow(QMainWindow):
         self._nav_indicator.hide()
 
         def add_section(title: str):
-            lbl = make_label(title, "tinyMuted")
+            lbl = make_label(title, "navSection")
             lbl.setContentsMargins(12, 8, 0, 3)
             nav_layout.addWidget(lbl)
 
@@ -178,7 +178,7 @@ class MainWindow(QMainWindow):
         bar.setObjectName("topBar")
         bar.setFixedHeight(56)
         l = hbox(bar, (28, 8, 28, 4), 10)
-        hint = make_label("原生桌面窗口 · 不打开浏览器", "tinyMuted")
+        hint = make_label("本地桌面应用 · 数据只存本机", "tinyMuted")
         l.addWidget(hint)
         l.addStretch(1)
         self.account_pill = QLabel("● 未登录")
@@ -299,8 +299,18 @@ class MainWindow(QMainWindow):
         if st.get("loading"):
             self.account_pill.setText(f"<span style='color:{theme.TEXT_TERTIARY}'>●</span> 正在检查登录状态…")
             return
+        if st.get("risk_cooldown"):
+            info = st.get("risk") or {}
+            hours = float(info.get("remaining_hours") or 0)
+            acct = st.get("account") or "网易云"
+            self.account_pill.setText(
+                f"<span style='color:{theme.WARNING}'>●</span> {acct} · 风控冷却中（约剩 {hours:.1f} 小时）"
+            )
+            return
         if st.get("logged_in"):
             acct = st.get("account") or f"{PLATFORM_NAMES.get(self.platform, '')} 账号"
+            if st.get("pending_profile"):
+                acct = f"{acct} · 资料刷新中"
             self.account_pill.setText(f"<span style='color:#34c759'>●</span> {acct}")
         else:
             self.account_pill.setText(f"<span style='color:{theme.TEXT_TERTIARY}'>●</span> 未登录")

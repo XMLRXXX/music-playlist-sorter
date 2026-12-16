@@ -1,9 +1,13 @@
 from __future__ import annotations
 
 import json
+import random
+import re
 import secrets
+import shutil
 import threading
 import time
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Callable, Iterable
 from urllib.parse import unquote
@@ -11,7 +15,10 @@ from urllib.parse import unquote
 import requests
 import segno
 
-from .base import BaseProvider, ProviderError, format_comment_count, format_release_time
+from .base import (
+    BaseProvider, ProviderError, RiskControlError, RiskCooldownError,
+    format_comment_count, format_release_time,
+)
 from .netease_crypto import eapi_encrypt, weapi_encrypt
 
 EAPI_BASE = "https://interface.music.163.com"
@@ -22,6 +29,83 @@ UA_WEB = (
 )
 UA_APP = "NeteaseMusic 9.0.90/5038 (iPhone; iOS 16.2; zh_CN)"
 OS_VER = "Microsoft-Windows-10-Professional-build-19045-64bit"
+
+# 网易云服务端风控提示词（命中任一即按风控拦截处理，不做重试或换接口）。
+RISK_MESSAGE_KEYWORDS = (
+    "环境异常", "操作被拦截", "操作频繁", "请求过于频繁", "账号异常", "风险",
+    "稍后再试", "拦截", "频繁", "异常环境", "安全限制",
+)
+RISK_CODES = {"-460", "403", "405", "429"}
+RISK_COOLDOWN_SECONDS = 24 * 3600
+
+COOKIE_PRIORITY = (
+    "MUSIC_U", "__csrf", "NMTID", "MUSIC_A", "__remember_me",
+    "_ntes_nuid", "_ntes_nnid", "WEVNSM", "WNMCID", "JSESSIONID-WYYY",
+)
+
+
+def normalize_cookie_header(raw) -> str:
+    """把粘贴的整段 Cookie / 单个 MUSIC_U / JSON 统一成 name=value; ...。"""
+    if raw is None:
+        return ""
+    pairs: dict[str, str] = {}
+    if isinstance(raw, dict):
+        iterable = list(raw.items())
+    elif isinstance(raw, (list, tuple)) and all(isinstance(x, (list, tuple)) and len(x) == 2 for x in raw):
+        iterable = list(raw)
+    else:
+        text = str(raw).strip()
+        if not text:
+            return ""
+        if text.startswith("{"):
+            try:
+                obj = json.loads(text)
+                if isinstance(obj, dict):
+                    iterable = list(obj.items())
+                else:
+                    iterable = []
+            except Exception:
+                iterable = []
+        else:
+            text = re.sub(r"(?im)^\s*cookie\s*:\s*", "", text)
+            iterable = []
+            for part in re.split(r"[;\r\n]+", text):
+                part = part.strip()
+                if "=" not in part:
+                    continue
+                k, v = part.split("=", 1)
+                iterable.append((k, v))
+    for k, v in iterable:
+        key = str(k or "").strip().strip('"').strip("'")
+        val = str(v if v is not None else "").strip()
+        if val.startswith('"') and val.endswith('"') and len(val) >= 2:
+            val = val[1:-1]
+        if key and val != "":
+            pairs[key] = val
+    if not pairs:
+        return ""
+    ordered: list[str] = []
+    seen: set[str] = set()
+    for key in COOKIE_PRIORITY:
+        if key in pairs:
+            ordered.append(f"{key}={pairs[key]}")
+            seen.add(key)
+    for key, val in pairs.items():
+        if key not in seen:
+            ordered.append(f"{key}={val}")
+    return "; ".join(ordered)
+
+
+def parse_cookie_pairs(raw) -> dict[str, str]:
+    normalized = normalize_cookie_header(raw)
+    out: dict[str, str] = {}
+    for part in normalized.split(";"):
+        part = part.strip()
+        if "=" in part:
+            k, v = part.split("=", 1)
+            if k.strip() and v.strip():
+                out[k.strip()] = v.strip()
+    return out
 
 
 class NeteaseProvider(BaseProvider):
@@ -36,33 +120,148 @@ class NeteaseProvider(BaseProvider):
         self.cookie_path = self.dir / "netease_cookie.txt"
         self.qr_path = self.dir / "login_qr.png"
         self.device_path = self.dir / "device.json"
+        self.web_profile_dir = self.dir / "web_login_profile"
+        self.risk_path = self.data_dir / "netease_risk_state.json"
         self._lock = threading.Lock()
+        self._write_lock = threading.Lock()
         self._state: dict = {"status": "idle", "message": "", "account": "", "qr_version": 0}
         self._cancel = threading.Event()
         self._thread: threading.Thread | None = None
         self.cookies: dict[str, str] = {}
         self._status_cache: tuple[float, dict] | None = None
+        self._last_good_account: dict | None = None
         self._track_index_cache: dict[str, tuple[float, list[int], dict]] = {}
         self._load_cookies()
 
     # ---------------- Cookie / 基础请求 ----------------
     def _load_cookies(self) -> None:
         if self.cookie_path.exists():
-            raw = self.cookie_path.read_text(encoding="utf-8").strip()
-            for part in raw.split(";"):
-                part = part.strip()
-                if "=" in part:
-                    k, v = part.split("=", 1)
-                    if k.strip():
-                        self.cookies[k.strip()] = v.strip()
+            try:
+                raw = self.cookie_path.read_text(encoding="utf-8").strip()
+                self.cookies = parse_cookie_pairs(raw)
+            except Exception:
+                self.cookies = {}
 
     def _save_cookies(self) -> None:
-        raw = "; ".join(f"{k}={self.cookies[k]}" for k in sorted(self.cookies))
+        raw = normalize_cookie_header(self.cookies)
         self.cookie_path.parent.mkdir(parents=True, exist_ok=True)
         self.cookie_path.write_text(raw, encoding="utf-8")
 
     def _cookie_header(self) -> str:
-        return "; ".join(f"{k}={v}" for k, v in self.cookies.items())
+        return normalize_cookie_header(self.cookies)
+
+    def has_session(self) -> bool:
+        return bool(str(self.cookies.get("MUSIC_U") or "").strip())
+
+    # ---------------- 风控状态 / 冷却锁 ----------------
+    def risk_state(self) -> dict | None:
+        try:
+            if not self.risk_path.exists():
+                return None
+            data = json.loads(self.risk_path.read_text(encoding="utf-8"))
+            if isinstance(data, dict) and data.get("until_ts"):
+                return data
+        except Exception:
+            pass
+        return None
+
+    def risk_info(self) -> dict:
+        state = self.risk_state()
+        now = time.time()
+        until_ts = float((state or {}).get("until_ts") or 0)
+        remaining = max(0.0, until_ts - now)
+        active = bool(state and remaining > 0)
+        return {
+            "active": active,
+            "state": state or {},
+            "remaining_seconds": remaining,
+            "remaining_hours": round(remaining / 3600.0, 1),
+            "until": (state or {}).get("until", ""),
+            "reason": (state or {}).get("reason", ""),
+        }
+
+    def in_cooldown(self) -> bool:
+        return bool(self.risk_info().get("active"))
+
+    def clear_risk_state(self) -> None:
+        try:
+            if self.risk_path.exists():
+                self.risk_path.unlink()
+        except Exception:
+            pass
+
+    def raise_if_cooldown(self, source: str = "") -> None:
+        info = self.risk_info()
+        if not info.get("active"):
+            return
+        hours = info.get("remaining_hours", 0)
+        msg = (f"网易云账号处于风控冷却中（约剩 {hours:.1f} 小时）。"
+               "为避免影响账号，软件已暂停所有网易云联网操作；请先在官方 App 确认状态并等待冷却结束。")
+        raise RiskCooldownError(msg, platform=self.platform, state=info.get("state") or {})
+
+    @classmethod
+    def _risk_payload(cls, data) -> tuple[bool, str, str]:
+        if isinstance(data, dict):
+            texts = []
+            for key in ("message", "msg", "error", "errMsg", "reason"):
+                val = data.get(key)
+                if val:
+                    texts.append(str(val))
+            text = " ".join(texts).strip()
+            code = str(data.get("code", "") or data.get("status", "") or "")
+            if any(k in text for k in RISK_MESSAGE_KEYWORDS) or code in RISK_CODES:
+                return True, code, text or f"code={code}"
+            return False, code, text
+        text = str(data or "")
+        if any(k in text for k in RISK_MESSAGE_KEYWORDS):
+            return True, "", text
+        return False, "", text
+
+    @classmethod
+    def _looks_like_risk_control(cls, data_or_text) -> bool:
+        return bool(cls._risk_payload(data_or_text)[0])
+
+    def _record_risk(self, raw_message: str, code: str = "", source: str = "") -> RiskControlError:
+        now = time.time()
+        until = now + RISK_COOLDOWN_SECONDS
+        reason = str(raw_message or "检测到账号环境/操作异常").strip()[:300]
+        state = {
+            "blocked_at": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(now)),
+            "until": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(until)),
+            "blocked_at_ts": now,
+            "until_ts": until,
+            "reason": reason,
+            "code": str(code or ""),
+            "source": str(source or "netease"),
+        }
+        try:
+            self.risk_path.parent.mkdir(parents=True, exist_ok=True)
+            self.risk_path.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
+        except Exception:
+            pass
+        self._status_cache = None
+        err = RiskControlError(
+            f"网易云风控拦截：{reason}（已暂停后续操作并进入 24 小时冷却）",
+            platform=self.platform, code=str(code or ""), raw_message=reason,
+            detected_at=now, source=source,
+        )
+        return err
+
+    def _raise_if_risk(self, data, source: str = "") -> None:
+        hit, code, message = self._risk_payload(data)
+        if hit:
+            raise self._record_risk(message, code=code, source=source)
+
+    @contextmanager
+    def _write_guard(self, action: str = ""):
+        """同一时刻只允许一个网易云写入任务，避免重复点击叠加请求。"""
+        if not self._write_lock.acquire(blocking=False):
+            raise ProviderError("已有网易云写入任务正在进行，请等待完成后重试。")
+        try:
+            self.raise_if_cooldown(action)
+            yield
+        finally:
+            self._write_lock.release()
 
     def _device_id(self) -> str:
         if self.device_path.exists():
@@ -81,35 +280,54 @@ class NeteaseProvider(BaseProvider):
 
     def _capture_cookies(self, response: requests.Response) -> None:
         changed = False
-        for c in response.cookies:
-            if c.name:
-                self.cookies[c.name] = c.value
+        try:
+            cookies = response.cookies
+        except Exception:
+            cookies = []
+        for c in cookies or []:
+            name = getattr(c, "name", "")
+            if name:
+                self.cookies[str(name)] = str(getattr(c, "value", "") or "")
                 changed = True
         if changed:
             self._save_cookies()
             self._status_cache = None
 
     def _request(self, method: str, url: str, **kwargs) -> dict:
+        self.raise_if_cooldown(method)
         last_error = None
         timeout = kwargs.pop("timeout", 20)
         for attempt in range(3):
             try:
                 resp = requests.request(method, url, timeout=timeout, **kwargs)
-                self._capture_cookies(resp)
-                if resp.status_code >= 400:
-                    raise ProviderError(f"网易云接口 HTTP {resp.status_code}")
-                try:
-                    data = resp.json()
-                except Exception as e:
-                    raise ProviderError(f"网易云接口返回不是 JSON：{e}")
-                if not isinstance(data, dict):
-                    raise ProviderError("网易云接口返回格式异常")
-                return data
-            except requests.RequestException as e:
+            except (requests.Timeout, requests.ConnectionError) as e:
                 last_error = e
                 if attempt < 2:
-                    time.sleep(1.0 + attempt)
+                    # 只有网络超时/连接失败才重试，退避 2s / 5s。
+                    time.sleep(2.0 if attempt == 0 else 5.0)
                     continue
+                raise ProviderError(f"网易云网络请求失败：{last_error}")
+            except requests.RequestException as e:
+                raise ProviderError(f"网易云网络请求失败：{e}")
+            self._capture_cookies(resp)
+            status = int(getattr(resp, "status_code", 0) or 0)
+            if status in (403, 429):
+                body_text = str(getattr(resp, "text", "") or "")[:300]
+                raise self._record_risk(body_text or f"HTTP {status}", code=str(status), source=url)
+            if status >= 400:
+                body_text = str(getattr(resp, "text", "") or "")[:300]
+                hit, code, message = self._risk_payload(body_text)
+                if hit:
+                    raise self._record_risk(message or body_text, code=code or str(status), source=url)
+                raise ProviderError(f"网易云接口 HTTP {status}")
+            try:
+                data = resp.json()
+            except Exception as e:
+                raise ProviderError(f"网易云接口返回不是 JSON：{e}")
+            if not isinstance(data, dict):
+                raise ProviderError("网易云接口返回格式异常")
+            self._raise_if_risk(data, source=url)
+            return data
         raise ProviderError(f"网易云网络请求失败：{last_error}")
 
     def _weapi(self, uri: str, data: dict) -> dict:
@@ -157,8 +375,8 @@ class NeteaseProvider(BaseProvider):
             headers["Cookie"] = cookie
         return self._request("POST", EAPI_BASE + "/eapi/" + uri[len("/api/"):], data=encrypted, headers=headers)
 
-    @staticmethod
-    def _check_code(data: dict, default_msg: str = "网易云接口调用失败") -> dict:
+    def _check_code(self, data: dict, default_msg: str = "网易云接口调用失败") -> dict:
+        self._raise_if_risk(data)
         code = int(data.get("code", 0) or 0)
         if code not in (200, 0):
             raise ProviderError(f"{data.get('message') or data.get('msg') or default_msg}（code={code}）")
@@ -177,36 +395,134 @@ class NeteaseProvider(BaseProvider):
             return {"logged_in": False, "user_id": "", "nickname": ""}
         return {"logged_in": True, "user_id": str(uid), "nickname": profile.get("nickname") or account.get("userName") or ""}
 
+    def _status_extra(self) -> dict:
+        info = self.risk_info()
+        return {
+            "risk_cooldown": bool(info.get("active")),
+            "risk": info,
+            "can_write": not bool(info.get("active")),
+        }
+
     def status(self) -> dict:
+        extra = self._status_extra()
         cached = self._status_cache
         if cached and time.time() - cached[0] < 5:
-            return dict(cached[1])
-        if not self.cookies.get("MUSIC_U"):
-            result = {"platform": self.platform, "logged_in": False, "account": "", "user_id": ""}
+            out = dict(cached[1])
+            out.update(extra)
+            return out
+        if not self.has_session():
+            result = {"platform": self.platform, "logged_in": False, "account": "", "user_id": "", **extra}
             self._status_cache = (time.time(), result)
+            return dict(result)
+        if extra.get("risk_cooldown"):
+            acct = self._last_good_account or {}
+            result = {
+                "platform": self.platform,
+                "logged_in": True,
+                "account": acct.get("nickname") or "网易云用户",
+                "user_id": str(acct.get("user_id") or ""),
+                "pending_profile": not bool(acct),
+                **extra,
+            }
             return dict(result)
         try:
             acct = self._account()
+            if acct.get("logged_in"):
+                self._last_good_account = dict(acct)
+                result = {
+                    "platform": self.platform,
+                    "logged_in": True,
+                    "account": acct["nickname"] or (f"网易云账号 {acct['user_id']}" if acct["user_id"] else ""),
+                    "user_id": acct["user_id"],
+                    "pending_profile": False,
+                    **extra,
+                }
+            else:
+                # 参照 Mineradio：资料接口短暂没有 profile 时不清空 Cookie，先保持会话。
+                last = self._last_good_account or {}
+                result = {
+                    "platform": self.platform,
+                    "logged_in": True,
+                    "account": last.get("nickname") or "网易云用户",
+                    "user_id": str(last.get("user_id") or ""),
+                    "pending_profile": True,
+                    **extra,
+                }
+        except RiskControlError as e:
+            extra = self._status_extra()
+            last = self._last_good_account or {}
             result = {
-                "platform": self.platform,
-                "logged_in": bool(acct["logged_in"]),
-                "account": acct["nickname"] or (f"网易云账号 {acct['user_id']}" if acct["user_id"] else ""),
-                "user_id": acct["user_id"],
+                "platform": self.platform, "logged_in": True,
+                "account": last.get("nickname") or "网易云用户",
+                "user_id": str(last.get("user_id") or ""),
+                "pending_profile": True, "error": str(e), **extra,
             }
         except Exception as e:
-            result = {"platform": self.platform, "logged_in": False, "account": "", "user_id": "", "error": str(e)}
+            last = self._last_good_account or {}
+            result = {
+                "platform": self.platform, "logged_in": True,
+                "account": last.get("nickname") or "网易云用户",
+                "user_id": str(last.get("user_id") or ""),
+                "pending_profile": True, "error": str(e), **extra,
+            }
         self._status_cache = (time.time(), result)
         return dict(result)
 
     def clear_login(self) -> None:
         self.cancel_login()
         self.cookies = {}
+        self._last_good_account = None
         try:
             if self.cookie_path.exists():
                 self.cookie_path.unlink()
         except Exception:
             pass
+        try:
+            if self.web_profile_dir.exists():
+                shutil.rmtree(self.web_profile_dir, ignore_errors=True)
+        except Exception:
+            pass
         self._status_cache = None
+        with self._lock:
+            self._state = {"status": "idle", "message": "已退出登录", "account": "", "qr_version": int(time.time() * 1000)}
+
+    def import_cookie_header(self, raw, verify: bool = True) -> dict:
+        """导入官方网页版登录会话（必须包含 MUSIC_U），失败不破坏旧会话。"""
+        pairs = parse_cookie_pairs(raw)
+        if not str(pairs.get("MUSIC_U") or "").strip():
+            raise ProviderError("网易云 Cookie 缺少 MUSIC_U，请从 music.163.com 的登录会话重新复制。")
+        self.cookies = pairs
+        self._last_good_account = None
+        return self._finish_login("已保存网易云网页会话", verify=verify)
+
+    def _finish_login(self, success_message: str = "网易云音乐登录成功", verify: bool = True) -> dict:
+        self._save_cookies()
+        self._status_cache = None
+        uid, nick = "", ""
+        pending = False
+        if verify:
+            try:
+                acct = self._account()
+                if acct.get("logged_in"):
+                    uid, nick = acct["user_id"], acct["nickname"]
+                    self._last_good_account = dict(acct)
+                else:
+                    pending = True
+            except Exception:
+                pending = True
+        else:
+            pending = True
+        account = nick or (f"网易云账号 {uid}" if uid else "网易云用户")
+        message = "已登录，账号资料稍后刷新" if pending else success_message
+        self._set_state(
+            status="success",
+            message=message,
+            account=account,
+            user_id=uid,
+            pending_profile=pending,
+            qr_version=int(time.time() * 1000),
+        )
+        return {"logged_in": True, "user_id": uid, "nickname": account, "pending_profile": pending}
 
     def login_state(self) -> dict:
         with self._lock:
@@ -236,6 +552,7 @@ class NeteaseProvider(BaseProvider):
             self._state.update(kwargs)
 
     def start_login(self) -> dict:
+        self.raise_if_cooldown("login")
         with self._lock:
             if self._state.get("status") in ("waiting", "scanned") and self._thread and self._thread.is_alive():
                 return dict(self._state)
@@ -248,11 +565,14 @@ class NeteaseProvider(BaseProvider):
     def _login_worker(self) -> None:
         try:
             self._login_loop()
+        except RiskCooldownError as e:
+            self._set_state(status="error", message=str(e))
         except Exception as e:
             self._set_state(status="error", message=f"登录流程出错：{e}")
 
     def _new_qr(self) -> str:
-        res = self._eapi("/api/login/qrcode/unikey", {"type": 3})
+        # 备用接口二维码：必须走官方网页版 weapi + type=1，不再使用第三方 eapi + type=3。
+        res = self._weapi("/api/login/qrcode/unikey", {"type": 1})
         if int(res.get("code", 0) or 0) != 200 or not res.get("unikey"):
             raise ProviderError(f"获取网易云二维码失败：{res.get('message') or res.get('msg') or res}")
         key = str(res["unikey"])
@@ -276,30 +596,37 @@ class NeteaseProvider(BaseProvider):
                 self._set_state(status="cancelled", message="已取消登录")
                 return
             try:
-                res = self._eapi("/api/login/qrcode/client/login", {"key": key, "type": 3})
+                res = self._weapi("/api/login/qrcode/client/login", {"key": key, "type": 1})
+            except RiskCooldownError as e:
+                self._set_state(status="error", message=str(e))
+                return
+            except RiskControlError as e:
+                self._set_state(status="error", message=str(e))
+                return
             except Exception as e:
                 self._set_state(message=f"查询扫码状态出错，稍后重试：{e}")
-                time.sleep(2)
+                time.sleep(3)
                 continue
             code = int(res.get("code", 0) or 0)
             if code == 803:
-                if not self.cookies.get("MUSIC_U"):
-                    self._set_state(status="error", message="网易云登录成功但未拿到 MUSIC_U Cookie，请重试")
+                # 参照 Mineradio：803 但没抓到 Cookie 时补查一次，再判断失败。
+                if not self.has_session():
+                    try:
+                        time.sleep(1.0)
+                        self._weapi("/api/login/qrcode/client/login", {"key": key, "type": 1})
+                    except RiskCooldownError as e:
+                        self._set_state(status="error", message=str(e))
+                        return
+                    except RiskControlError as e:
+                        self._set_state(status="error", message=str(e))
+                        return
+                    except Exception:
+                        pass
+                if not self.has_session():
+                    self._set_state(status="error", message="网易云登录成功但未拿到 MUSIC_U Cookie，请重试或改用官方网页登录")
                     return
-                self._save_cookies()
-                self._status_cache = None
-                try:
-                    acct = self._account()
-                    uid, nick = acct["user_id"], acct["nickname"]
-                except Exception:
-                    uid, nick = "", ""
-                self._set_state(
-                    status="success",
-                    message="网易云音乐登录成功",
-                    account=nick or (f"网易云账号 {uid}" if uid else "网易云音乐"),
-                    user_id=uid,
-                    qr_version=int(time.time() * 1000),
-                )
+                info = self._finish_login("网易云音乐登录成功")
+                self._set_state(account=info.get("nickname") or "网易云音乐", user_id=info.get("user_id") or "")
                 return
             if code == 800:
                 self._set_state(status="expired", message="二维码已过期，正在刷新…")
@@ -320,14 +647,16 @@ class NeteaseProvider(BaseProvider):
                 if code != last_code:
                     self._set_state(message=f"扫码状态：{res.get('message') or code}")
                     last_code = code
-            time.sleep(2)
+            time.sleep(3)
         self._set_state(status="expired", message="等待扫码超时，请重新点击登录")
 
     # ---------------- 歌单 ----------------
     def _uid(self) -> str:
         st = self.status()
-        if not st.get("logged_in") or not st.get("user_id"):
-            raise ProviderError("还没有登录网易云音乐，请先扫码登录")
+        if not st.get("logged_in"):
+            raise ProviderError("还没有登录网易云音乐，请先登录")
+        if not st.get("user_id"):
+            raise ProviderError("网易云账号资料暂未获取到，请稍后重试或重新登录")
         return str(st["user_id"])
 
     def list_playlists(self) -> list[dict]:
@@ -457,17 +786,24 @@ class NeteaseProvider(BaseProvider):
             progress(f"找到「{liked['name']}」，歌单 ID {liked['id']}")
         return self._fetch_playlist_tracks(liked["id"], progress=progress, cancel_check=cancel_check, on_partial=on_partial)
 
-    def create_playlist(self, name: str) -> dict:
-        data = self._weapi("/api/playlist/create", {"name": name, "privacy": "0", "type": "NORMAL"})
-        self._check_code(data, f"创建歌单「{name}」失败")
-        pl = data.get("playlist") or {}
-        pid = pl.get("id") or data.get("id")
-        if not pid:
-            raise ProviderError(f"创建歌单「{name}」失败：返回中没有歌单 ID")
-        return {"id": str(pid), "name": name}
+    @staticmethod
+    def _jitter_sleep(base: float) -> None:
+        base = float(base or 0)
+        if base > 0:
+            time.sleep(base * random.uniform(0.8, 1.2))
 
-    def add_tracks(self, playlist_id: str, rows: Iterable[dict], batch: int = 100,
-                   sleep: float = 1.0, progress=None, cancel_check=None) -> dict:
+    def create_playlist(self, name: str) -> dict:
+        with self._write_guard("create_playlist"):
+            data = self._weapi("/api/playlist/create", {"name": name, "privacy": "0", "type": "NORMAL"})
+            self._check_code(data, f"创建歌单「{name}」失败")
+            pl = data.get("playlist") or {}
+            pid = pl.get("id") or data.get("id")
+            if not pid:
+                raise ProviderError(f"创建歌单「{name}」失败：返回中没有歌单 ID")
+            return {"id": str(pid), "name": name}
+
+    def add_tracks(self, playlist_id: str, rows: Iterable[dict], batch: int = 20,
+                   sleep: float = 2.5, progress=None, cancel_check=None) -> dict:
         rows = list(rows)
         items = []
         failed = []
@@ -479,18 +815,23 @@ class NeteaseProvider(BaseProvider):
                 items.append((int(sid), r))
 
         ok_count = 0
+        submitted_count = 0
         cancelled = False
-        for i in range(0, len(items), max(1, batch)):
-            if cancel_check and cancel_check():
-                cancelled = True
-                for _, r in items[i:]:
-                    failed.append({"歌名": r.get("歌名", ""), "歌手": r.get("歌手", ""), "原因": "已停止"})
-                break
-            chunk = items[i:i + max(1, batch)]
-            ids = [sid for sid, _ in chunk]
-            ok = False
-            last_err = ""
-            for attempt in range(2):
+        risk_blocked = False
+        risk_error = ""
+        batch = max(1, int(batch or 20))
+        with self._write_guard("add_tracks"):
+            for i in range(0, len(items), batch):
+                if cancel_check and cancel_check():
+                    cancelled = True
+                    for _, r in items[i:]:
+                        failed.append({"歌名": r.get("歌名", ""), "歌手": r.get("歌手", ""), "原因": "已停止"})
+                    break
+                chunk = items[i:i + batch]
+                ids = [sid for sid, _ in chunk]
+                submitted_count += len(chunk)
+                ok = False
+                last_err = ""
                 try:
                     data = self._weapi("/api/playlist/track/add", {
                         "id": int(playlist_id),
@@ -499,36 +840,34 @@ class NeteaseProvider(BaseProvider):
                     code = int(data.get("code", 0) or 0)
                     if code == 200:
                         ok = True
-                        break
-                    last_err = str(data.get("message") or data.get("msg") or f"code={code}")
-                    # 旧接口回退：/api/playlist/manipulate/tracks
-                    try:
-                        alt = self._eapi("/api/playlist/manipulate/tracks", {
-                            "op": "add",
-                            "pid": playlist_id,
-                            "trackIds": json.dumps([str(sid) for sid in ids], separators=(",", ":")),
-                            "imme": "true",
-                        })
-                        if int(alt.get("code", 0) or 0) == 200:
-                            ok = True
-                            break
-                        last_err = str(alt.get("message") or alt.get("msg") or f"code={alt.get('code')}")
-                    except Exception as e2:
-                        last_err = f"{last_err}；回退失败：{e2}"
-                    time.sleep(1.5 * (attempt + 1))
+                    else:
+                        last_err = str(data.get("message") or data.get("msg") or f"code={code}")
+                except RiskControlError as e:
+                    risk_blocked = True
+                    risk_error = str(e)
+                    for _, r in chunk:
+                        failed.append({"歌名": r.get("歌名", ""), "歌手": r.get("歌手", ""), "原因": f"网易云风控中止：{e}"})
+                    for _, r in items[i + len(chunk):]:
+                        failed.append({"歌名": r.get("歌名", ""), "歌手": r.get("歌手", ""), "原因": "网易云风控中止，未执行"})
+                    if progress:
+                        progress(f"触发网易云风控，已停止提交：已发送 {submitted_count}/{len(items)} 首，成功 {ok_count} 首")
+                    break
                 except Exception as e:
+                    # 风控以外的失败不换接口、不重试，避免叠加请求；标记本批失败。
                     last_err = str(e)
-                    time.sleep(1.5 * (attempt + 1))
-            if ok:
-                ok_count += len(chunk)
-            else:
-                for _, r in chunk:
-                    failed.append({"歌名": r.get("歌名", ""), "歌手": r.get("歌手", ""), "原因": f"接口返回失败：{last_err}"})
-            if progress:
-                progress(f"已提交 {min(i + len(chunk), len(items))}/{len(items)} 首，成功 {ok_count} 首")
-            if i + len(chunk) < len(items):
-                time.sleep(max(0.3, sleep))
-        return {"submitted": len(items), "ok": ok_count, "failed": failed, "cancelled": cancelled}
+                if ok:
+                    ok_count += len(chunk)
+                else:
+                    for _, r in chunk:
+                        failed.append({"歌名": r.get("歌名", ""), "歌手": r.get("歌手", ""), "原因": f"接口返回失败：{last_err}"})
+                if progress:
+                    progress(f"已提交 {min(i + len(chunk), len(items))}/{len(items)} 首，成功 {ok_count} 首")
+                if i + len(chunk) < len(items) and not risk_blocked:
+                    self._jitter_sleep(sleep)
+        res = {"submitted": submitted_count, "ok": ok_count, "failed": failed, "cancelled": cancelled}
+        if risk_blocked:
+            res.update({"risk_blocked": True, "risk_error": risk_error})
+        return res
 
     def delete_playlist(self, playlist_id: str, force: bool = False) -> dict:
         playlists = self.list_playlists()
@@ -537,9 +876,10 @@ class NeteaseProvider(BaseProvider):
             raise ProviderError("找不到指定歌单")
         if target["track_count"] > 0 and not force:
             raise ProviderError(f"歌单「{target['name']}」里还有 {target['track_count']} 首歌，不能直接删除")
-        data = self._weapi("/api/playlist/remove", {"id": playlist_id})
-        self._check_code(data, "删除网易云歌单失败")
-        return {"ok": True, "name": target["name"]}
+        with self._write_guard("delete_playlist"):
+            data = self._weapi("/api/playlist/remove", {"id": playlist_id})
+            self._check_code(data, "删除网易云歌单失败")
+            return {"ok": True, "name": target["name"]}
 
     # ---------------- 2.0 歌单与喜欢管理 ----------------
     def list_tracks(self, playlist_id: str, progress=None, cancel_check=None, on_partial=None) -> list[dict]:
@@ -548,7 +888,7 @@ class NeteaseProvider(BaseProvider):
     def _find_playlist(self, playlist_id: str) -> dict | None:
         return next((p for p in self.list_playlists() if str(p.get("id")) == str(playlist_id)), None)
 
-    def remove_tracks(self, playlist_id: str, rows, batch: int = 100, sleep: float = 0.6, progress=None, cancel_check=None) -> dict:
+    def remove_tracks(self, playlist_id: str, rows, batch: int = 20, sleep: float = 2.0, progress=None, cancel_check=None) -> dict:
         rows = list(rows)
         items, failed = [], []
         for r in rows:
@@ -558,52 +898,59 @@ class NeteaseProvider(BaseProvider):
             else:
                 failed.append({"歌名": r.get("歌名", ""), "歌手": r.get("歌手", ""), "原因": "没有有效的网易云歌曲 ID"})
         ok_count = 0
+        submitted_count = 0
         cancelled = False
-        for i in range(0, len(items), max(1, batch)):
-            if cancel_check and cancel_check():
-                cancelled = True
-                for _, r in items[i:]:
-                    failed.append({"歌名": r.get("歌名", ""), "歌手": r.get("歌手", ""), "原因": "已停止"})
-                break
-            chunk = items[i:i + max(1, batch)]
-            ids = [sid for sid, _ in chunk]
-            ok = False
-            last_err = ""
-            try:
-                data = self._weapi("/api/playlist/track/delete", {
-                    "id": int(playlist_id) if str(playlist_id).isdigit() else playlist_id,
-                    "tracks": json.dumps([{"type": 3, "id": sid} for sid in ids], separators=(",", ":")),
-                })
-                if int(data.get("code", 0) or 0) == 200:
-                    ok = True
-                else:
-                    last_err = str(data.get("message") or data.get("msg") or f"code={data.get('code')}")
-            except Exception as e:
-                last_err = str(e)
-            if not ok:
+        risk_blocked = False
+        risk_error = ""
+        batch = max(1, int(batch or 20))
+        with self._write_guard("remove_tracks"):
+            for i in range(0, len(items), batch):
+                if cancel_check and cancel_check():
+                    cancelled = True
+                    for _, r in items[i:]:
+                        failed.append({"歌名": r.get("歌名", ""), "歌手": r.get("歌手", ""), "原因": "已停止"})
+                    break
+                chunk = items[i:i + batch]
+                ids = [sid for sid, _ in chunk]
+                submitted_count += len(chunk)
+                ok = False
+                last_err = ""
                 try:
-                    alt = self._eapi("/api/playlist/manipulate/tracks", {
-                        "op": "del", "pid": str(playlist_id),
-                        "trackIds": json.dumps(ids, separators=(",", ":")), "imme": "true",
+                    data = self._weapi("/api/playlist/track/delete", {
+                        "id": int(playlist_id) if str(playlist_id).isdigit() else playlist_id,
+                        "tracks": json.dumps([{"type": 3, "id": sid} for sid in ids], separators=(",", ":")),
                     })
-                    if int(alt.get("code", 0) or 0) == 200:
+                    if int(data.get("code", 0) or 0) == 200:
                         ok = True
                     else:
-                        last_err = str(alt.get("message") or alt.get("msg") or f"code={alt.get('code')}")
+                        last_err = str(data.get("message") or data.get("msg") or f"code={data.get('code')}")
+                except RiskControlError as e:
+                    risk_blocked = True
+                    risk_error = str(e)
+                    for _, r in chunk:
+                        failed.append({"歌名": r.get("歌名", ""), "歌手": r.get("歌手", ""), "原因": f"网易云风控中止：{e}"})
+                    for _, r in items[i + len(chunk):]:
+                        failed.append({"歌名": r.get("歌名", ""), "歌手": r.get("歌手", ""), "原因": "网易云风控中止，未执行"})
+                    if progress:
+                        progress(f"触发网易云风控，已停止移除：已发送 {submitted_count}/{len(items)} 首，成功 {ok_count} 首")
+                    break
                 except Exception as e:
-                    last_err = f"{last_err}；回退失败：{e}"
-            if ok:
-                ok_count += len(chunk)
-            else:
-                for _, r in chunk:
-                    failed.append({"歌名": r.get("歌名", ""), "歌手": r.get("歌手", ""), "原因": f"接口返回失败：{last_err}"})
-            if progress:
-                progress(f"已移除 {min(i + len(chunk), len(items))}/{len(items)} 首，成功 {ok_count} 首")
-            if i + len(chunk) < len(items):
-                time.sleep(max(0.2, sleep))
+                    last_err = str(e)
+                if ok:
+                    ok_count += len(chunk)
+                else:
+                    for _, r in chunk:
+                        failed.append({"歌名": r.get("歌名", ""), "歌手": r.get("歌手", ""), "原因": f"接口返回失败：{last_err}"})
+                if progress:
+                    progress(f"已移除 {min(i + len(chunk), len(items))}/{len(items)} 首，成功 {ok_count} 首")
+                if i + len(chunk) < len(items) and not risk_blocked:
+                    self._jitter_sleep(sleep)
         # 清理曲目缓存
         self._track_index_cache.pop(str(playlist_id), None)
-        return {"submitted": len(items), "ok": ok_count, "failed": failed, "cancelled": cancelled}
+        res = {"submitted": submitted_count, "ok": ok_count, "failed": failed, "cancelled": cancelled}
+        if risk_blocked:
+            res.update({"risk_blocked": True, "risk_error": risk_error})
+        return res
 
     def rename_playlist(self, playlist_id: str, new_name: str) -> dict:
         new_name = (new_name or "").strip()
@@ -616,66 +963,92 @@ class NeteaseProvider(BaseProvider):
             raise ProviderError("只能重命名自建歌单；喜欢歌单和收藏歌单不可改名")
         old_name = target.get("name", "")
         last_err = ""
-        attempts = [
-            ("batch", lambda: self._weapi("/api/batch", {
-                "/api/playlist/update/name": json.dumps({"id": int(playlist_id) if str(playlist_id).isdigit() else playlist_id, "name": new_name}, ensure_ascii=False),
-            })),
-            ("direct", lambda: self._weapi("/api/playlist/update/name", {
-                "id": int(playlist_id) if str(playlist_id).isdigit() else playlist_id, "name": new_name,
-            })),
-        ]
-        for _name, fn in attempts:
-            try:
-                data = fn()
-                code = int(data.get("code", 0) or 0)
-                if code == 200:
-                    return {"ok": True, "id": str(playlist_id), "old_name": old_name, "name": new_name}
-                last_err = str(data.get("message") or data.get("msg") or f"code={code}")
-            except Exception as e:
-                last_err = str(e)
+        with self._write_guard("rename_playlist"):
+            attempts = [
+                ("batch", lambda: self._weapi("/api/batch", {
+                    "/api/playlist/update/name": json.dumps({"id": int(playlist_id) if str(playlist_id).isdigit() else playlist_id, "name": new_name}, ensure_ascii=False),
+                })),
+                ("direct", lambda: self._weapi("/api/playlist/update/name", {
+                    "id": int(playlist_id) if str(playlist_id).isdigit() else playlist_id, "name": new_name,
+                })),
+            ]
+            for _name, fn in attempts:
+                try:
+                    data = fn()
+                    code = int(data.get("code", 0) or 0)
+                    if code == 200:
+                        return {"ok": True, "id": str(playlist_id), "old_name": old_name, "name": new_name}
+                    if int(code) not in (200, 0):
+                        # 非风控业务失败：不换接口重试，避免叠加请求。
+                        last_err = str(data.get("message") or data.get("msg") or f"code={code}")
+                        break
+                except (RiskControlError, RiskCooldownError):
+                    raise
+                except Exception as e:
+                    last_err = str(e)
+                    break
         raise ProviderError(f"网易云音乐重命名歌单失败：{last_err}")
 
     def _like_operation(self, rows, like: bool, sleep: float, progress=None, cancel_check=None) -> dict:
         rows = list(rows)
         ok_count = 0
+        submitted_count = 0
         failed = []
         cancelled = False
-        for idx, r in enumerate(rows):
-            if cancel_check and cancel_check():
-                cancelled = True
-                for rest in rows[idx:]:
-                    failed.append({"歌名": rest.get("歌名", ""), "歌手": rest.get("歌手", ""), "原因": "已停止"})
-                break
-            sid = str(r.get("song_id") or "").strip()
-            if not sid.isdigit():
-                failed.append({"歌名": r.get("歌名", ""), "歌手": r.get("歌手", ""), "原因": "没有有效的网易云歌曲 ID"})
-                continue
-            ok = False
-            last_err = ""
-            try:
-                data = self._weapi("/api/radio/like", {
-                    "alg": "itembased", "trackId": sid, "like": bool(like), "time": "3",
-                })
-                if int(data.get("code", 0) or 0) == 200:
-                    ok = True
+        risk_blocked = False
+        risk_error = ""
+        with self._write_guard("like"):
+            for idx, r in enumerate(rows):
+                if cancel_check and cancel_check():
+                    cancelled = True
+                    for rest in rows[idx:]:
+                        failed.append({"歌名": rest.get("歌名", ""), "歌手": rest.get("歌手", ""), "原因": "已停止"})
+                    break
+                sid = str(r.get("song_id") or "").strip()
+                if not sid.isdigit():
+                    failed.append({"歌名": r.get("歌名", ""), "歌手": r.get("歌手", ""), "原因": "没有有效的网易云歌曲 ID"})
+                    continue
+                submitted_count += 1
+                ok = False
+                last_err = ""
+                try:
+                    data = self._weapi("/api/radio/like", {
+                        "alg": "itembased", "trackId": sid, "like": bool(like), "time": "3",
+                    })
+                    if int(data.get("code", 0) or 0) == 200:
+                        ok = True
+                    else:
+                        last_err = str(data.get("message") or data.get("msg") or f"code={data.get('code')}")
+                except RiskControlError as e:
+                    risk_blocked = True
+                    risk_error = str(e)
+                    failed.append({"歌名": r.get("歌名", ""), "歌手": r.get("歌手", ""), "原因": f"网易云风控中止：{e}"})
+                    for rest in rows[idx + 1:]:
+                        failed.append({"歌名": rest.get("歌名", ""), "歌手": rest.get("歌手", ""), "原因": "网易云风控中止，未执行"})
+                    if progress:
+                        progress(f"触发网易云风控，已停止「喜欢」操作：已处理 {submitted_count}/{len(rows)} 首，成功 {ok_count} 首")
+                    break
+                except Exception as e:
+                    last_err = str(e)
+                if ok:
+                    ok_count += 1
                 else:
-                    last_err = str(data.get("message") or data.get("msg") or f"code={data.get('code')}")
-            except Exception as e:
-                last_err = str(e)
-            if ok:
-                ok_count += 1
-            else:
-                failed.append({"歌名": r.get("歌名", ""), "歌手": r.get("歌手", ""), "原因": last_err})
-            if progress and (idx % 5 == 0 or idx == len(rows) - 1):
-                progress(f"已处理 {idx + 1}/{len(rows)} 首，成功 {ok_count} 首")
-            if idx + 1 < len(rows):
-                time.sleep(max(0.15, sleep))
-        return {"submitted": len(rows), "ok": ok_count, "failed": failed, "cancelled": cancelled}
+                    failed.append({"歌名": r.get("歌名", ""), "歌手": r.get("歌手", ""), "原因": last_err})
+                if progress and (idx % 5 == 0 or idx == len(rows) - 1):
+                    progress(f"已处理 {idx + 1}/{len(rows)} 首，成功 {ok_count} 首")
+                if idx + 1 < len(rows) and not risk_blocked:
+                    self._jitter_sleep(sleep)
+                    if float(sleep or 0) > 0 and (idx + 1) % 20 == 0:
+                        time.sleep(5.0)
+        res = {"submitted": submitted_count, "ok": ok_count, "failed": failed, "cancelled": cancelled}
+        if risk_blocked:
+            res.update({"risk_blocked": True, "risk_error": risk_error})
+        return res
 
-    def like_tracks(self, rows, batch: int = 50, sleep: float = 0.4, progress=None, cancel_check=None) -> dict:
+    def like_tracks(self, rows, batch: int = 50, sleep: float = 2.0, progress=None, cancel_check=None) -> dict:
         return self._like_operation(rows, True, sleep, progress, cancel_check)
 
-    def unlike_tracks(self, rows, batch: int = 50, sleep: float = 0.4, progress=None, cancel_check=None) -> dict:
+    def unlike_tracks(self, rows, batch: int = 50, sleep: float = 2.0, progress=None, cancel_check=None) -> dict:
         return self._like_operation(rows, False, sleep, progress, cancel_check)
 
     # ---------------- 2.1 直接播放 / 歌词 / 评论 ----------------

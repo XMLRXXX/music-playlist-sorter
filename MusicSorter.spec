@@ -40,6 +40,11 @@ hiddenimports += [
     "idna",
     "PySide6.QtMultimedia",
     "PySide6.QtNetwork",
+    "PySide6.QtSvg",
+    "PySide6.QtWebEngineWidgets",
+    "PySide6.QtWebEngineCore",
+    "PySide6.QtWebChannel",
+    "PySide6.QtPositioning",
 ]
 
 a = Analysis(

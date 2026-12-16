@@ -5,7 +5,7 @@ from pathlib import Path
 
 from PySide6.QtCore import QByteArray, QPointF, QRectF, QSize, Qt
 from PySide6.QtGui import (
-    QBrush, QColor, QFont, QIcon, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap,
+    QBrush, QColor, QFont, QIcon, QIconEngine, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap,
 )
 
 # Apple-like light palette（v2.2 token；页面不再散落硬编码）
@@ -62,9 +62,10 @@ def set_reduce_motion(enabled: bool) -> None:
     REDUCE_MOTION = bool(enabled)
 
 if sys.platform.startswith("win"):
-    FONT_STACK = ["Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", "Noto Sans CJK SC", "Noto Sans"]
+    # 微软雅黑 UI 优先，避免 Segoe UI Variable 把中文交给未知回退字体造成发虚/粗细不一。
+    FONT_STACK = ["Microsoft YaHei UI", "Microsoft YaHei", "Segoe UI", "Noto Sans CJK SC", "Noto Sans"]
 elif sys.platform == "darwin":
-    FONT_STACK = ["SF Pro Display", "SF Pro Text", "PingFang SC", "Hiragino Sans GB"]
+    FONT_STACK = ["PingFang SC", "SF Pro Text", "SF Pro Display", "Hiragino Sans GB"]
 else:
     FONT_STACK = ["Noto Sans CJK SC", "Noto Sans", "DejaVu Sans"]
 
@@ -72,12 +73,17 @@ FONT_FAMILY = ", ".join(f'"{x}"' for x in FONT_STACK) + ", sans-serif"
 
 
 def font(size: int = 10, weight: int = 400, family: str | None = None) -> QFont:
-    """统一用 pt 字号，避免 px/pt 混用导致不同缩放下字号比例不一致。"""
+    """统一用 pt 字号；字重只保留 400 / 700，避免合成粗体与可变字体。"""
     f = QFont()
     f.setFamilies([family] if family else FONT_STACK)
     f.setPointSize(int(size))
-    f.setWeight(weight if isinstance(weight, QFont.Weight) else QFont.Weight(weight))
-    f.setHintingPreference(QFont.HintingPreference.PreferDefaultHinting)
+    if isinstance(weight, QFont.Weight):
+        w = weight.value
+    else:
+        w = int(weight or 400)
+    f.setWeight(QFont.Weight.Bold if w >= 600 else QFont.Weight.Normal)
+    f.setStyleStrategy(QFont.StyleStrategy.PreferAntialias | QFont.StyleStrategy.NoSubpixelAntialias)
+    f.setHintingPreference(QFont.HintingPreference.PreferFullHinting)
     return f
 
 
@@ -309,8 +315,38 @@ def make_icon(kind: str, color: str = TEXT_SECONDARY, size: int = 20) -> QIcon:
     return icon
 
 
+class SvgIconEngine(QIconEngine):
+    """按目标矩形实时矢量绘制 SVG，任意 DPI（125%/150%/175%）都保持清晰。"""
+
+    def __init__(self, renderer):
+        super().__init__()
+        self._renderer = renderer
+
+    def paint(self, painter, rect, mode, state):  # noqa: N802
+        try:
+            painter.save()
+            if mode == QIcon.Mode.Disabled:
+                painter.setOpacity(0.4)
+            self._renderer.render(painter, QRectF(rect))
+            painter.restore()
+        except Exception:
+            pass
+
+    def pixmap(self, size, mode, state):  # noqa: N802
+        pm = QPixmap(size)
+        pm.fill(Qt.GlobalColor.transparent)
+        painter = QPainter(pm)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        self.paint(painter, QRectF(0, 0, size.width(), size.height()), mode, state)
+        painter.end()
+        return pm
+
+    def clone(self):  # noqa: N802
+        return SvgIconEngine(self._renderer)
+
+
 def tabler_icon(name: str, color: str = TEXT_SECONDARY, size: int = 20) -> QIcon:
-    """渲染 Tabler Icons（MIT）单色 SVG；资源缺失时回退到内置绘制图标。"""
+    """用矢量图标引擎渲染 Tabler Icons（MIT）单色 SVG；资源缺失时回退内置图标。"""
     path = _ICON_DIR / f"{name}.svg"
     if not path.exists():
         return make_icon(name, color, size)
@@ -323,19 +359,11 @@ def tabler_icon(name: str, color: str = TEXT_SECONDARY, size: int = 20) -> QIcon
             return QIcon(cached)
         svg = path.read_text(encoding="utf-8").replace("currentColor", color)
         renderer = QSvgRenderer(QByteArray(svg.encode("utf-8")))
-        icon = QIcon()
-        for scale in (1.0, 1.5, 2.0, 3.0):
-            px = max(1, int(round(size * scale)))
-            pix = QPixmap(px, px)
-            pix.setDevicePixelRatio(scale)
-            pix.fill(Qt.GlobalColor.transparent)
-            painter = QPainter(pix)
-            painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-            renderer.render(painter, QRectF(0, 0, size, size))
-            painter.end()
-            icon.addPixmap(pix)
+        if not renderer.isValid():
+            return make_icon(name, color, size)
+        icon = QIcon(SvgIconEngine(renderer))
         _TABLER_CACHE[key] = icon
-        return icon
+        return QIcon(icon)
     except Exception:
         return make_icon(name, color, size)
 
@@ -400,7 +428,6 @@ _DASH_ICON = (_UI_ASSETS / "dash_white.png").as_posix()
 def build_stylesheet() -> str:
     return f"""
 * {{
-    font-family: {FONT_FAMILY};
     color: {TEXT};
     outline: none;
 }}
@@ -434,12 +461,12 @@ QLabel#pageSubtitle {{
 }}
 QLabel#sectionTitle {{
     font-size: 12pt;
-    font-weight: 600;
+    font-weight: 700;
     color: {TEXT};
 }}
 QLabel#cardTitle {{
     font-size: 11pt;
-    font-weight: 600;
+    font-weight: 700;
     color: {TEXT};
 }}
 QLabel#muted {{
@@ -462,7 +489,7 @@ QLabel#metricNumber {{
 }}
 QLabel#accentText {{
     color: {ACCENT};
-    font-weight: 600;
+    font-weight: 700;
 }}
 QLabel#dangerText {{
     color: {DANGER};
@@ -512,7 +539,7 @@ QPushButton {{
     border-radius: 9px;
     padding: 8px 16px;
     font-size: 10pt;
-    font-weight: 500;
+    font-weight: 400;
     background: #e9e9ee;
     color: {TEXT};
 }}
@@ -522,7 +549,7 @@ QPushButton:disabled {{ color: #a7a7ad; background: #f1f1f4; }}
 QPushButton#primary {{
     background: {ACCENT};
     color: #ffffff;
-    font-weight: 600;
+    font-weight: 700;
     padding: 9px 20px;
 }}
 QPushButton#primary:hover {{ background: {ACCENT_HOVER}; }}
@@ -539,7 +566,7 @@ QPushButton#secondary:disabled {{ color: #aaaab0; border-color: {BORDER}; backgr
 QPushButton#ghost {{
     background: transparent;
     color: {ACCENT};
-    font-weight: 500;
+    font-weight: 400;
     padding: 6px 10px;
 }}
 QPushButton#ghost:hover {{ background: {ACCENT_SOFT}; }}
@@ -547,7 +574,7 @@ QPushButton#ghost:disabled {{ color: #a7a7ad; background: transparent; }}
 QPushButton#danger {{
     background: {DANGER_SOFT};
     color: {DANGER};
-    font-weight: 600;
+    font-weight: 700;
     padding: 9px 18px;
 }}
 QPushButton#danger:hover {{ background: #ffdfdf; }}
@@ -556,7 +583,7 @@ QPushButton#link {{
     background: transparent;
     color: {ACCENT};
     padding: 2px 4px;
-    font-weight: 500;
+    font-weight: 400;
 }}
 QPushButton#link:hover {{ text-decoration: underline; background: transparent; }}
 QPushButton#navBtn {{
@@ -566,26 +593,26 @@ QPushButton#navBtn {{
     background: transparent;
     color: #3a3a3c;
     font-size: 10pt;
-    font-weight: 500;
+    font-weight: 400;
 }}
 QPushButton#navBtn:hover {{ background: #e5e5ea; }}
 QPushButton#navBtn:checked {{
     background: #e2e2e8;
     color: {TEXT};
-    font-weight: 600;
+    font-weight: 700;
 }}
 QPushButton#segBtn {{
     border-radius: 7px;
     padding: 5px 14px;
     background: transparent;
     color: {TEXT_SECONDARY};
-    font-weight: 500;
+    font-weight: 400;
 }}
 QPushButton#segBtn:hover {{ color: {TEXT}; }}
 QPushButton#segBtn:checked {{
     background: {SURFACE};
     color: {TEXT};
-    font-weight: 600;
+    font-weight: 700;
 }}
 QFrame#segmented {{
     background: #e7e7ec;
@@ -685,7 +712,7 @@ QHeaderView::section {{
     background: {SURFACE};
     color: {TEXT_TERTIARY};
     font-size: 9pt;
-    font-weight: 600;
+    font-weight: 700;
     border: none;
     border-bottom: 1px solid {BORDER};
     padding: 8px 8px;
@@ -756,7 +783,7 @@ QFrame#playerBar {{
 }}
 QLabel#playerTitle {{
     font-size: 10pt;
-    font-weight: 600;
+    font-weight: 700;
     color: {TEXT};
     background: transparent;
 }}
@@ -1035,7 +1062,7 @@ QLabel#statValue {{ background: transparent; color: {TEXT}; font-size: 20pt; fon
 QLabel#statCaption {{ background: transparent; color: {TEXT_TERTIARY}; font-size: 9pt; }}
 QPushButton#primary, QPushButton#secondary, QPushButton#ghost, QPushButton#danger {{
     font-size: 10pt;
-    font-weight: 600;
+    font-weight: 700;
     padding: 6px 14px;
 }}
 QPushButton#primary {{ background: {ACCENT}; color: #ffffff; border: 1px solid {ACCENT}; }}
@@ -1058,13 +1085,18 @@ QPushButton#navPill {{
     background: transparent;
     color: {TEXT};
     font-size: 11pt;
-    font-weight: 500;
+    font-weight: 400;
 }}
 QPushButton#navPill:hover {{ background: rgba(0,0,0,0.05); }}
 QPushButton#navPill:checked {{
     background: transparent;
     color: {ACCENT};
-    font-weight: 600;
+    font-weight: 400;
+}}
+QLabel#navSection {{
+    color: {TEXT_SECONDARY};
+    font-size: 10pt;
+    font-weight: 400;
 }}
 QFrame#navIndicator {{
     background: {ACCENT_SOFT};

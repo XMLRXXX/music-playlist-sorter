@@ -8,6 +8,21 @@ import time
 from pathlib import Path
 
 
+def _apply_scale_from_config(data_dir: str | Path | None = None) -> None:
+    """读取设置页 ui.scale，通过 QT_SCALE_FACTOR 在下次启动生效。"""
+    try:
+        from ..config import app_data_dir, load_config
+        cfg = load_config(Path(data_dir) if data_dir else app_data_dir())
+        ui = cfg.get("ui") if isinstance(cfg.get("ui"), dict) else {}
+        scale = str(ui.get("scale") or "auto").strip()
+        if scale and scale != "auto":
+            val = float(scale)
+            if 0.5 <= val <= 3.0:
+                os.environ["QT_SCALE_FACTOR"] = scale
+    except Exception:
+        pass
+
+
 def _configure_high_dpi() -> None:
     """在创建 QApplication 之前声明高 DPI 感知，避免 Windows 缩放时整窗被拉伸发虚。"""
     if sys.platform.startswith("win"):
@@ -26,9 +41,51 @@ def _configure_high_dpi() -> None:
             QCoreApplication.setAttribute(Qt.ApplicationAttribute.AA_UseHighDpiPixmaps, True)
         except Exception:
             pass
-        QGuiApplication.setHighDpiScaleFactorRoundingPolicy(Qt.HighDpiScaleFactorRoundingPolicy.PassThrough)
+        try:
+            # QtWebEngine 要求在创建 QApplication 前设置共享 OpenGL 上下文。
+            QCoreApplication.setAttribute(Qt.ApplicationAttribute.AA_ShareOpenGLContexts, True)
+        except Exception:
+            pass
+        try:
+            # 125%/150% 是分数 DPR；PassThrough 会让文字落在半像素上发虚，改用 Round。
+            QGuiApplication.setHighDpiScaleFactorRoundingPolicy(Qt.HighDpiScaleFactorRoundingPolicy.Round)
+        except Exception:
+            pass
     except Exception:
         pass
+
+
+def _ui_diag_text(app) -> str:
+    from PySide6.QtGui import QFontInfo, QGuiApplication
+    from . import theme
+    lines = [
+        f"platform={sys.platform}",
+        f"QT_SCALE_FACTOR={os.environ.get('QT_SCALE_FACTOR', '') or '(unset)'}",
+        f"QT_QPA_PLATFORM={os.environ.get('QT_QPA_PLATFORM', '') or '(default)'}",
+        f"requested_families={theme.FONT_STACK}",
+    ]
+    try:
+        f = theme.font(10)
+        fi = QFontInfo(f)
+        w_theme = getattr(fi.weight(), "value", fi.weight())
+        lines.append(f"theme.font(10)->family={fi.family()} pointSize={fi.pointSize()} weight={int(w_theme)} pixelSize={fi.pixelSize()}")
+        af = app.font()
+        afi = QFontInfo(af)
+        w_app = getattr(afi.weight(), "value", afi.weight())
+        lines.append(f"app.font()->family={afi.family()} pointSize={afi.pointSize()} weight={int(w_app)}")
+    except Exception as e:
+        lines.append(f"font_diag_error={e}")
+    try:
+        for screen in QGuiApplication.screens():
+            g = screen.geometry()
+            lines.append(
+                f"screen={screen.name()} dpr={screen.devicePixelRatio():.4f} "
+                f"logicalDpi={screen.logicalDotsPerInch():.1f} physicalDpi={screen.physicalDotsPerInch():.1f} "
+                f"geometry={g.width()}x{g.height()}@({g.x()},{g.y()})"
+            )
+    except Exception as e:
+        lines.append(f"screen_diag_error={e}")
+    return "\n".join(lines) + "\n"
 
 
 def _prepare_app():
@@ -101,11 +158,24 @@ def _acquire_single_instance():
 
 
 def run_gui(data_dir: str | Path | None = None, self_test: bool = False,
-            screenshot: str | None = None, page: str = "wizard", gallery: bool = False) -> int:
-    if self_test or screenshot:
+            screenshot: str | None = None, page: str = "wizard", gallery: bool = False,
+            ui_diag: bool = False) -> int:
+    if self_test or screenshot or (ui_diag and sys.platform.startswith("linux")):
         os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    _apply_scale_from_config(data_dir)
     _configure_high_dpi()
     app = _prepare_app()
+    if ui_diag:
+        text = _ui_diag_text(app)
+        print(text, flush=True)
+        try:
+            from ..config import app_data_dir
+            out_dir = Path(data_dir) if data_dir else app_data_dir()
+            out_dir.mkdir(parents=True, exist_ok=True)
+            (out_dir / "ui_diag.txt").write_text(text, encoding="utf-8")
+        except Exception:
+            pass
+        return 0
     if gallery:
         from .gallery import GalleryWindow
         win = GalleryWindow()
