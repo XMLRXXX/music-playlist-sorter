@@ -1,8 +1,11 @@
 from __future__ import annotations
 
-from PySide6.QtCore import QSize, Qt
+import os
+import threading
+
+from PySide6.QtCore import QSize, Qt, QTimer
 from PySide6.QtWidgets import (
-    QButtonGroup, QFrame, QHBoxLayout, QLabel, QMainWindow, QMessageBox,
+    QApplication, QButtonGroup, QFrame, QHBoxLayout, QLabel, QMainWindow, QMessageBox,
     QPushButton, QSizePolicy, QStackedWidget, QVBoxLayout, QWidget,
 )
 
@@ -16,11 +19,22 @@ from .. import __version__
 from ..config import PLATFORM_NAMES
 
 
+def _force_exit_now() -> None:
+    """关闭看门狗：事件循环 2.5 秒内仍未退出时强制结束进程。"""
+    try:
+        os._exit(0)
+    except Exception:
+        pass
+
+
 class MainWindow(QMainWindow):
     def __init__(self, state, data_dir=None, parent=None):
         super().__init__(parent)
         self.state = state
         self._tasks = set()
+        self._closing = False
+        self._shutdown_done = False
+        self._force_exit_on_close = False
         self.platform = "qq"
         self.setWindowTitle("MusicSorter · 歌单整理工作台")
         self.setWindowIcon(theme.app_icon())
@@ -277,18 +291,73 @@ class MainWindow(QMainWindow):
         super().resizeEvent(event)
         self._place_panels()
 
-    def closeEvent(self, event) -> None:  # noqa: N802
+    def bring_to_front(self) -> None:
+        """第二次启动时让已有窗口回到前台。"""
+        try:
+            if self.isMinimized():
+                self.showNormal()
+            else:
+                self.show()
+            self.raise_()
+            self.activateWindow()
+        except Exception:
+            pass
+
+    def _perform_shutdown(self) -> None:
+        """幂等清理：关闭窗口和事件循环退出后都会调用。"""
+        if self._shutdown_done:
+            return
+        self._shutdown_done = True
+        for name in ("lyrics_panel", "queue_panel"):
+            panel = getattr(self, name, None)
+            if panel is not None:
+                try:
+                    panel.hide()
+                except Exception:
+                    pass
+        try:
+            self.wizard.shutdown()
+        except Exception:
+            pass
         try:
             self.player.shutdown()
         except Exception:
             pass
         try:
-            self.wizard.flush_schemes()
+            self.state.jobs.cancel()
         except Exception:
             pass
-        for provider in self.state.providers.values():
+        for provider in getattr(self.state, "providers", {}).values():
             try:
                 provider.close()
             except Exception:
                 pass
-        super().closeEvent(event)
+
+    def closeEvent(self, event) -> None:  # noqa: N802
+        if self._closing:
+            try:
+                super().closeEvent(event)
+            except Exception:
+                event.accept()
+            return
+        self._closing = True
+        if getattr(self, "_force_exit_on_close", False):
+            # 看门狗必须在清理动作之前启动：若 QtMultimedia/FFmpeg 析构阻塞在
+            # closeEvent 内，事件循环定时器无法触发，独立线程才能兜底退出。
+            try:
+                watchdog = threading.Timer(2.5, _force_exit_now)
+                watchdog.daemon = True
+                watchdog.start()
+            except Exception:
+                pass
+        self._perform_shutdown()
+        try:
+            super().closeEvent(event)
+        except Exception:
+            event.accept()
+        if not event.isAccepted():
+            self._closing = False
+            return
+        app = QApplication.instance()
+        if app is not None:
+            QTimer.singleShot(0, app.quit)

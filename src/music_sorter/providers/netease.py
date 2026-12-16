@@ -218,6 +218,19 @@ class NeteaseProvider(BaseProvider):
             if self._state.get("status") in ("waiting", "scanned"):
                 self._state.update({"status": "cancelled", "message": "已取消登录"})
 
+    def close(self) -> None:
+        """关闭窗口时取消扫码登录，并短暂等待后台登录线程退出。"""
+        try:
+            self.cancel_login()
+        except Exception:
+            pass
+        th = getattr(self, "_thread", None)
+        try:
+            if th is not None and th.is_alive() and th is not threading.current_thread():
+                th.join(timeout=0.6)
+        except Exception:
+            pass
+
     def _set_state(self, **kwargs) -> None:
         with self._lock:
             self._state.update(kwargs)

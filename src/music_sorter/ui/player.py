@@ -913,18 +913,50 @@ class PlayerController(QObject):
         run_task(owner, lambda _log: provider.hot_comments(row_copy, 30), on_done, on_error)
 
     def shutdown(self) -> None:
+        """关闭窗口时完整停止并销毁播放器，避免 QtMultimedia / FFmpeg 线程拖住进程退出。"""
         try:
             self.stop()
         except Exception:
             pass
-        if self._save_timer.isActive():
-            self._save_timer.stop()
-        self._write_settings()
-        if self._player is not None:
+        try:
+            if self._save_timer.isActive():
+                self._save_timer.stop()
+        except Exception:
+            pass
+        try:
+            self._write_settings()
+        except Exception:
+            pass
+        player, audio = self._player, self._audio
+        self._player = None
+        self._audio = None
+        if player is not None:
             try:
-                self._player.setAudioOutput(None)
+                player.blockSignals(True)
             except Exception:
                 pass
+            for action in (
+                lambda: player.stop(),
+                lambda: player.setSource(QUrl()),
+                lambda: player.setAudioOutput(None),
+                lambda: player.deleteLater(),
+            ):
+                try:
+                    action()
+                except Exception:
+                    pass
+        if audio is not None:
+            try:
+                audio.deleteLater()
+            except Exception:
+                pass
+        try:
+            from PySide6.QtCore import QCoreApplication, QEvent
+            app = QCoreApplication.instance()
+            if app is not None:
+                app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+        except Exception:
+            pass
 
 
 # =========================================================================

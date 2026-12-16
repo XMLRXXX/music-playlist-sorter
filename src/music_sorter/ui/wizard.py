@@ -259,6 +259,28 @@ class WizardPage(QWidget):
         self._reset_platform_state()
         self._refresh_status_async()
 
+    def shutdown(self) -> None:
+        """窗口关闭前停掉所有定时器、保存方案，并请求取消当前后台任务与扫码登录。"""
+        for name in ("login_timer", "job_timer"):
+            timer = getattr(self, name, None)
+            if timer is not None:
+                try:
+                    timer.stop()
+                except Exception:
+                    pass
+        try:
+            self.flush_schemes()
+        except Exception:
+            pass
+        try:
+            self.state.jobs.cancel()
+        except Exception:
+            pass
+        try:
+            self.state.providers[self.platform].cancel_login()
+        except Exception:
+            pass
+
     # =====================================================================
     # 生命周期
     # =====================================================================
