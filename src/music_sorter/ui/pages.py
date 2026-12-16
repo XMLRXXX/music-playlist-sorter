@@ -20,13 +20,15 @@ from PySide6.QtWidgets import (
 from . import theme
 from .dialogs import LabelEditorDialog, ReLikeDialog, RiskControlDialog, TrackPickerDialog
 from .widgets import (
-    ElidedLabel, MetricCard, RiskBanner, StatCard, TagChip, Toast, configure_table, danger_button, ghost_button,
-    hbox, install_auto_hide_scrollbar, make_card, make_label, page_header, primary_button, secondary_button, vbox,
+    ElidedLabel, MetricCard, RiskBanner, SlidingPill, StatCard, TagChip, Toast, configure_table, danger_button,
+    ghost_button, hbox, install_auto_hide_scrollbar, make_card, make_label, page_header, primary_button,
+    secondary_button, vbox,
 )
+from .likes_join_dialog import JoinExistingPlaylistDialog
 from .workers import run_task
 from .. import APP_NAME, __version__
 from ..classifier import count_taxonomy, prepare_classified_fields
-from ..labels import is_pending_review, row_labels
+from ..labels import is_pending_review, is_unclassified, row_labels
 from ..config import PLATFORM_NAMES, load_config, save_config
 from ..rules import CATEGORY_DESC, CATEGORY_ORDER, UNKNOWN
 from ..storage import (
@@ -34,7 +36,7 @@ from ..storage import (
     read_json, read_operation_log, safe_filename, song_key, write_csv, write_json,
 )
 from .. import taxonomy as taxonomy_mod
-from ..taxonomy import default_taxonomy, resolve_row_taxonomy
+from ..taxonomy import UNCLASSIFIED_BIG, default_taxonomy, resolve_row_taxonomy
 
 
 # =========================================================================
@@ -885,6 +887,8 @@ class LikesPage(QWidget):
         self.rows: list[dict] = []
         self._filtered: list[dict] = []
         self._busy = False
+        self.filter_mode = "all"
+        self._select_keys_after_refresh: set[str] = set()
         self._build()
 
     def _build(self) -> None:
@@ -911,13 +915,18 @@ class LikesPage(QWidget):
         self.search.setClearButtonEnabled(True)
         self.search.textChanged.connect(self._fill_table)
         bar.addWidget(self.search, 1)
-        self.review_check = QCheckBox("只看待复核")
-        self.review_check.toggled.connect(self._fill_table)
-        bar.addWidget(self.review_check)
+        self.mode_tabs = SlidingPill([("all", "全部"), ("unclassified", "未分类"), ("pending", "待复核")])
+        self.mode_tabs.setFixedWidth(312)
+        self.mode_tabs.changed.connect(self._on_filter_mode_changed)
+        bar.addWidget(self.mode_tabs)
         self.batch_edit_btn = secondary_button("批量改分类")
         theme.apply_button_icon(self.batch_edit_btn, "tags", theme.TEXT, 16)
         self.batch_edit_btn.clicked.connect(self._batch_edit_labels)
         bar.addWidget(self.batch_edit_btn)
+        self.join_btn = secondary_button("加入已有歌单…")
+        theme.apply_button_icon(self.join_btn, "playlist", theme.TEXT, 16)
+        self.join_btn.clicked.connect(self._join_selected_to_existing)
+        bar.addWidget(self.join_btn)
         self.restore_btn = ghost_button("恢复规则分类")
         self.restore_btn.clicked.connect(self._reset_selected_labels)
         bar.addWidget(self.restore_btn)
@@ -934,8 +943,8 @@ class LikesPage(QWidget):
         root.addLayout(bar)
 
         self.hint_label = make_label(
-            "提示：双击任意歌曲可直接播放；勾选后可批量改分类（最多 3 个标签）或恢复规则分类；"
-            "取消喜欢会从「我喜欢的音乐」移除歌曲，操作前会保存快照，可在「重新喜欢…」里恢复。",
+            "提示：双击任意歌曲可直接播放；切到「未分类」筛出待补分类的歌曲，勾选后批量改分类（最多 3 个标签），"
+            "再点「加入已有歌单…」按小类追加到账号已有歌单；取消喜欢会保存快照，可在「重新喜欢…」里恢复。",
             "tinyMuted", wrap=True)
         root.addWidget(self.hint_label)
 
@@ -943,7 +952,13 @@ class LikesPage(QWidget):
         cl = vbox(card, (12, 8, 12, 8), 6)
         self.table = QTableWidget()
         configure_table(self.table, ["", "歌名", "歌手", "专辑", "发行时间", "标签", "待复核"], stretch_col=1, checkable=True)
-        self.table.setColumnWidth(0, 38)
+        self.table.setColumnWidth(0, 44)
+        hdr0 = self.table.horizontalHeaderItem(0)
+        if hdr0 is not None:
+            hdr0.setFlags(hdr0.flags() | Qt.ItemFlag.ItemIsUserCheckable)
+            hdr0.setCheckState(Qt.CheckState.Unchecked)
+            hdr0.setToolTip("全选 / 取消当前列表")
+        self.table.horizontalHeader().sectionClicked.connect(self._on_header_clicked)
         self.table.setColumnWidth(1, 176)
         self.table.setColumnWidth(2, 118)
         self.table.setColumnWidth(4, 104)
@@ -962,9 +977,16 @@ class LikesPage(QWidget):
         self.platform = platform
         self.rows = []
         self._filtered = []
+        self.filter_mode = "all"
+        if hasattr(self, "mode_tabs"):
+            self.mode_tabs.set_current("all", emit=False)
         self.taxonomy = self.state.get_taxonomy()
         self._fill_table()
         _risk_banner_state(self)
+
+    def _on_filter_mode_changed(self, key: str) -> None:
+        self.filter_mode = key if key in ("all", "unclassified", "pending") else "all"
+        self._fill_table()
 
     def on_show(self) -> None:
         _risk_banner_state(self)
@@ -1000,11 +1022,23 @@ class LikesPage(QWidget):
 
     def _fill_table(self) -> None:
         needle = (self.search.text() or "").strip().lower()
-        pending_only = bool(self.review_check.isChecked()) if hasattr(self, "review_check") else False
         taxonomy = getattr(self, "taxonomy", None) or self.state.get_taxonomy()
+        pending_n = sum(1 for r in self.rows if is_pending_review(r))
+        unclassified_n = sum(1 for r in self.rows if is_unclassified(r, taxonomy))
+        mode = self.filter_mode if self.filter_mode in ("all", "unclassified", "pending") else "all"
+        if hasattr(self, "mode_tabs"):
+            self.mode_tabs.set_options([
+                ("all", f"全部 {len(self.rows)}"),
+                ("unclassified", f"未分类 {unclassified_n}"),
+                ("pending", f"待复核 {pending_n}"),
+            ])
+            self.mode_tabs.set_current(mode, emit=False)
+        restore_keys = set(getattr(self, "_select_keys_after_refresh", set()) or set())
         self._filtered = []
         for r in self.rows:
-            if pending_only and not is_pending_review(r):
+            if mode == "pending" and not is_pending_review(r):
+                continue
+            if mode == "unclassified" and not is_unclassified(r, taxonomy):
                 continue
             label_pairs = row_labels(r, taxonomy)
             label_text = "；".join(f"{b}/{s}" for b, s in label_pairs)
@@ -1017,7 +1051,7 @@ class LikesPage(QWidget):
         for i, r in enumerate(self._filtered):
             chk = QTableWidgetItem("")
             chk.setFlags(chk.flags() | Qt.ItemFlag.ItemIsUserCheckable | Qt.ItemFlag.ItemIsEnabled)
-            chk.setCheckState(Qt.CheckState.Unchecked)
+            chk.setCheckState(Qt.CheckState.Checked if song_key(r) in restore_keys else Qt.CheckState.Unchecked)
             self.table.setItem(i, 0, chk)
             label_pairs = row_labels(r, taxonomy)
             if label_pairs:
@@ -1041,10 +1075,13 @@ class LikesPage(QWidget):
                 self.table.setItem(i, j, item)
             self.table.setRowHeight(i, 40)
         self.table.blockSignals(False)
+        self._select_keys_after_refresh = set()
+        self._sync_header_check()
         unliked = self._unliked_all()
-        pending_n = sum(1 for r in self.rows if is_pending_review(r))
         self.liked_metric.set_value(str(len(self.rows)), "当前账号「我喜欢的音乐」")
-        self.review_metric.set_value(str(pending_n), "置信度偏低，建议人工确认" if pending_n else "全部达到可信阈值")
+        review_sub = f"其中未分类 {unclassified_n} 首" if unclassified_n else (
+            "置信度偏低，建议人工确认" if pending_n else "全部达到可信阈值")
+        self.review_metric.set_value(str(pending_n), review_sub)
         self.unliked_metric.set_value(str(len(unliked)), "之前取消过、且当前未喜欢")
         logs = [x for x in read_operation_log(self.state.data_dir)
                 if x.get("platform") == self.platform and "喜欢" in (x.get("action") or "")]
@@ -1068,8 +1105,45 @@ class LikesPage(QWidget):
                 out.append(r)
         return out
 
+    def _sync_header_check(self) -> None:
+        hdr = self.table.horizontalHeaderItem(0)
+        if hdr is None:
+            return
+        n = self.table.rowCount()
+        checked = 0
+        for i in range(n):
+            it = self.table.item(i, 0)
+            if it is not None and it.checkState() == Qt.CheckState.Checked:
+                checked += 1
+        state = Qt.CheckState.Checked if (n and checked == n) else (
+            Qt.CheckState.PartiallyChecked if checked else Qt.CheckState.Unchecked)
+        self.table.blockSignals(True)
+        try:
+            hdr.setCheckState(state)
+        finally:
+            self.table.blockSignals(False)
+
+    def _on_header_clicked(self, col: int) -> None:
+        if col != 0:
+            return
+        hdr = self.table.horizontalHeaderItem(0)
+        if hdr is None or not self._filtered:
+            return
+        want_checked = hdr.checkState() == Qt.CheckState.Checked
+        self.table.blockSignals(True)
+        try:
+            for i in range(self.table.rowCount()):
+                it = self.table.item(i, 0)
+                if it is not None:
+                    it.setCheckState(Qt.CheckState.Checked if want_checked else Qt.CheckState.Unchecked)
+        finally:
+            self.table.blockSignals(False)
+        self._sync_header_check()
+        self._update_actions()
+
     def _on_item_changed(self, item) -> None:
         if item.column() == 0:
+            self._sync_header_check()
             self._update_actions()
 
     def _row_index(self, row: dict) -> int:
@@ -1092,9 +1166,10 @@ class LikesPage(QWidget):
         if not indexes:
             return
         taxonomy = getattr(self, "taxonomy", None) or self.state.get_taxonomy()
-        first_labels = row_labels(selected[0], taxonomy)
+        # 未分类占位标签不当作初始已选标签，避免批量补分类时还要手动取消「待定」
+        first_labels = [lab for lab in row_labels(selected[0], taxonomy) if lab[0] != UNCLASSIFIED_BIG]
         if len(selected) > 1:
-            others = [row_labels(r, taxonomy) for r in selected[1:]]
+            others = [[lab for lab in row_labels(r, taxonomy) if lab[0] != UNCLASSIFIED_BIG] for r in selected[1:]]
             common = [lab for lab in first_labels if all(lab in o for o in others)]
             initial = common or first_labels
         else:
@@ -1110,8 +1185,13 @@ class LikesPage(QWidget):
         except Exception as e:  # noqa: BLE001
             QMessageBox.warning(self, "修改分类失败", str(e))
             return
+        self._select_keys_after_refresh = {song_key(r) for r in selected}
+        if self.filter_mode != "all":
+            self.filter_mode = "all"
+            if hasattr(self, "mode_tabs"):
+                self.mode_tabs.set_current("all", emit=False)
         self.refresh_data()
-        Toast.show_message(self, f"已更新 {len(indexes)} 首歌的分类", "success")
+        Toast.show_message(self, f"已更新 {len(indexes)} 首歌的分类并已选中，可直接点「加入已有歌单…」", "success")
 
     def _reset_selected_labels(self) -> None:
         if self._busy:
@@ -1134,8 +1214,29 @@ class LikesPage(QWidget):
         except Exception as e:  # noqa: BLE001
             QMessageBox.warning(self, "恢复分类失败", str(e))
             return
+        self._select_keys_after_refresh = {song_key(r) for r in selected}
         self.refresh_data()
         Toast.show_message(self, f"已恢复 {len(indexes)} 首歌的规则分类", "info")
+
+    def _join_selected_to_existing(self) -> None:
+        if self._busy:
+            return
+        selected = self._checked_rows()
+        if not selected:
+            return
+        taxonomy = getattr(self, "taxonomy", None) or self.state.get_taxonomy()
+        if all(is_unclassified(r, taxonomy) for r in selected):
+            QMessageBox.information(
+                self, "还没有分类",
+                "选中的歌曲都还是未分类；请先用「批量改分类」补好分类，再加入已有歌单。")
+            return
+        dlg = JoinExistingPlaylistDialog(self.state, self.platform, selected, taxonomy, self)
+        accepted = bool(dlg.exec())
+        summary = dict(getattr(dlg, "result_summary", {}) or {})
+        self.refresh_data()
+        if accepted and summary:
+            Toast.show_message(
+                self, f"已加入已有歌单：成功 {int(summary.get('total_ok', 0) or 0)} 首", "success")
 
     def _update_actions(self) -> None:
         checked = len(self._checked_rows())
@@ -1145,6 +1246,8 @@ class LikesPage(QWidget):
             self.batch_edit_btn.setEnabled(checked > 0 and not self._busy)
             self.batch_edit_btn.setText(f"批量改分类（{checked}）" if checked else "批量改分类")
             self.restore_btn.setEnabled(checked > 0 and not self._busy)
+            self.join_btn.setEnabled(checked > 0 and not self._busy)
+            self.join_btn.setText(f"加入已有歌单（{checked}）" if checked else "加入已有歌单…")
         self.relike_btn.setEnabled(not self._busy)
         self.refresh_btn.setEnabled(not self._busy)
 

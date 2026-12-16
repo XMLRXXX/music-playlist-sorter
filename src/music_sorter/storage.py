@@ -75,6 +75,8 @@ def platform_paths(platform: str, data_dir: Path | None = None) -> dict[str, Pat
         "schemes_verify": pdir / "schemes_verify.json",
         "backups": pdir / "backups",
         "unliked_history": pdir / "unliked_history.json",
+        "likes_playlist_map": pdir / "likes_playlist_map.json",
+        "likes_join_report": pdir / "likes_join_report.json",
     }
 
 

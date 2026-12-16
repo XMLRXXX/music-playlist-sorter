@@ -56,11 +56,49 @@ a = Analysis(
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
-    excludes=["tkinter", "matplotlib", "numpy", "pandas", "pytest"],
+    excludes=["matplotlib", "numpy", "pandas", "pytest"],
     noarchive=False,
     optimize=0,
 )
 pyz = PYZ(a.pure)
+
+# 启动画面：在单文件 EXE 解压 / 加载 Qt 期间立即显示，Tcl 定时器驱动底部进度光条循环滑动。
+splash = Splash(
+    os.path.join(ROOT, "packaging", "splash.png"),
+    binaries=a.binaries,
+    datas=a.datas,
+    text_pos=None,
+    text_size=12,
+    minify_script=True,
+    always_on_top=True,
+    center="active",
+    max_img_size=(1140, 720),
+)
+_SPLASH_PROGRESS_ANIMATION = r"""
+set _pyi_track_left [expr {int($image_width * 0.335)}]
+set _pyi_track_right [expr {int($image_width * 0.665)}]
+set _pyi_track_y [expr {$image_height - int($image_height * 0.145)}]
+.root.canvas create line $_pyi_track_left $_pyi_track_y $_pyi_track_right $_pyi_track_y -width 7 -fill "#d7dde8" -capstyle round
+set _pyi_pill_len [expr {int($image_width * 0.105)}]
+set _pyi_pill [.root.canvas create line $_pyi_track_left $_pyi_track_y [expr {$_pyi_track_left + $_pyi_pill_len}] $_pyi_track_y -width 7 -fill "#0a84ff" -capstyle round]
+set _pyi_anim_phase 0.0
+set _pyi_anim_dir 1
+proc _pyi_animate_progress {} {
+    global _pyi_anim_phase _pyi_anim_dir _pyi_track_left _pyi_track_right _pyi_track_y _pyi_pill _pyi_pill_len
+    set span [expr {$_pyi_track_right - $_pyi_track_left - $_pyi_pill_len}]
+    if {$span < 1} { set span 1 }
+    set _pyi_anim_phase [expr {$_pyi_anim_phase + 0.022 * $_pyi_anim_dir}]
+    if {$_pyi_anim_phase >= 1.0} { set _pyi_anim_phase 1.0; set _pyi_anim_dir -1 }
+    if {$_pyi_anim_phase <= 0.0} { set _pyi_anim_phase 0.0; set _pyi_anim_dir 1 }
+    set t [expr {$_pyi_anim_phase * $_pyi_anim_phase * (3.0 - 2.0 * $_pyi_anim_phase)}]
+    set x0 [expr {$_pyi_track_left + $span * $t}]
+    set x1 [expr {$x0 + $_pyi_pill_len}]
+    .root.canvas coords $_pyi_pill $x0 $_pyi_track_y $x1 $_pyi_track_y
+    after 28 _pyi_animate_progress
+}
+after 28 _pyi_animate_progress
+"""
+splash.script = splash.script + "\n" + _SPLASH_PROGRESS_ANIMATION
 
 manifest_file = os.path.join(ROOT, "packaging", "MusicSorter.manifest")
 
@@ -70,6 +108,8 @@ exe = EXE(
     a.scripts,
     a.binaries,
     a.datas,
+    splash,
+    splash.binaries,
     [],
     name="MusicSorter",
     debug=False,

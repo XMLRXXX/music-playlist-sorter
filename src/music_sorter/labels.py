@@ -175,6 +175,16 @@ def is_pending_review(row: dict) -> bool:
     return str(row.get("小类") or "").strip() == UNCLASSIFIED_SMALL
 
 
+def is_unclassified(row: dict, taxonomy: list[dict] | None = None) -> bool:
+    """未分类：主分类在「其他 / 未分类」下，且没有其他有效分类标签。"""
+    labels = row_labels(row, taxonomy)
+    if not labels:
+        return True
+    if labels[0][0] != UNCLASSIFIED_BIG:
+        return False
+    return all(big == UNCLASSIFIED_BIG for big, _small in labels)
+
+
 def label_counts(rows: list[dict], taxonomy: list[dict] | None = None) -> list[dict]:
     """按小类统计：总命中（含附加标签）与主分类数量、待复核数。"""
     tax = normalize_taxonomy(taxonomy) if taxonomy is not None else normalize_taxonomy(None)

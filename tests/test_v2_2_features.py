@@ -249,7 +249,7 @@ class UiV22Test(unittest.TestCase):
             page = LikesPage(state)
             page.set_platform("qq"); page.refresh_data()
             self.assertEqual(page.table.rowCount(), 2)
-            page.review_check.setChecked(True); self.app.processEvents()
+            page.mode_tabs.set_current("pending"); self.app.processEvents()
             self.assertEqual(page.table.rowCount(), 1)
             self.assertIsNotNone(page.batch_edit_btn)
             self.assertIsNotNone(page.restore_btn)

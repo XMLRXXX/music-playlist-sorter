@@ -8,6 +8,15 @@ import time
 from pathlib import Path
 
 
+def _close_boot_splash() -> None:
+    """关闭 PyInstaller 启动画面（仅打包后的 EXE 存在 pyi_splash 模块）。"""
+    try:
+        import pyi_splash  # type: ignore
+        pyi_splash.close()
+    except Exception:
+        pass
+
+
 def _apply_scale_from_config(data_dir: str | Path | None = None) -> None:
     """读取设置页 ui.scale，通过 QT_SCALE_FACTOR 在下次启动生效。"""
     try:
@@ -216,6 +225,7 @@ def run_gui(data_dir: str | Path | None = None, self_test: bool = False,
     _configure_high_dpi()
     app = _prepare_app()
     if ui_diag:
+        _close_boot_splash()
         text = _ui_diag_text(app)
         print(text, flush=True)
         try:
@@ -228,6 +238,7 @@ def run_gui(data_dir: str | Path | None = None, self_test: bool = False,
         return 0
     if gallery:
         from .gallery import GalleryWindow
+        _close_boot_splash()
         win = GalleryWindow()
         win.show()
         if screenshot:
@@ -243,6 +254,7 @@ def run_gui(data_dir: str | Path | None = None, self_test: bool = False,
 
     if self_test:
         from .main_window import MainWindow
+        _close_boot_splash()
         with tempfile.TemporaryDirectory(prefix="music-sorter-selftest-") as tmp:
             state = AppState(Path(tmp))
             win = MainWindow(state)
@@ -257,6 +269,7 @@ def run_gui(data_dir: str | Path | None = None, self_test: bool = False,
 
     if screenshot:
         from .main_window import MainWindow
+        _close_boot_splash()
         state = AppState(Path(data_dir) if data_dir else None)
         _apply_app_config(state)
         win = MainWindow(state)
@@ -301,6 +314,11 @@ def run_gui(data_dir: str | Path | None = None, self_test: bool = False,
             win.bring_to_front()
         server.newConnection.connect(on_activate)
     win.show()
+    try:
+        app.processEvents()
+    except Exception:
+        pass
+    _close_boot_splash()
     rc = int(app.exec())
     try:
         win._perform_shutdown()
