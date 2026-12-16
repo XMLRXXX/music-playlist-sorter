@@ -452,5 +452,225 @@ class UiSmokeTest(unittest.TestCase):
             w.close()
 
 
+
+class FeedbackV201Test(unittest.TestCase):
+    def _app(self):
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        try:
+            from PySide6.QtWidgets import QApplication
+        except Exception as e:  # pragma: no cover
+            self.skipTest(f"PySide6 not available: {e}")
+        return QApplication.instance() or QApplication([])
+
+    def test_filter_children_always_enabled_and_auto_enable_parent(self):
+        app = self._app()
+        from PySide6.QtCore import Qt
+        from music_sorter.ui.widgets import FilterEditorWidget
+        tax = tm.default_taxonomy()
+        rows = [make_row("华1", "周杰伦", "华语流行", "流行 Pop", "华语流行", "2021"),
+                make_row("古1", "某歌手", "古风", "国风与民族", "古风", "2012")]
+        ed = FilterEditorWidget(tax, rows, sm.empty_filter())
+        self.assertTrue(ed.tree.isEnabled())
+        self.assertTrue(ed.artist_btn.isEnabled())
+        self.assertTrue(ed.start_year.isEnabled() and ed.end_year.isEnabled())
+        self.assertTrue(all(c.isEnabled() for c in ed.period_checks.values()))
+
+        top = ed.tree.topLevelItem(0)  # 流行 Pop
+        top.child(0).setCheckState(0, Qt.CheckState.Checked)
+        self.assertTrue(ed.genre_check.isChecked())
+        self.assertEqual(top.checkState(0), Qt.CheckState.PartiallyChecked)
+        f = ed.get_filter()
+        self.assertEqual(f["genres"]["small"], ["华语流行"])
+        self.assertEqual(f["genres"]["big"], [])
+        self.assertEqual([r["歌名"] for r in sm.filter_rows(rows, f, tax)], ["华1"])
+
+        # 全选同组小类 -> 父级勾选（整类命中）
+        for i in range(1, top.childCount()):
+            top.child(i).setCheckState(0, Qt.CheckState.Checked)
+        self.assertEqual(top.checkState(0), Qt.CheckState.Checked)
+        self.assertEqual(ed.get_filter()["genres"]["big"], [top.text(0)])
+
+        # 关闭总开关只暂停，不锁住子项；再动子项自动启用；全部清空自动关闭
+        ed.genre_check.setChecked(False)
+        self.assertTrue(ed.tree.isEnabled())
+        child = top.child(0)
+        child.setCheckState(0, Qt.CheckState.Unchecked)
+        self.assertTrue(ed.genre_check.isChecked())  # 还有其它小类被选中
+        self.assertTrue(ed.tree.isEnabled())
+        for i in range(1, top.childCount()):
+            top.child(i).setCheckState(0, Qt.CheckState.Unchecked)
+        self.assertFalse(ed.genre_check.isChecked())
+        self.assertTrue(ed.tree.isEnabled())
+
+        # 时间：直接勾时间段 / 填年份，自动启用；清空自动关闭
+        ed.period_checks["2020s"].setChecked(True)
+        self.assertTrue(ed.time_check.isChecked())
+        self.assertEqual(ed.get_filter()["time"]["periods"], ["2020s"])
+        ed.period_checks["2020s"].setChecked(False)
+        self.assertFalse(ed.time_check.isChecked())
+        ed.start_year.setValue(2020)
+        self.assertTrue(ed.time_check.isChecked())
+        self.assertEqual(ed.get_filter()["time"]["custom_start"], 2020)
+        ed.start_year.setValue(0)
+        self.assertFalse(ed.time_check.isChecked())
+
+        # 歌手：选好歌手自动启用，清空自动关闭
+        ed._apply_artist_selection(["周杰伦"])
+        self.assertTrue(ed.artist_check.isChecked())
+        self.assertEqual(ed.get_filter()["artists"]["names"], ["周杰伦"])
+        ed._apply_artist_selection([])
+        self.assertFalse(ed.artist_check.isChecked())
+
+    def test_stable_combo_popup_has_full_height_on_first_open(self):
+        app = self._app()
+        from music_sorter.ui.widgets import StableComboBox
+        cb = StableComboBox()
+        cb.resize(330, 36)
+        for i in range(20):
+            cb.addItem(f"使用已有：歌单 {i}（{i} 首）", ("existing", str(i)))
+        cb.show()
+        app.processEvents()
+        cb.showPopup()
+        app.processEvents()
+        popup = cb.view().window()
+        self.assertTrue(popup.isVisible())
+        self.assertEqual(popup.height(), StableComboBox.MAX_VISIBLE * StableComboBox.ROW_HEIGHT + 12)
+        self.assertGreaterEqual(popup.width(), cb.width())
+        cb.hidePopup()
+        cb.close()
+
+    def test_playlist_tracks_stream_incrementally_and_cache_first(self):
+        import threading
+        import time
+        app = self._app()
+        from music_sorter.ui.pages import PlaylistPage
+
+        release = threading.Event()
+        rows = [make_row(f"歌{i}", "周杰伦", "华语流行", "流行 Pop", "华语流行", "2021") for i in range(4)]
+        cached_row = make_row("旧快照", "周杰伦", "华语流行", "流行 Pop", "华语流行", "2020")
+
+        class StreamProvider:
+            platform = "qq"
+            supports_rename = False
+
+            def list_playlists(self):
+                return [{"id": "p1", "name": "测试歌单", "track_count": 4, "kind": "created"}]
+
+            def cached_tracks(self, pid):
+                return [cached_row]
+
+            def list_tracks(self, pid, progress=None, cancel_check=None, on_partial=None):
+                if on_partial:
+                    on_partial(rows[:2], 2, 4)
+                release.wait(3)
+                if on_partial:
+                    on_partial(rows[2:], 4, 4)
+                return rows
+
+        class State:
+            providers = {"qq": StreamProvider()}
+
+            def platform(self, name):
+                return self.providers[name]
+
+        page = PlaylistPage(State(), "qq")
+        page.resize(900, 600)
+        page.show()
+        app.processEvents()
+        p = page.playlists or {"id": "p1", "name": "测试歌单", "track_count": 4, "kind": "created"}
+        page._select_playlist(p, reload_tracks=True)
+        deadline = time.time() + 1.5
+        while time.time() < deadline:
+            app.processEvents()
+            if page.track_table.rowCount() == 2:
+                break
+            time.sleep(0.01)
+        # 本地快照先秒开；服务端第一批到达后替换快照，并显示进度
+        self.assertEqual(page.track_table.rowCount(), 2)
+        self.assertEqual(page.track_table.item(0, 1).text(), "歌0")
+        self.assertIn("正在读取曲目", page.track_hint.text())
+        self.assertIn("2 / 4", page.track_hint.text())
+        self.assertTrue(page._track_loading)
+        release.set()
+        deadline = time.time() + 1.5
+        while time.time() < deadline:
+            app.processEvents()
+            if not page._track_loading:
+                break
+            time.sleep(0.01)
+        self.assertFalse(page._track_loading)
+        self.assertEqual(page.track_table.rowCount(), 4)
+        self.assertEqual([page.track_table.item(i, 1).text() for i in range(4)], ["歌0", "歌1", "歌2", "歌3"])
+        page.close()
+
+    def test_netease_streaming_emits_batches(self):
+        from music_sorter.providers.netease import NeteaseProvider
+        with tempfile.TemporaryDirectory() as tmp:
+            prov = NeteaseProvider(Path(tmp))
+            prov._playlist_detail = lambda pid: {"trackIds": [{"id": i} for i in range(1, 451)], "tracks": []}
+
+            def fake_weapi(path, payload):
+                if path == "/api/v3/song/detail":
+                    import json as _json
+                    ids = [int(x["id"]) for x in _json.loads(payload["c"])]
+                    return {"code": 200, "songs": [
+                        {"id": i, "name": f"歌{i}", "ar": [{"name": "某歌手"}], "al": {"name": "专辑", "publishTime": 1700000000000}}
+                        for i in ids
+                    ]}
+                return {"code": 200}
+
+            prov._weapi = fake_weapi
+            chunks = []
+            out = prov._fetch_playlist_tracks("p1", on_partial=lambda chunk, loaded, total: chunks.append((len(chunk), loaded, total)))
+            self.assertEqual(len(out), 450)
+            self.assertEqual(chunks, [(200, 200, 450), (200, 400, 450), (50, 450, 450)])
+            self.assertEqual(out[0]["歌名"], "歌1")
+            self.assertEqual(out[-1]["歌名"], "歌450")
+
+    def test_qq_liked_streaming_emits_batches(self):
+        import asyncio
+        from types import SimpleNamespace
+        from unittest import mock
+        from music_sorter.providers.qq import QQProvider
+
+        def song(sid):
+            return SimpleNamespace(name=f"歌{sid}", singer=[SimpleNamespace(name="周杰伦")],
+                                   album=SimpleNamespace(name="专辑"), id=sid, mid=f"m{sid}", type=0, time_public="2021-01-01")
+
+        class UserApi:
+            async def get_fav_song(self, **kwargs):
+                page = kwargs["page"]
+                if page == 1:
+                    return SimpleNamespace(songs=[song(1), song(2)], total=3, hasmore=True)
+                return SimpleNamespace(songs=[song(3)], total=3, hasmore=False)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            prov = QQProvider(Path(tmp))
+
+            async def fake_authed():
+                return SimpleNamespace(musicid=1, encrypt_uin="euin"), SimpleNamespace(user=UserApi())
+
+            prov._authed = fake_authed
+            chunks = []
+            async def no_sleep(_s):
+                return None
+            with mock.patch("music_sorter.providers.qq.asyncio.sleep", no_sleep):
+                rows = prov.fetch_liked_songs(on_partial=lambda chunk, loaded, total: chunks.append((len(chunk), loaded, total)))
+            self.assertEqual(len(rows), 3)
+            self.assertEqual(chunks, [(2, 2, 3), (1, 3, 3)])
+            self.assertEqual(rows[0]["歌名"], "歌1")
+
+    def test_legacy_template_button_removed(self):
+        app = self._app()
+        from music_sorter.app import AppState
+        from music_sorter.ui.wizard import WizardPage
+        with tempfile.TemporaryDirectory() as tmp:
+            w = WizardPage(AppState(Path(tmp)), "qq")
+            self.assertFalse(hasattr(w, "tpl_legacy_btn"))
+            self.assertTrue(hasattr(w, "tpl_small_btn"))
+            self.assertTrue(hasattr(w, "tpl_artist_btn"))
+            self.assertTrue(hasattr(w, "tpl_time_btn"))
+            w.close()
+
 if __name__ == "__main__":
     unittest.main()

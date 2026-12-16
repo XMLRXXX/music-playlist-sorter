@@ -55,6 +55,9 @@ a = Analysis(
 )
 pyz = PYZ(a.pure)
 
+manifest_file = os.path.join(ROOT, "packaging", "MusicSorter.manifest")
+
+
 exe = EXE(
     pyz,
     a.scripts,
@@ -74,4 +77,5 @@ exe = EXE(
     target_arch=None,
     codesign_identity=None,
     entitlements_file=None,
+    manifest=manifest_file if sys.platform == "win32" and os.path.exists(manifest_file) else None,
 )

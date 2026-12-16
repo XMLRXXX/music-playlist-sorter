@@ -6,7 +6,7 @@ from pathlib import Path
 from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QPixmap
 from PySide6.QtWidgets import (
-    QAbstractItemView, QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QFrame,
+    QAbstractItemView, QCheckBox, QDoubleSpinBox, QFileDialog, QFrame,
     QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMessageBox, QPlainTextEdit,
     QPushButton, QScrollArea, QSpinBox, QStackedWidget, QTableWidget,
     QTableWidgetItem, QVBoxLayout, QWidget,
@@ -15,12 +15,11 @@ from PySide6.QtWidgets import (
 from . import theme
 from .dialogs import QuickLookDialog, SchemeFilterDialog
 from .widgets import (
-    FilterEditorWidget, StepRail, configure_table, danger_button, ghost_button,
+    FilterEditorWidget, StableComboBox, StepRail, configure_table, danger_button, ghost_button,
     hbox, make_card, make_label, page_header, primary_button, secondary_button, vbox,
 )
 from .workers import run_task
 from .. import schemes as schemes_mod
-from ..rules import CATEGORY_ORDER
 from ..schemes import empty_filter, filter_enabled, filter_rows, normalize_scheme, preview_scheme, preview_schemes, validate_scheme
 from ..storage import now_text
 from ..taxonomy import PERIOD_LABELS, TIME_PERIODS, normalize_taxonomy
@@ -62,13 +61,13 @@ class SchemeCard(QFrame):
         self.badge = make_label(f"歌单 {index}", "accentText")
         self.badge.setStyleSheet(
             f"background: {theme.ACCENT_SOFT}; color: {theme.ACCENT}; border-radius: 8px; "
-            "padding: 3px 9px; font-weight: 600; font-size: 12px;"
+            "padding: 3px 9px; font-weight: 600; font-size: 9pt;"
         )
         self.name_edit = QLineEdit()
         self.name_edit.setPlaceholderText("输入歌单名称，例如：周杰伦精选 / 夜晚通勤")
         self.name_edit.setText(self.scheme.get("name", ""))
         self.name_edit.setMinimumHeight(36)
-        self.name_edit.setStyleSheet("font-size: 14px; font-weight: 500;")
+        self.name_edit.setStyleSheet("font-size: 11pt; font-weight: 500;")
         self.name_edit.textEdited.connect(self._on_name_changed)
         remove_btn = ghost_button("移除")
         remove_btn.clicked.connect(lambda: self.removed.emit(self))
@@ -79,7 +78,7 @@ class SchemeCard(QFrame):
 
         second = hbox()
         second.addWidget(make_label("目标", "muted"))
-        self.target_combo = QComboBox()
+        self.target_combo = StableComboBox()
         self.target_combo.setMinimumWidth(330)
         self.target_combo.setMinimumHeight(36)
         self._fill_targets()
@@ -93,7 +92,7 @@ class SchemeCard(QFrame):
         layout.addLayout(second)
 
         self.info_label = make_label("", "", wrap=True)
-        self.info_label.setStyleSheet("font-size: 12px;")
+        self.info_label.setStyleSheet("font-size: 9pt;")
         layout.addWidget(self.info_label)
         self.refresh_info()
 
@@ -122,6 +121,7 @@ class SchemeCard(QFrame):
         elif not found:
             self.target_combo.setCurrentIndex(0)
         self.target_combo.blockSignals(False)
+        self.target_combo.items_changed()
 
     def refresh_targets(self, playlists: list[dict]) -> None:
         self.playlists = playlists or []
@@ -174,7 +174,7 @@ class SchemeCard(QFrame):
             if not self.scheme["name"].strip():
                 text = "请先填写歌单名称 · " + text
         self.info_label.setText(text)
-        self.info_label.setStyleSheet(f"font-size: 12px; color: {color};")
+        self.info_label.setStyleSheet(f"font-size: 9pt; color: {color};")
 
     def get_scheme(self) -> dict:
         # 确保读取用户当前输入的名称
@@ -524,7 +524,7 @@ class WizardPage(QWidget):
         self.qr_label = QLabel("二维码将在这里显示")
         self.qr_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.qr_label.setWordWrap(True)
-        self.qr_label.setStyleSheet(f"color: {theme.TEXT_SECONDARY}; font-size: 13px;")
+        self.qr_label.setStyleSheet(f"color: {theme.TEXT_SECONDARY}; font-size: 10pt;")
         qh.addWidget(self.qr_label)
         inner.addWidget(qr_holder, 0, Qt.AlignmentFlag.AlignTop)
 
@@ -654,13 +654,13 @@ class WizardPage(QWidget):
         if logged and not active:
             self.qr_label.setPixmap(QPixmap())
             self.qr_label.setText("✓\n已登录")
-            self.qr_label.setStyleSheet(f"color: {theme.ACCENT}; font-size: 26px; font-weight: 700;")
+            self.qr_label.setStyleSheet(f"color: {theme.ACCENT}; font-size: 20pt; font-weight: 700;")
             self.login_status_title.setText(self.account_status.get("account") or f"{name} 已登录")
             self.login_status_msg.setText("登录状态有效。可以点击右下角「下一步」继续同步「我喜欢的音乐」。")
             self.login_btn.setText("重新扫码登录")
             self.cancel_login_btn.setVisible(False)
             return
-        self.qr_label.setStyleSheet(f"color: {theme.TEXT_SECONDARY}; font-size: 13px;")
+        self.qr_label.setStyleSheet(f"color: {theme.TEXT_SECONDARY}; font-size: 10pt;")
         messages = {
             "idle": ("未登录", "点击「扫码登录」，用手机 App 扫描二维码并确认。"),
             "starting": ("正在生成二维码…", "请稍候，二维码生成后会自动显示。"),
@@ -823,7 +823,7 @@ class WizardPage(QWidget):
         layout = vbox(holder, (0, 0, 6, 10), 14)
         banner = _make_banner_frame("banner")
         bl = vbox(banner, (16, 11, 16, 11), 0)
-        bl.addWidget(make_label("三个条件都是可选项：勾上的才参与筛选；可以只按流派、只按歌手，也可以组合同一类——同一类多选为“或”，不同类之间为“且”。", "muted", wrap=True))
+        bl.addWidget(make_label("三个条件都是可选项：直接点子项就会自动勾选对应开关；同一类多选为“或”，不同类之间为“且”。", "muted", wrap=True))
         layout.addWidget(banner)
         self.filter_editor = FilterEditorWidget(self.taxonomy, self.rows, self.current_filter)
         self.filter_editor.changed.connect(self._on_filter_changed)
@@ -905,12 +905,9 @@ class WizardPage(QWidget):
         self.tpl_artist_btn.clicked.connect(self._template_by_artist)
         self.tpl_time_btn = secondary_button("按时间段拆分")
         self.tpl_time_btn.clicked.connect(self._template_by_time)
-        self.tpl_legacy_btn = secondary_button("沿用旧 11 类")
-        self.tpl_legacy_btn.clicked.connect(self._template_legacy)
         self.refresh_pl_btn = ghost_button("刷新账号歌单")
         self.refresh_pl_btn.clicked.connect(self._load_playlists_async)
-        for b in (self.tpl_small_btn, self.tpl_artist_btn, self.tpl_time_btn,
-                  self.tpl_legacy_btn, self.refresh_pl_btn):
+        for b in (self.tpl_small_btn, self.tpl_artist_btn, self.tpl_time_btn, self.refresh_pl_btn):
             row2.addWidget(b)
         row2.addStretch(1)
         tl.addLayout(row2)
@@ -1075,31 +1072,6 @@ class WizardPage(QWidget):
         if not out:
             QMessageBox.information(self, "没有可拆分的时间段", "请先勾选一个时间段或填写自定义年份。")
             return
-        self._append_schemes(out)
-
-    def _template_legacy(self) -> None:
-        counts: dict[str, int] = {}
-        for r in self.rows:
-            cat = (r.get("分类") or "").strip()
-            if cat:
-                counts[cat] = counts.get(cat, 0) + 1
-        cats = [c for c in CATEGORY_ORDER if counts.get(c, 0) > 0]
-        if not cats:
-            QMessageBox.information(self, "没有旧分类结果", "当前歌曲数据里没有旧 11 类分类结果。")
-            return
-        editable = [p for p in self.playlists if p.get("kind") == "created"]
-        by_name = {p.get("name"): p for p in editable}
-        out = []
-        for cat in cats:
-            nf = empty_filter()
-            nf["legacy"] = {"enabled": True, "names": [cat]}
-            target, pid = "new", ""
-            existing = by_name.get(cat)
-            if existing:
-                target, pid = "existing", str(existing.get("id"))
-            elif cat == "phonk" and self.platform == "qq":
-                target, pid = "skip", ""
-            out.append(schemes_mod.new_scheme(cat, target, pid, nf))
         self._append_schemes(out)
 
     def _load_playlists_async(self) -> None:

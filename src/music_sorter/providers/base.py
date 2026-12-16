@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Callable, Iterable
 
 Progress = Callable[[str], None]
+PartialCallback = Callable[[list[dict], int, int | None], None]
 
 
 class ProviderError(RuntimeError):
@@ -64,9 +65,17 @@ class BaseProvider(ABC):
         raise ProviderError("当前平台暂不支持删除歌单")
 
     def list_tracks(self, playlist_id: str, progress: Progress | None = None,
-                    cancel_check: Callable[[], bool] | None = None) -> list[dict]:
-        """读取指定歌单内的全部曲目，字段同 fetch_liked_songs。"""
+                    cancel_check: Callable[[], bool] | None = None,
+                    on_partial: PartialCallback | None = None) -> list[dict]:
+        """读取指定歌单内的全部曲目，字段同 fetch_liked_songs。
+
+        on_partial(chunk_rows, loaded, total) 可选：每读到一批就回调一次，供界面边读边显示。
+        """
         raise ProviderError("当前平台暂不支持读取歌单曲目")
+
+    def cached_tracks(self, playlist_id: str) -> list[dict] | None:
+        """可选的本地快照；有则界面可先秒开，再从账号刷新最新数据。"""
+        return None
 
     def remove_tracks(self, playlist_id: str, rows: Iterable[dict], batch: int = 50,
                       sleep: float = 0.5, progress: Progress | None = None,

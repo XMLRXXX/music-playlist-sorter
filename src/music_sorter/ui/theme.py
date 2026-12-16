@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import sys
+from pathlib import Path
+
 from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import (
     QBrush, QColor, QFont, QIcon, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap,
@@ -26,14 +29,23 @@ WARNING_SOFT = "#fff3e5"
 DANGER = "#d70015"
 DANGER_SOFT = "#ffeceb"
 
-FONT_FAMILY = '"SF Pro Display", "SF Pro Text", "Segoe UI Variable", "Segoe UI", "PingFang SC", "Microsoft YaHei UI", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif'
+if sys.platform.startswith("win"):
+    FONT_STACK = ["Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", "Noto Sans CJK SC", "Noto Sans"]
+elif sys.platform == "darwin":
+    FONT_STACK = ["SF Pro Display", "SF Pro Text", "PingFang SC", "Hiragino Sans GB"]
+else:
+    FONT_STACK = ["Noto Sans CJK SC", "Noto Sans", "DejaVu Sans"]
+
+FONT_FAMILY = ", ".join(f'"{x}"' for x in FONT_STACK) + ", sans-serif"
 
 
-def font(size: int = 13, weight: int = 400, family: str | None = None) -> QFont:
+def font(size: int = 10, weight: int = 400, family: str | None = None) -> QFont:
+    """统一用 pt 字号，避免 px/pt 混用导致不同缩放下字号比例不一致。"""
     f = QFont()
-    f.setFamilies(["SF Pro Display", "SF Pro Text", "Segoe UI Variable", "Segoe UI", "PingFang SC", "Microsoft YaHei UI", "Microsoft YaHei", "Noto Sans CJK SC"])
-    f.setPointSize(size)
-    f.setWeight(QFont.Weight(weight) if weight not in (QFont.Weight.Normal, QFont.Weight.Bold) else QFont.Weight(weight))
+    f.setFamilies([family] if family else FONT_STACK)
+    f.setPointSize(int(size))
+    f.setWeight(weight if isinstance(weight, QFont.Weight) else QFont.Weight(weight))
+    f.setHintingPreference(QFont.HintingPreference.PreferDefaultHinting)
     return f
 
 
@@ -136,24 +148,22 @@ def paint_glyph(painter: QPainter, kind: str, rect: QRectF, color: QColor) -> No
 
 
 def make_icon(kind: str, color: str = TEXT_SECONDARY, size: int = 20) -> QIcon:
-    scale = 2
-    pix = QPixmap(size * scale, size * scale)
-    pix.setDevicePixelRatio(scale)
-    pix.fill(Qt.GlobalColor.transparent)
-    painter = QPainter(pix)
-    paint_glyph(painter, kind, QRectF(0, 0, size, size), QColor(color))
-    painter.end()
-    return QIcon(pix)
+    """按 1x/1.5x/2x/3x 生成多倍图，系统缩放时不再拿单张小图硬缩。"""
+    icon = QIcon()
+    for scale in (1.0, 1.5, 2.0, 3.0):
+        px = max(1, int(round(size * scale)))
+        pix = QPixmap(px, px)
+        pix.setDevicePixelRatio(scale)
+        pix.fill(Qt.GlobalColor.transparent)
+        painter = QPainter(pix)
+        paint_glyph(painter, kind, QRectF(0, 0, size, size), QColor(color))
+        painter.end()
+        icon.addPixmap(pix)
+    return icon
 
 
-def app_icon(size: int = 128) -> QIcon:
-    scale = 2
-    pix = QPixmap(size * scale, size * scale)
-    pix.setDevicePixelRatio(scale)
-    pix.fill(Qt.GlobalColor.transparent)
-    painter = QPainter(pix)
+def _paint_app_icon(painter: QPainter, size: int) -> None:
     painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-    painter.scale(scale, scale)
     rect = QRectF(4, 4, size - 8, size - 8)
     grad = QLinearGradient(rect.topLeft(), rect.bottomRight())
     grad.setColorAt(0.0, QColor("#42a5ff"))
@@ -161,12 +171,11 @@ def app_icon(size: int = 128) -> QIcon:
     path = QPainterPath()
     path.addRoundedRect(rect, size * 0.235, size * 0.235)
     painter.fillPath(path, QBrush(grad))
-    # subtle top highlight
     painter.setPen(QPen(QColor(255, 255, 255, 50), 1.2))
     painter.setBrush(Qt.BrushStyle.NoBrush)
     painter.drawRoundedRect(rect.adjusted(0.8, 0.8, -0.8, -0.8), size * 0.23, size * 0.23)
-    # white note
-    painter.setPen(QPen(QColor(255, 255, 255, 245), size * 0.055, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+    painter.setPen(QPen(QColor(255, 255, 255, 245), size * 0.055, Qt.PenStyle.SolidLine,
+                        Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
     s = size
     painter.setBrush(QColor(255, 255, 255, 245))
     painter.drawEllipse(QPointF(s * 0.37, s * 0.69), s * 0.092, s * 0.074)
@@ -180,8 +189,23 @@ def app_icon(size: int = 128) -> QIcon:
     painter.drawPath(npath)
     painter.setPen(QPen(QColor(255, 255, 255, 180), s * 0.042, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
     painter.drawLine(QPointF(s * 0.455, s * 0.43), QPointF(s * 0.755, s * 0.36))
-    painter.end()
-    return QIcon(pix)
+
+
+def app_icon(size: int = 128) -> QIcon:
+    icon = QIcon()
+    for px in (16, 24, 32, 48, 64, 128, 256):
+        pix = QPixmap(px, px)
+        pix.fill(Qt.GlobalColor.transparent)
+        painter = QPainter(pix)
+        _paint_app_icon(painter, px)
+        painter.end()
+        icon.addPixmap(pix)
+    return icon
+
+
+_UI_ASSETS = Path(__file__).resolve().parent.parent / "resources" / "ui"
+_CHECK_ICON = (_UI_ASSETS / "check_white.png").as_posix()
+_DASH_ICON = (_UI_ASSETS / "dash_white.png").as_posix()
 
 
 def build_stylesheet() -> str:
@@ -202,48 +226,48 @@ QFrame#sidebar {{
     border-right: 1px solid #e3e3e8;
 }}
 QLabel#brandTitle {{
-    font-size: 16px;
+    font-size: 12pt;
     font-weight: 700;
     color: {TEXT};
 }}
 QLabel#brandSub {{
-    font-size: 11px;
+    font-size: 9pt;
     color: {TEXT_TERTIARY};
 }}
 QLabel#pageTitle {{
-    font-size: 26px;
+    font-size: 20pt;
     font-weight: 700;
     color: {TEXT};
 }}
 QLabel#pageSubtitle {{
-    font-size: 13px;
+    font-size: 10pt;
     color: {TEXT_SECONDARY};
 }}
 QLabel#sectionTitle {{
-    font-size: 16px;
+    font-size: 12pt;
     font-weight: 600;
     color: {TEXT};
 }}
 QLabel#cardTitle {{
-    font-size: 15px;
+    font-size: 11pt;
     font-weight: 600;
     color: {TEXT};
 }}
 QLabel#muted {{
     color: {TEXT_SECONDARY};
-    font-size: 12px;
+    font-size: 9pt;
 }}
 QLabel#tinyMuted {{
     color: {TEXT_TERTIARY};
-    font-size: 11px;
+    font-size: 9pt;
 }}
 QLabel#bigNumber {{
-    font-size: 40px;
+    font-size: 30pt;
     font-weight: 700;
     color: {TEXT};
 }}
 QLabel#metricNumber {{
-    font-size: 24px;
+    font-size: 18pt;
     font-weight: 700;
     color: {TEXT};
 }}
@@ -298,7 +322,7 @@ QPushButton {{
     border: none;
     border-radius: 9px;
     padding: 8px 16px;
-    font-size: 13px;
+    font-size: 10pt;
     font-weight: 500;
     background: #e9e9ee;
     color: {TEXT};
@@ -352,7 +376,7 @@ QPushButton#navBtn {{
     border-radius: 9px;
     background: transparent;
     color: #3a3a3c;
-    font-size: 13px;
+    font-size: 10pt;
     font-weight: 500;
 }}
 QPushButton#navBtn:hover {{ background: #e5e5ea; }}
@@ -383,7 +407,7 @@ QLineEdit, QPlainTextEdit, QTextEdit, QSpinBox, QDoubleSpinBox, QComboBox {{
     border: 1px solid {BORDER_STRONG};
     border-radius: 8px;
     padding: 7px 10px;
-    font-size: 13px;
+    font-size: 10pt;
     selection-background-color: #b9dcff;
     selection-color: {TEXT};
 }}
@@ -408,9 +432,13 @@ QComboBox QAbstractItemView {{
     selection-color: {TEXT};
     outline: none;
 }}
+QComboBox QAbstractItemView::item {{
+    min-height: 28px;
+    padding: 4px 8px;
+}}
 QCheckBox {{
     spacing: 7px;
-    font-size: 13px;
+    font-size: 10pt;
     color: {TEXT};
 }}
 QCheckBox::indicator {{
@@ -424,11 +452,21 @@ QCheckBox::indicator:hover {{ border-color: {ACCENT}; }}
 QCheckBox::indicator:checked {{
     background: {ACCENT};
     border-color: {ACCENT};
-    image: none;
+    image: url("{_CHECK_ICON}");
+}}
+QCheckBox::indicator:indeterminate {{
+    background: {ACCENT};
+    border-color: {ACCENT};
+    image: url("{_DASH_ICON}");
 }}
 QCheckBox::indicator:disabled {{
     background: #ececef;
     border-color: #d8d8dd;
+}}
+QCheckBox::indicator:checked:disabled {{
+    background: #b9d8fa;
+    border-color: #b9d8fa;
+    image: url("{_CHECK_ICON}");
 }}
 QTreeWidget, QTableWidget, QListWidget {{
     background: {SURFACE};
@@ -438,7 +476,7 @@ QTreeWidget, QTableWidget, QListWidget {{
     selection-background-color: {ACCENT_SOFT};
     selection-color: {TEXT};
     alternate-background-color: #fafafc;
-    font-size: 13px;
+    font-size: 10pt;
 }}
 QTreeWidget::item, QListWidget::item {{
     padding: 5px 4px;
@@ -457,7 +495,7 @@ QTableWidget::item:selected {{ background: {ACCENT_SOFT}; color: {TEXT}; }}
 QHeaderView::section {{
     background: {SURFACE};
     color: {TEXT_TERTIARY};
-    font-size: 11px;
+    font-size: 9pt;
     font-weight: 600;
     border: none;
     border-bottom: 1px solid {BORDER};
@@ -519,6 +557,6 @@ QToolTip {{
     border: none;
     padding: 5px 8px;
     border-radius: 6px;
-    font-size: 12px;
+    font-size: 9pt;
 }}
 """

@@ -11,6 +11,7 @@ from .pages import LikesPage, PlaylistPage, SettingsPage, TaxonomyPage
 from .widgets import SegmentedControl, hbox, make_label, vbox
 from .wizard import WizardPage
 from .workers import run_task
+from .. import __version__
 from ..config import PLATFORM_NAMES
 
 
@@ -121,7 +122,7 @@ class MainWindow(QMainWindow):
         add_section("其他")
         add_nav("settings", "设置", "settings")
         layout.addStretch(1)
-        footer = make_label("本地桌面应用 · 数据只存本机\n版本 2.0.0", "tinyMuted")
+        footer = make_label(f"本地桌面应用 · 数据只存本机\n版本 {__version__}", "tinyMuted")
         footer.setContentsMargins(10, 0, 0, 0)
         layout.addWidget(footer)
         return side
@@ -139,13 +140,13 @@ class MainWindow(QMainWindow):
         self.account_pill.setTextFormat(Qt.TextFormat.RichText)
         self.account_pill.setStyleSheet(
             f"background: {theme.SURFACE}; border: 1px solid {theme.BORDER}; border-radius: 15px; "
-            f"padding: 6px 13px; font-size: 12px; color: {theme.TEXT_SECONDARY};"
+            f"padding: 6px 13px; font-size: 9pt; color: {theme.TEXT_SECONDARY};"
         )
         l.addWidget(self.account_pill)
         self.platform_seg = SegmentedControl([("qq", "QQ 音乐"), ("netease", "网易云音乐")])
         self.platform_seg.changed.connect(self._on_platform_changed)
         l.addWidget(self.platform_seg)
-        ver = make_label(f"v2.0.0", "tinyMuted")
+        ver = make_label(f"v{__version__}", "tinyMuted")
         ver.setContentsMargins(4, 0, 0, 0)
         l.addWidget(ver)
         return bar

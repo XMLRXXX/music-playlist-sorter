@@ -224,11 +224,11 @@ class QQProvider(BaseProvider):
         except Exception as e:
             raise ProviderError(f"读取 QQ 音乐歌单失败：{e}") from e
 
-    def fetch_liked_songs(self, progress=None, cancel_check=None) -> list[dict]:
+    def fetch_liked_songs(self, progress=None, cancel_check=None, on_partial=None) -> list[dict]:
         async def run():
             cred, client = await self._authed()
             euin = getattr(cred, "encrypt_uin", None) or str(cred.musicid)
-            songs = []
+            rows: list[dict] = []
             page = 1
             total = None
             while True:
@@ -237,28 +237,16 @@ class QQProvider(BaseProvider):
                 resp = await client.user.get_fav_song(euin=euin, page=page, num=100, credential=cred)
                 batch = list(resp.songs or [])
                 total = getattr(resp, "total", None)
-                songs.extend(batch)
+                chunk = [self._song_to_row(s) for s in batch]
+                rows.extend(chunk)
+                if on_partial and chunk:
+                    on_partial(chunk, len(rows), total)
                 if progress:
-                    progress(f"第 {page} 页：+{len(batch)}，累计 {len(songs)}/{total if total is not None else '?'}")
+                    progress(f"第 {page} 页：+{len(chunk)}，累计 {len(rows)}/{total if total is not None else '?'}")
                 if not getattr(resp, "hasmore", False) or not batch:
                     break
                 page += 1
                 await asyncio.sleep(0.4)
-            rows = []
-            for s in songs:
-                singers = " / ".join(x.name for x in (getattr(s, "singer", None) or []) if getattr(x, "name", None))
-                album = ""
-                if getattr(s, "album", None) is not None:
-                    album = getattr(s.album, "name", "") or ""
-                rows.append({
-                    "歌名": getattr(s, "name", "") or "",
-                    "歌手": singers,
-                    "专辑": album,
-                    "song_id": str(getattr(s, "id", "") or ""),
-                    "mid": getattr(s, "mid", "") or "",
-                    "song_type": str(getattr(s, "type", 0) or 0),
-                    "发行时间": format_release_time(getattr(s, "time_public", "")),
-                })
             return rows
         try:
             return asyncio.run(run())
@@ -385,20 +373,54 @@ class QQProvider(BaseProvider):
             "发行时间": format_release_time(getattr(s, "time_public", "")),
         }
 
-    def list_tracks(self, playlist_id: str, progress=None, cancel_check=None) -> list[dict]:
+    def cached_tracks(self, playlist_id: str) -> list[dict] | None:
+        if str(playlist_id) != "201":
+            return None
+        try:
+            rows = read_csv(self.dir / "liked_songs.csv")
+            return rows or None
+        except Exception:
+            return None
+
+    def list_tracks(self, playlist_id: str, progress=None, cancel_check=None, on_partial=None) -> list[dict]:
         if str(playlist_id) == "201":
-            return self.fetch_liked_songs(progress=progress, cancel_check=cancel_check)
+            return self.fetch_liked_songs(progress=progress, cancel_check=cancel_check, on_partial=on_partial)
+
         async def run():
             cred, client = await self._authed()
             sid = self._detail_id_map.get(str(playlist_id), str(playlist_id))
             last_err = None
-            for songlist_id, dirid in ((int(sid), 0), (int(playlist_id), int(playlist_id))):
+            attempts = ((int(sid), 0), (int(playlist_id), int(playlist_id)))
+            for songlist_id, dirid in attempts:
+                out: list[dict] = []
+                page = 1
                 try:
-                    req = client.songlist.get_detail(songlist_id=songlist_id, dirid=dirid, num=100)
-                    songs = await req.collect_items()
-                    return [self._song_to_row(s) for s in songs]
+                    while True:
+                        if cancel_check and cancel_check():
+                            raise ProviderError("已停止")
+                        req = client.songlist.get_detail(songlist_id=songlist_id, dirid=dirid, num=100, page=page)
+                        resp = await req
+                        batch = list(getattr(resp, "songs", None) or [])
+                        chunk = [self._song_to_row(s) for s in batch]
+                        out.extend(chunk)
+                        total = getattr(resp, "total", None)
+                        if on_partial and chunk:
+                            on_partial(chunk, len(out), total)
+                        if progress:
+                            progress(f"第 {page} 页：+{len(chunk)}，累计 {len(out)}/{total if total is not None else '?'}")
+                        if not batch or not getattr(resp, "hasmore", False):
+                            break
+                        page += 1
+                        await asyncio.sleep(0.05)
+                    return out
+                except ProviderError:
+                    raise
                 except Exception as e:
                     last_err = e
+                    # 已经读到部分曲目时不要换一套参数重试，避免界面重复
+                    if out or page > 1:
+                        raise ProviderError(f"读取 QQ 音乐歌单曲目失败：{e}") from e
+                    continue
             raise ProviderError(f"读取 QQ 音乐歌单曲目失败：{last_err}")
         try:
             return asyncio.run(run())

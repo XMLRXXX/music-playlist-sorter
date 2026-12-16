@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import copy
+import inspect
 import json
 import os
 import platform as pyplatform
@@ -39,6 +40,8 @@ from ..taxonomy import default_taxonomy, resolve_row_taxonomy
 # 歌单管理
 # =========================================================================
 class PlaylistPage(QWidget):
+    tracks_chunk = Signal(int, object)
+
     def __init__(self, state, platform: str = "qq", parent=None):
         super().__init__(parent)
         self.setObjectName("pageRoot")
@@ -50,6 +53,10 @@ class PlaylistPage(QWidget):
         self.tracks: list[dict] = []
         self._busy = False
         self._track_token = 0
+        self._track_loading = False
+        self._track_cache_shown = False
+        self._track_expected = 0
+        self.tracks_chunk.connect(self._on_tracks_chunk)
         self._build()
         self.set_platform(platform)
 
@@ -134,6 +141,10 @@ class PlaylistPage(QWidget):
 
     def set_platform(self, platform: str) -> None:
         self.platform = platform
+        self._track_token += 1
+        self._track_loading = False
+        self._track_cache_shown = False
+        self._track_expected = 0
         self.playlists = []
         self.current = None
         self.tracks = []
@@ -210,9 +221,9 @@ class PlaylistPage(QWidget):
             wl.setContentsMargins(8, 6, 8, 6)
             wl.setSpacing(2)
             name_lbl = QLabel(f"{p.get('name') or '（未命名）'}")
-            name_lbl.setStyleSheet("font-size: 13px; font-weight: 600; background: transparent;")
+            name_lbl.setStyleSheet("font-size: 10pt; font-weight: 600; background: transparent;")
             sub_lbl = QLabel(f"{int(p.get('track_count', 0) or 0)} 首 · {self._kind_text(p)}")
-            sub_lbl.setStyleSheet(f"font-size: 11px; color: {theme.TEXT_SECONDARY}; background: transparent;")
+            sub_lbl.setStyleSheet(f"font-size: 9pt; color: {theme.TEXT_SECONDARY}; background: transparent;")
             wl.addWidget(name_lbl)
             wl.addWidget(sub_lbl)
             item.setSizeHint(widget.sizeHint())
@@ -265,17 +276,55 @@ class PlaylistPage(QWidget):
         token = self._track_token
         platform = self.platform
         pid = str(p.get("id"))
-        self.track_hint.setText("正在读取曲目…")
+        provider = self.state.platform(platform)
+        self._track_loading = True
+        self._track_cache_shown = False
+        self._track_expected = int(p.get("track_count", 0) or 0)
+        self.tracks = []
         self.track_table.setRowCount(0)
+        self.track_hint.setText("正在读取曲目…")
+        cached: list[dict] = []
+        try:
+            cached = list(provider.cached_tracks(pid) or [])
+        except Exception:
+            cached = []
+        if cached:
+            # 本地已有喜欢快照：先秒开显示，再用账号数据逐页刷新
+            self.tracks = cached
+            self._track_cache_shown = True
+            self._fill_tracks(preserve_checked=False, update_hint=False)
+            if self.current:
+                self.pl_meta_label.setText(f"本地快照 {len(self.tracks)} 首 · {self._kind_text(self.current)}")
+            self.track_hint.setText(f"已先显示本地快照 {len(cached)} 首，正在从账号刷新最新曲目…")
+        self._update_action_state()
+
+        def emit_chunk(chunk, loaded, total) -> None:
+            try:
+                self.tracks_chunk.emit(token, {
+                    "chunk": list(chunk or []),
+                    "loaded": int(loaded or 0),
+                    "total": total,
+                })
+            except RuntimeError:
+                pass
 
         def work(_log):
-            return self.state.platform(platform).list_tracks(pid)
+            fn = provider.list_tracks
+            try:
+                params = inspect.signature(fn).parameters
+            except (TypeError, ValueError):
+                params = {}
+            if "on_partial" in params:
+                return fn(pid, on_partial=emit_chunk)
+            return fn(pid)
 
         def done(rows):
             if token != self._track_token or platform != self.platform:
                 return
+            self._track_loading = False
+            self._track_cache_shown = False
             self.tracks = list(rows or [])
-            self._fill_tracks()
+            self._fill_tracks(preserve_checked=True)
             if self.current:
                 p2 = next((x for x in self.playlists if str(x.get("id")) == pid), self.current)
                 self.current = p2
@@ -284,26 +333,76 @@ class PlaylistPage(QWidget):
         def failed(msg):
             if token != self._track_token or platform != self.platform:
                 return
-            self.tracks = []
-            self.track_table.setRowCount(0)
-            self.track_hint.setText(f"读取曲目失败：{msg}")
+            self._track_loading = False
+            cache_was_shown = self._track_cache_shown
+            self._track_cache_shown = False
+            if self.tracks:
+                if cache_was_shown:
+                    self.track_hint.setText(f"刷新最新曲目失败：{msg}（当前显示的是本地快照 {len(self.tracks)} 首）")
+                else:
+                    self.track_hint.setText(f"读取曲目失败：{msg}（已保留已读取的 {len(self.tracks)} 首）")
+            else:
+                self.track_table.setRowCount(0)
+                self.track_hint.setText(f"读取曲目失败：{msg}")
             self._update_action_state()
 
         run_task(self, work, done, failed)
 
-    def _fill_tracks(self) -> None:
+    def _on_tracks_chunk(self, token: int, payload: object) -> None:
+        if token != self._track_token or not isinstance(payload, dict):
+            return
+        chunk = list(payload.get("chunk") or [])
+        loaded = int(payload.get("loaded") or 0)
+        total = payload.get("total")
+        if total not in (None, "", 0):
+            try:
+                self._track_expected = int(total)
+            except (TypeError, ValueError):
+                pass
+        if self._track_cache_shown:
+            # 服务端第一批数据到达，用刷新后的列表替换快照
+            self._track_cache_shown = False
+            self.tracks = []
+            self.track_table.setRowCount(0)
+        if chunk:
+            start = len(self.tracks)
+            self.tracks.extend(chunk)
+            self.track_table.blockSignals(True)
+            self.track_table.setRowCount(len(self.tracks))
+            for i in range(start, len(self.tracks)):
+                self._write_track_row(i, self.tracks[i], checked=False)
+            self.track_table.blockSignals(False)
+        shown = max(loaded, len(self.tracks))
+        progress = f"已读取 {shown} / {self._track_expected} 首" if self._track_expected else f"已读取 {shown} 首"
+        self.track_hint.setText(f"正在读取曲目… {progress}（已显示的歌曲可以先浏览）")
+
+    def _write_track_row(self, i: int, r: dict, checked: bool = False) -> None:
+        chk = QTableWidgetItem("")
+        chk.setFlags(chk.flags() | Qt.ItemFlag.ItemIsUserCheckable | Qt.ItemFlag.ItemIsEnabled)
+        chk.setCheckState(Qt.CheckState.Checked if checked else Qt.CheckState.Unchecked)
+        self.track_table.setItem(i, 0, chk)
+        for j, val in enumerate([r.get("歌名", ""), r.get("歌手", ""), r.get("专辑", ""), r.get("发行时间", "") or "—"], 1):
+            self.track_table.setItem(i, j, QTableWidgetItem(str(val)))
+        self.track_table.setRowHeight(i, 36)
+
+    def _checked_keys(self) -> set[str]:
+        keys: set[str] = set()
+        for i, r in enumerate(self.tracks):
+            if i >= self.track_table.rowCount():
+                break
+            it = self.track_table.item(i, 0)
+            if it and it.checkState() == Qt.CheckState.Checked:
+                keys.add(song_key(r))
+        return keys
+
+    def _fill_tracks(self, preserve_checked: bool = False, update_hint: bool = True) -> None:
+        checked = self._checked_keys() if preserve_checked else set()
         self.track_table.blockSignals(True)
         self.track_table.setRowCount(len(self.tracks))
         for i, r in enumerate(self.tracks):
-            chk = QTableWidgetItem("")
-            chk.setFlags(chk.flags() | Qt.ItemFlag.ItemIsUserCheckable | Qt.ItemFlag.ItemIsEnabled)
-            chk.setCheckState(Qt.CheckState.Unchecked)
-            self.track_table.setItem(i, 0, chk)
-            for j, val in enumerate([r.get("歌名", ""), r.get("歌手", ""), r.get("专辑", ""), r.get("发行时间", "") or "—"], 1):
-                self.track_table.setItem(i, j, QTableWidgetItem(str(val)))
-            self.track_table.setRowHeight(i, 36)
+            self._write_track_row(i, r, checked=song_key(r) in checked)
         self.track_table.blockSignals(False)
-        if self.current:
+        if update_hint and self.current:
             self.pl_meta_label.setText(f"{len(self.tracks)} 首 · {self._kind_text(self.current)}")
             kind = self.current.get("kind")
             if kind == "liked":
@@ -332,20 +431,21 @@ class PlaylistPage(QWidget):
         provider = self.state.platform(self.platform) if self.platform in self.state.providers else None
         supports_rename = bool(getattr(provider, "supports_rename", False))
         checked = len(self._checked_tracks())
+        tracks_busy = self._busy or self._track_loading
         self.new_btn.setEnabled(not self._busy)
-        self.rename_btn.setEnabled(editable and supports_rename and not self._busy)
+        self.rename_btn.setEnabled(editable and supports_rename and not tracks_busy)
         self.rename_btn.setToolTip("" if supports_rename else "QQ 音乐接口暂不支持歌单重命名，请在手机 QQ 音乐里修改。")
-        del_on = editable and not self._busy
+        del_on = editable and not tracks_busy
         self.delete_btn.setEnabled(del_on)
         self.delete_btn.setStyleSheet(f"color: {theme.DANGER};" if del_on else "")
-        self.add_track_btn.setEnabled(editable and not self._busy)
-        rm_on = editable and checked > 0 and not self._busy
+        self.add_track_btn.setEnabled(editable and not tracks_busy)
+        rm_on = editable and checked > 0 and not tracks_busy
         self.remove_track_btn.setEnabled(rm_on)
         self.remove_track_btn.setStyleSheet(f"color: {theme.DANGER};" if rm_on else "")
         self.remove_track_btn.setText(f"移除选中（{checked}）" if checked else "移除选中")
         other_targets = [p for p in self.playlists if p.get("kind") == "created" and self.current
                          and str(p.get("id")) != str(self.current.get("id"))]
-        self.move_track_btn.setEnabled(editable and checked > 0 and bool(other_targets) and not self._busy)
+        self.move_track_btn.setEnabled(editable and checked > 0 and bool(other_targets) and not tracks_busy)
 
     def _backup(self, label: str, payload: dict) -> Path:
         paths = self.state.paths(self.platform)

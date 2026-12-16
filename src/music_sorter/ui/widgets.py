@@ -1,11 +1,11 @@
 from __future__ import annotations
 
-from PySide6.QtCore import QRectF, QSize, Qt, Signal
-from PySide6.QtGui import QColor, QFont, QPainter, QPen
+from PySide6.QtCore import QPoint, QRectF, QSize, Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QFont, QGuiApplication, QPainter, QPen
 from PySide6.QtWidgets import (
     QAbstractItemView, QCheckBox, QComboBox, QFrame, QGridLayout, QHBoxLayout,
-    QHeaderView, QLabel, QPushButton, QSizePolicy, QSpinBox, QStackedWidget,
-    QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
+    QHeaderView, QLabel, QListView, QPushButton, QSizePolicy, QSpinBox, QStackedWidget,
+    QStyledItemDelegate, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
 )
 
 from . import theme
@@ -142,6 +142,81 @@ class SegmentedControl(QFrame):
             self.changed.emit(key)
 
 
+class _ComboRowDelegate(QStyledItemDelegate):
+    def __init__(self, row_height: int = 36, parent=None):
+        super().__init__(parent)
+        self.row_height = row_height
+
+    def sizeHint(self, option, index):  # noqa: N802
+        hint = super().sizeHint(option, index)
+        return QSize(hint.width(), self.row_height)
+
+
+class StableComboBox(QComboBox):
+    """固定行高、展开前重新计算尺寸的下拉框，修复首次展开只露出一条横线的问题。"""
+
+    ROW_HEIGHT = 36
+    MAX_VISIBLE = 12
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        view = QListView(self)
+        view.setUniformItemSizes(True)
+        view.setSpacing(0)
+        view.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
+        view.setTextElideMode(Qt.TextElideMode.ElideRight)
+        view.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        view.setItemDelegate(_ComboRowDelegate(self.ROW_HEIGHT, view))
+        self.setView(view)
+        self.setMaxVisibleItems(self.MAX_VISIBLE)
+        self.setMinimumHeight(self.ROW_HEIGHT)
+        self.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+
+    def items_changed(self) -> None:
+        """选项重建后刷新视图布局，但不打扰已经显示的选择。"""
+        self.hidePopup()
+        try:
+            self.view().doItemsLayout()
+        except Exception:
+            pass
+
+    def _preferred_popup_width(self) -> int:
+        fm = self.fontMetrics()
+        widths = [fm.horizontalAdvance(self.itemText(i)) for i in range(self.count())]
+        return max(self.width(), max(widths or [0]) + 58)
+
+    def _apply_popup_geometry(self) -> None:
+        popup = self.view().window()
+        if popup is None or popup is self or not self.count():
+            return
+        rows = min(self.count(), self.MAX_VISIBLE)
+        width = int(min(max(self.width(), self._preferred_popup_width()), 560))
+        height = rows * self.ROW_HEIGHT + 12
+        popup.setFixedSize(width, height)
+        screen = self.screen() or QGuiApplication.screenAt(self.mapToGlobal(self.rect().center()))
+        if screen is None:
+            return
+        avail = screen.availableGeometry()
+        pos = popup.pos()
+        x = max(avail.left(), min(pos.x(), avail.right() - width + 1))
+        y = pos.y()
+        if y + height > avail.bottom() + 1:
+            y = self.mapToGlobal(QPoint(0, 0)).y() - height - 2
+            if y < avail.top():
+                y = max(avail.top(), avail.bottom() - height + 1)
+        popup.move(x, y)
+
+    def showPopup(self):  # noqa: N802
+        super().showPopup()
+        self._apply_popup_geometry()
+        QTimer.singleShot(0, self._apply_popup_geometry_if_visible)
+
+    def _apply_popup_geometry_if_visible(self) -> None:
+        popup = self.view().window()
+        if popup is not None and popup is not self and popup.isVisible():
+            self._apply_popup_geometry()
+
+
 class StepRail(QWidget):
     STEPS = ["登录平台", "同步我喜欢", "分类与筛选", "歌单命名", "预览并同步", "核对与维护"]
 
@@ -229,7 +304,11 @@ class MetricCard(QFrame):
 
 
 class FilterEditorWidget(QWidget):
-    """可复用的三条件筛选编辑器：流派（大类→小类）、歌手、上线时间。"""
+    """可复用的三条件筛选编辑器：流派（大类→小类）、歌手、上线时间。
+
+    交互约定：子项始终可操作；勾选任意子项会自动启用对应总开关，
+    总开关只负责暂停/恢复该维度，不再锁住下面的控件。
+    """
 
     changed = Signal()
 
@@ -257,8 +336,8 @@ class FilterEditorWidget(QWidget):
         l = vbox(card, (18, 12, 18, 10), 6)
         top = hbox()
         self.genre_check = QCheckBox("按流派")
-        self.genre_check.setStyleSheet("font-size: 15px; font-weight: 600;")
-        self.genre_hint = make_label("大类 → 小类，展开大类后可只勾选部分小类；勾大类表示整类都算", "muted", wrap=True)
+        self.genre_check.setStyleSheet("font-size: 11pt; font-weight: 600;")
+        self.genre_hint = make_label("直接点小类就会启用按流派，所属大类显示半选；勾大类表示整类都算", "muted", wrap=True)
         top.addWidget(self.genre_check)
         top.addSpacing(8)
         top.addWidget(self.genre_hint, 1)
@@ -270,6 +349,9 @@ class FilterEditorWidget(QWidget):
         self.tree.setMaximumHeight(176)
         self.tree.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self.tree.setSelectionMode(QAbstractItemView.SelectionMode.NoSelection)
+        self.tree.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
+        self.tree.setUniformRowHeights(True)
+        self.tree.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.tree.setAnimated(True)
         self.tree.itemChanged.connect(self._on_tree_changed)
         l.addWidget(self.tree)
@@ -281,7 +363,7 @@ class FilterEditorWidget(QWidget):
         l = vbox(card, (18, 12, 18, 12), 6)
         top = hbox()
         self.artist_check = QCheckBox("按歌手")
-        self.artist_check.setStyleSheet("font-size: 15px; font-weight: 600;")
+        self.artist_check.setStyleSheet("font-size: 11pt; font-weight: 600;")
         self.artist_summary = make_label("未选择歌手", "muted", wrap=True)
         self.artist_btn = secondary_button("选择歌手…")
         self.artist_btn.clicked.connect(self._pick_artists)
@@ -290,7 +372,7 @@ class FilterEditorWidget(QWidget):
         top.addWidget(self.artist_summary, 1)
         top.addWidget(self.artist_btn)
         l.addLayout(top)
-        self.artist_hint = make_label("按第一主歌手归类；可以多选（多选为“或”）。这里只是筛选，不会自动为每个歌手建歌单。", "tinyMuted", wrap=True)
+        self.artist_hint = make_label("可直接点右侧「选择歌手…」，选好后会自动启用按歌手；按第一主歌手归类，多选为“或”。", "tinyMuted", wrap=True)
         l.addWidget(self.artist_hint)
         self.artist_check.toggled.connect(self._on_artist_toggled)
         return card
@@ -300,7 +382,7 @@ class FilterEditorWidget(QWidget):
         l = vbox(card, (18, 12, 18, 12), 6)
         top = hbox()
         self.time_check = QCheckBox("按上线时间（发行时间）")
-        self.time_check.setStyleSheet("font-size: 15px; font-weight: 600;")
+        self.time_check.setStyleSheet("font-size: 11pt; font-weight: 600;")
         top.addWidget(self.time_check)
         top.addStretch(1)
         self.time_hint = make_label("取不到发行时间的歌曲归入「时间未知」，不会猜测年份", "tinyMuted")
@@ -313,7 +395,7 @@ class FilterEditorWidget(QWidget):
         self.period_checks: dict[str, QCheckBox] = {}
         for idx, (key, label, _lo, _hi) in enumerate(TIME_PERIODS):
             cb = QCheckBox(label)
-            cb.toggled.connect(self._emit_changed)
+            cb.toggled.connect(self._on_time_criterion_changed)
             grid.addWidget(cb, idx // 4, idx % 4)
             self.period_checks[key] = cb
         l.addLayout(grid)
@@ -329,8 +411,8 @@ class FilterEditorWidget(QWidget):
         self.end_year.setSpecialValueText("不限")
         self.end_year.setValue(0)
         self.end_year.setFixedWidth(100)
-        self.start_year.valueChanged.connect(self._emit_changed)
-        self.end_year.valueChanged.connect(self._emit_changed)
+        self.start_year.valueChanged.connect(self._on_time_criterion_changed)
+        self.end_year.valueChanged.connect(self._on_time_criterion_changed)
         self.range_hint = make_label("", "warningText")
         custom_row.addWidget(self.start_year)
         custom_row.addWidget(make_label("至"))
@@ -377,19 +459,19 @@ class FilterEditorWidget(QWidget):
                 self.tree.addTopLevelItem(top)
                 for c in children_items:
                     top.addChild(c)
-                # 初始勾选
+                # 初始勾选（不触发自动联动）
                 if name in big_sel:
+                    top.setCheckState(0, Qt.CheckState.Checked)
                     for c in children_items:
                         c.setCheckState(0, Qt.CheckState.Checked)
-                    if not children_items:
-                        top.setCheckState(0, Qt.CheckState.Checked)
                 else:
                     for c, small in zip(children_items, children):
                         c.setCheckState(0, Qt.CheckState.Checked if small in small_sel else Qt.CheckState.Unchecked)
-                self._refresh_parent_state(top, children_items)
+                    self._refresh_parent_state(top, children_items)
                 top.setExpanded(True)
                 self._tree_items.append((big, top, children_items))
-            self.tree.setEnabled(self.genre_check.isChecked())
+            self.tree.setEnabled(True)
+            self.genre_hint.setEnabled(True)
 
             artists = filters.get("artists") or {}
             self._artist_names = [str(x) for x in (artists.get("names") or []) if str(x).strip()]
@@ -403,9 +485,6 @@ class FilterEditorWidget(QWidget):
                 cb.setChecked(key in periods)
             self.start_year.setValue(int(time_f.get("custom_start") or 0))
             self.end_year.setValue(int(time_f.get("custom_end") or 0))
-            self._set_genre_enabled(self.genre_check.isChecked())
-            self._set_artist_enabled(self.artist_check.isChecked())
-            self._set_time_enabled(self.time_check.isChecked())
             self._update_range_hint()
         finally:
             self._loading = False
@@ -448,37 +527,59 @@ class FilterEditorWidget(QWidget):
     def _on_genre_toggled(self, checked: bool) -> None:
         if self._loading:
             return
-        self._set_genre_enabled(checked)
         self.changed.emit()
 
     def _on_artist_toggled(self, checked: bool) -> None:
         if self._loading:
             return
-        self._set_artist_enabled(checked)
         self.changed.emit()
 
     def _on_time_toggled(self, checked: bool) -> None:
         if self._loading:
             return
-        self._set_time_enabled(checked)
         self._update_range_hint()
         self.changed.emit()
 
-    def _set_genre_enabled(self, enabled: bool) -> None:
-        self.tree.setEnabled(enabled)
-        self.genre_hint.setEnabled(enabled)
+    def _has_genre_selection(self) -> bool:
+        for _big, top, children in getattr(self, "_tree_items", []):
+            if not children:
+                if top.checkState(0) == Qt.CheckState.Checked:
+                    return True
+            elif any(c.checkState(0) == Qt.CheckState.Checked for c in children):
+                return True
+        return False
 
-    def _set_artist_enabled(self, enabled: bool) -> None:
-        self.artist_btn.setEnabled(enabled)
-        self.artist_summary.setEnabled(enabled)
-        self.artist_hint.setEnabled(enabled)
+    def _sync_genre_check_from_tree(self) -> None:
+        has = self._has_genre_selection()
+        if has and not self.genre_check.isChecked():
+            self.genre_check.setChecked(True)
+        elif not has and self.genre_check.isChecked():
+            self.genre_check.setChecked(False)
 
-    def _set_time_enabled(self, enabled: bool) -> None:
-        for cb in self.period_checks.values():
-            cb.setEnabled(enabled)
-        self.start_year.setEnabled(enabled)
-        self.end_year.setEnabled(enabled)
-        self.time_hint.setEnabled(enabled)
+    def _has_time_selection(self) -> bool:
+        return bool(
+            any(cb.isChecked() for cb in self.period_checks.values())
+            or self.start_year.value() > 0
+            or self.end_year.value() > 0
+        )
+
+    def _sync_time_check_from_controls(self) -> None:
+        has = self._has_time_selection()
+        if has and not self.time_check.isChecked():
+            self.time_check.setChecked(True)
+        elif not has and self.time_check.isChecked():
+            self.time_check.setChecked(False)
+
+    def _on_time_criterion_changed(self, *_args) -> None:
+        if self._loading:
+            return
+        self._loading = True
+        try:
+            self._sync_time_check_from_controls()
+        finally:
+            self._loading = False
+        self._update_range_hint()
+        self.changed.emit()
 
     def _on_tree_changed(self, item: QTreeWidgetItem, column: int) -> None:
         if self._loading:
@@ -489,6 +590,7 @@ class FilterEditorWidget(QWidget):
             if parent is None:
                 children = [item.child(i) for i in range(item.childCount())]
                 state = Qt.CheckState.Checked if item.checkState(0) != Qt.CheckState.Unchecked else Qt.CheckState.Unchecked
+                item.setCheckState(0, state)
                 for c in children:
                     c.setCheckState(0, state)
             else:
@@ -500,6 +602,7 @@ class FilterEditorWidget(QWidget):
                     parent.setCheckState(0, Qt.CheckState.Checked)
                 else:
                     parent.setCheckState(0, Qt.CheckState.PartiallyChecked)
+            self._sync_genre_check_from_tree()
         finally:
             self._loading = False
         self.changed.emit()
@@ -533,14 +636,17 @@ class FilterEditorWidget(QWidget):
         else:
             self.range_hint.setText("")
 
+    def _apply_artist_selection(self, names: list[str]) -> None:
+        self._loading = True
+        try:
+            self._artist_names = [str(x) for x in (names or []) if str(x).strip()]
+            self.artist_check.setChecked(bool(self._artist_names))
+        finally:
+            self._loading = False
+        self._update_artist_summary()
+        self.changed.emit()
+
     def _pick_artists(self) -> None:
         dialog = ArtistPickerDialog(self.rows, self._artist_names, self.window())
         if dialog.exec():
-            self._artist_names = dialog.selected_names()
-            if self._artist_names and not self.artist_check.isChecked():
-                self._loading = True
-                self.artist_check.setChecked(True)
-                self._loading = False
-                self._set_artist_enabled(True)
-            self._update_artist_summary()
-            self.changed.emit()
+            self._apply_artist_selection(dialog.selected_names())

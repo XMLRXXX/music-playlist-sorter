@@ -356,7 +356,8 @@ class NeteaseProvider(BaseProvider):
         return data.get("playlist") or {}
 
     def _fetch_playlist_tracks(self, playlist_id: str, progress: Callable[[str], None] | None = None,
-                               cancel_check: Callable[[], bool] | None = None) -> list[dict]:
+                               cancel_check: Callable[[], bool] | None = None,
+                               on_partial=None) -> list[dict]:
         cached = self._track_index_cache.get(str(playlist_id))
         detail = None
         if cached and time.time() - cached[0] < 600:
@@ -385,8 +386,31 @@ class NeteaseProvider(BaseProvider):
                 if s and s.get("id") is not None:
                     songs_by_id[str(s["id"])] = s
 
-        chunk_size = 500
-        for i in range(0, len(track_ids), chunk_size):
+        def _row_for(tid: int) -> dict | None:
+            s = songs_by_id.get(str(tid))
+            if not s:
+                return None
+            artists = s.get("ar") or s.get("artists") or []
+            artist = " / ".join(str(a.get("name") or "") for a in artists if isinstance(a, dict) and a.get("name"))
+            album_obj = s.get("al") or s.get("album") or {}
+            album = album_obj.get("name", "") if isinstance(album_obj, dict) else ""
+            publish = s.get("publishTime")
+            if not publish and isinstance(album_obj, dict):
+                publish = album_obj.get("publishTime")
+            return {
+                "歌名": str(s.get("name") or ""),
+                "歌手": artist,
+                "专辑": str(album or ""),
+                "song_id": str(s.get("id") or tid),
+                "mid": "",
+                "song_type": "0",
+                "发行时间": format_release_time(publish),
+            }
+
+        rows: list[dict] = []
+        total_ids = len(track_ids)
+        chunk_size = 200
+        for i in range(0, total_ids, chunk_size):
             if cancel_check and cancel_check():
                 raise ProviderError("已停止")
             ids = track_ids[i:i + chunk_size]
@@ -398,35 +422,18 @@ class NeteaseProvider(BaseProvider):
                 for s in data.get("songs") or []:
                     if s and s.get("id") is not None:
                         songs_by_id[str(s["id"])] = s
+            chunk_rows = [row for tid in ids if (row := _row_for(tid)) is not None]
+            rows.extend(chunk_rows)
+            if on_partial and chunk_rows:
+                on_partial(chunk_rows, len(rows), total_ids)
             if progress:
-                progress(f"已读取曲目详情 {min(i + chunk_size, len(track_ids))}/{len(track_ids)}")
-            if i + chunk_size < len(track_ids):
-                time.sleep(0.15)
+                progress(f"已读取曲目详情 {min(i + chunk_size, total_ids)}/{total_ids}")
+            if i + chunk_size < total_ids:
+                time.sleep(0.05)
 
-        rows = []
-        for tid in track_ids:
-            s = songs_by_id.get(str(tid))
-            if not s:
-                continue
-            artists = s.get("ar") or s.get("artists") or []
-            artist = " / ".join(str(a.get("name") or "") for a in artists if isinstance(a, dict) and a.get("name"))
-            album_obj = s.get("al") or s.get("album") or {}
-            album = album_obj.get("name", "") if isinstance(album_obj, dict) else ""
-            publish = s.get("publishTime")
-            if not publish and isinstance(album_obj, dict):
-                publish = album_obj.get("publishTime")
-            rows.append({
-                "歌名": str(s.get("name") or ""),
-                "歌手": artist,
-                "专辑": str(album or ""),
-                "song_id": str(s.get("id") or tid),
-                "mid": "",
-                "song_type": "0",
-                "发行时间": format_release_time(publish),
-            })
         return rows
 
-    def fetch_liked_songs(self, progress=None, cancel_check=None) -> list[dict]:
+    def fetch_liked_songs(self, progress=None, cancel_check=None, on_partial=None) -> list[dict]:
         playlists = self.list_playlists()
         liked = next((p for p in playlists if p.get("special_type") == 5), None)
         if liked is None:
@@ -435,7 +442,7 @@ class NeteaseProvider(BaseProvider):
             raise ProviderError("找不到网易云「我喜欢的音乐」歌单")
         if progress:
             progress(f"找到「{liked['name']}」，歌单 ID {liked['id']}")
-        return self._fetch_playlist_tracks(liked["id"], progress=progress, cancel_check=cancel_check)
+        return self._fetch_playlist_tracks(liked["id"], progress=progress, cancel_check=cancel_check, on_partial=on_partial)
 
     def create_playlist(self, name: str) -> dict:
         data = self._weapi("/api/playlist/create", {"name": name, "privacy": "0", "type": "NORMAL"})
@@ -522,8 +529,8 @@ class NeteaseProvider(BaseProvider):
         return {"ok": True, "name": target["name"]}
 
     # ---------------- 2.0 歌单与喜欢管理 ----------------
-    def list_tracks(self, playlist_id: str, progress=None, cancel_check=None) -> list[dict]:
-        return self._fetch_playlist_tracks(str(playlist_id), progress=progress, cancel_check=cancel_check)
+    def list_tracks(self, playlist_id: str, progress=None, cancel_check=None, on_partial=None) -> list[dict]:
+        return self._fetch_playlist_tracks(str(playlist_id), progress=progress, cancel_check=cancel_check, on_partial=on_partial)
 
     def _find_playlist(self, playlist_id: str) -> dict | None:
         return next((p for p in self.list_playlists() if str(p.get("id")) == str(playlist_id)), None)
