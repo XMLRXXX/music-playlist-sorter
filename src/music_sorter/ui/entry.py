@@ -44,6 +44,16 @@ def _prepare_app():
     return app
 
 
+def _apply_app_config(state) -> None:
+    try:
+        from ..config import load_config
+        from . import theme
+        cfg = load_config(state.data_dir)
+        theme.set_reduce_motion(bool(cfg.get("reduce_motion", False)))
+    except Exception:
+        pass
+
+
 def _instance_keys() -> tuple[Path, str]:
     temp_root = Path(tempfile.gettempdir())
     token = hashlib.sha1(str(temp_root).encode("utf-8")).hexdigest()[:12]
@@ -91,11 +101,24 @@ def _acquire_single_instance():
 
 
 def run_gui(data_dir: str | Path | None = None, self_test: bool = False,
-            screenshot: str | None = None, page: str = "wizard") -> int:
+            screenshot: str | None = None, page: str = "wizard", gallery: bool = False) -> int:
     if self_test or screenshot:
         os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
     _configure_high_dpi()
     app = _prepare_app()
+    if gallery:
+        from .gallery import GalleryWindow
+        win = GalleryWindow()
+        win.show()
+        if screenshot:
+            deadline = time.time() + 1.0
+            while time.time() < deadline:
+                app.processEvents()
+                time.sleep(0.02)
+            win.grab().save(screenshot)
+            win.close()
+            return 0
+        return int(app.exec())
     from ..app import AppState
 
     if self_test:
@@ -115,6 +138,7 @@ def run_gui(data_dir: str | Path | None = None, self_test: bool = False,
     if screenshot:
         from .main_window import MainWindow
         state = AppState(Path(data_dir) if data_dir else None)
+        _apply_app_config(state)
         win = MainWindow(state)
         win.show()
         win.show_page(page)
@@ -134,6 +158,7 @@ def run_gui(data_dir: str | Path | None = None, self_test: bool = False,
         os._exit(0)
     from .main_window import MainWindow
     state = AppState(Path(data_dir) if data_dir else None)
+    _apply_app_config(state)
     win = MainWindow(state)
     win._force_exit_on_close = True
     if server is not None and server.isListening():

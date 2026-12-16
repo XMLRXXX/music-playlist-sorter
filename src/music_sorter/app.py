@@ -15,17 +15,22 @@ from urllib.parse import parse_qs, urlparse
 
 from . import APP_NAME, __version__
 from .classifier import (
-    classify_rows, classify_rows_v2, count_categories, count_taxonomy, prepare_classified_fields,
-    reapply_taxonomy_rows,
+    classify_rows, classify_rows_v2, classify_rows_v3, count_categories, count_taxonomy,
+    migrate_rows_to_v3, prepare_classified_fields, reapply_taxonomy_rows,
 )
 from .config import PLATFORM_NAMES, PLATFORMS, app_data_dir, load_config, user_rules_dir, web_dir
+from .labels import (
+    SOURCE_LLM, SOURCE_MANUAL, SOURCE_MIGRATED, is_pending_review, normalize_labels,
+    apply_manual_to_row, delete_manual_label, manual_key, row_labels, save_manual_label,
+    set_row_labels, split_label_path,
+)
 from .planner import build_plan, run_apply, verify_playlists
 from .providers import ProviderError, create_provider
 from .rules import CATEGORY_DESC, CATEGORY_ORDER, UNKNOWN, Rules
 from . import schemes as schemes_mod
 from . import taxonomy as taxonomy_mod
 from .storage import (
-    CLASSIFIED_FIELDS, SONG_FIELDS, diff_snapshots, ensure_song_columns, now_text,
+    CLASSIFIED_FIELDS, SONG_FIELDS, backup_file, diff_snapshots, ensure_song_columns, now_text,
     platform_paths, read_csv, read_json, song_key, write_csv, write_json,
 )
 
@@ -168,11 +173,17 @@ class AppState:
                 r["分类"] = ""
         taxonomy = taxonomy_mod.load_taxonomy(self.data_dir)
         if classified:
-            reapply_taxonomy_rows(rows, taxonomy)
+            had_new = bool(classified) and all(k in classified[0] for k in CLASSIFIED_FIELDS)
+            migrated_rows, migrated_n = migrate_rows_to_v3(rows, taxonomy, self.data_dir, platform)
+            rows = migrated_rows
+            # 旧 CSV 缺列、喊麦迁移或首次应用手动标签：备份后写回（幂等）
+            if not had_new or migrated_n:
+                backup_file(paths["classified"], "v2.backup")
+                write_csv(paths["classified"], rows, prepare_classified_fields(rows))
         meta = read_json(paths["meta"], {}) or {}
         updates = read_json(paths["updates"], {}) or {}
         counts = count_categories(rows) if classified else {}
-        pending = [r for r in rows if (r.get("分类") or "").strip() == UNKNOWN]
+        pending = [r for r in rows if is_pending_review(r)]
         return {
             "platform": platform,
             "has_liked": bool(liked),
@@ -184,6 +195,8 @@ class AppState:
             "pending": pending,
             "pending_count": len(pending),
             "meta": meta,
+            "taxonomy_version": taxonomy_mod.TAXONOMY_VERSION,
+            "taxonomy_needs_sync": taxonomy_mod.taxonomy_needs_v3_sync(taxonomy),
             "updates": {
                 "added": len(updates.get("added") or []),
                 "removed": len(updates.get("removed") or []),
@@ -257,28 +270,138 @@ class AppState:
         title, artist = row.get("歌名", ""), row.get("歌手", "")
         row["分类"] = category
         taxonomy = taxonomy_mod.load_taxonomy(self.data_dir)
-        row["大类"], row["小类"] = taxonomy_mod.map_legacy_to_taxonomy(category, taxonomy)
+        big, small = taxonomy_mod.map_legacy_to_taxonomy(category, taxonomy)
+        set_row_labels(row, [(big, small)], taxonomy, source=SOURCE_MANUAL,
+                       confidence="1.00", review=False, legacy_category=category)
         write_csv(paths["classified"], rows, prepare_classified_fields(rows))
         self.rules().add_override(category, title, artist)
         return {"ok": True, "index": index, "category": category, "counts": count_categories(rows),
-                "big": row["大类"], "small": row["小类"]}
+                "big": big, "small": small}
 
     # ---------- 2.0 分类树 / 歌单方案 ----------
     def get_taxonomy(self) -> list[dict]:
         return taxonomy_mod.load_taxonomy(self.data_dir)
 
     def save_taxonomy(self, taxonomy: list[dict]) -> list[dict]:
+        backup_file(taxonomy_mod.taxonomy_path(self.data_dir), "v2.backup")
         saved = taxonomy_mod.save_taxonomy(taxonomy, self.data_dir)
         for platform in PLATFORMS:
             paths = self.paths(platform)
-            for key in ("classified", "liked"):
+            for key in ("classified",):
                 rows = read_csv(paths[key])
                 if rows:
-                    if key == "liked":
-                        continue
+                    rows = ensure_song_columns(rows)
                     reapply_taxonomy_rows(rows, saved)
                     write_csv(paths[key], rows, prepare_classified_fields(rows))
         return saved
+
+    def sync_taxonomy_v3(self) -> dict:
+        """同步默认分类 v3（先备份），并迁移已有 CSV；保留用户自定义分类。"""
+        tax_path = taxonomy_mod.taxonomy_path(self.data_dir)
+        backup_file(tax_path, "v2.backup")
+        saved = taxonomy_mod.save_synced_taxonomy_v3(
+            read_json(tax_path, None), self.data_dir
+        )
+        migrated_total = 0
+        for platform in PLATFORMS:
+            paths = self.paths(platform)
+            rows = read_csv(paths["classified"])
+            if not rows:
+                continue
+            backup_file(paths["classified"], "v2.backup")
+            rows, n = migrate_rows_to_v3(rows, saved, self.data_dir, platform)
+            reapply_taxonomy_rows(rows, saved)
+            write_csv(paths["classified"], rows, prepare_classified_fields(rows))
+            migrated_total += n
+        return {"ok": True, "taxonomy": saved, "migrated": migrated_total,
+                "needs_sync": False, "version": taxonomy_mod.TAXONOMY_VERSION}
+
+    def set_song_labels(self, platform: str, indexes: list[int], labels,
+                        primary: list[str] | tuple[str, str] | None = None) -> dict:
+        """批量手动改分类：整行替换、写 manual_labels.json、先备份 CSV。"""
+        self.platform(platform)
+        paths = self.paths(platform)
+        rows = read_csv(paths["classified"])
+        if not rows:
+            raise ProviderError("还没有分类结果，请先分类")
+        taxonomy = taxonomy_mod.load_taxonomy(self.data_dir)
+        rows = ensure_song_columns(rows)
+        clean = normalize_labels(labels, taxonomy)
+        if not clean:
+            raise ProviderError("请至少选择一个有效分类标签（最多 3 个）")
+        p_clean = None
+        if primary:
+            if isinstance(primary, str):
+                p_clean = split_label_path(primary, taxonomy)
+            elif len(primary) >= 2:
+                p_clean = (str(primary[0]).strip(), str(primary[1]).strip())
+            if p_clean not in clean:
+                p_clean = clean[0]
+        else:
+            p_clean = clean[0]
+        valid_indexes = []
+        for idx in indexes or []:
+            try:
+                i = int(idx)
+            except (TypeError, ValueError):
+                continue
+            if 0 <= i < len(rows):
+                valid_indexes.append(i)
+        if not valid_indexes:
+            raise ProviderError("没有选中有效的歌曲")
+        backup_file(paths["classified"], "v2.backup")
+        updated = 0
+        for i in valid_indexes:
+            row = rows[i]
+            save_manual_label(self.data_dir, platform, row, clean, taxonomy, primary=p_clean)
+            if apply_manual_to_row(row, self.data_dir, platform, taxonomy):
+                updated += 1
+        write_csv(paths["classified"], rows, prepare_classified_fields(rows))
+        return {
+            "ok": True, "updated": updated, "counts": count_categories(rows),
+            "taxonomy_counts": count_taxonomy(rows),
+            "labels": [f"{b}/{s}" for b, s in clean],
+            "primary": f"{p_clean[0]}/{p_clean[1]}" if p_clean else "",
+        }
+
+    def clear_song_labels(self, platform: str, indexes: list[int]) -> dict:
+        """删除手动纠错记录并恢复规则分类。"""
+        self.platform(platform)
+        paths = self.paths(platform)
+        rows = read_csv(paths["classified"])
+        if not rows:
+            raise ProviderError("还没有分类结果，请先分类")
+        taxonomy = taxonomy_mod.load_taxonomy(self.data_dir)
+        rows = ensure_song_columns(rows)
+        backup_file(paths["classified"], "v2.backup")
+        updated = 0
+        rules = self.rules()
+        for raw_idx in indexes or []:
+            try:
+                i = int(raw_idx)
+            except (TypeError, ValueError):
+                continue
+            if not (0 <= i < len(rows)):
+                continue
+            row = rows[i]
+            delete_manual_label(self.data_dir, platform, row)
+            reclassified = classify_rows_v3([dict(row)], taxonomy=taxonomy, rules=rules,
+                                            data_dir=self.data_dir, platform=platform,
+                                            use_llm=False)
+            if reclassified:
+                rows[i] = reclassified[0]
+                # 保留原旧 11 类列值
+                rows[i]["分类"] = str(row.get("分类") or rows[i].get("分类") or "")
+                updated += 1
+        write_csv(paths["classified"], rows, prepare_classified_fields(rows))
+        return {"ok": True, "updated": updated, "counts": count_categories(rows),
+                "taxonomy_counts": count_taxonomy(rows)}
+
+    def reclassify(self, platform: str, options: dict | None = None) -> dict:
+        """同步重跑 v3 分类（不覆盖手动标签）。"""
+        result = self._job_classify(platform, options or {}, log=lambda _m: None,
+                                    cancel=threading.Event())
+        return result
 
     def get_schemes(self, platform: str) -> list[dict]:
         self.platform(platform)
@@ -367,36 +490,42 @@ class AppState:
             raise JobCancelled()
         old_rows = read_csv(paths["classified"])
         old_map = {
-            song_key(r): (
-                (r.get("分类") or "").strip(),
-                (r.get("大类") or "").strip(),
-                (r.get("小类") or "").strip(),
-            )
-            for r in old_rows
+            song_key(r): r for r in old_rows
         }
         rules = self.rules()
         taxonomy = taxonomy_mod.load_taxonomy(self.data_dir)
-        use_llm = bool(options.get("use_llm"))
-        rows = classify_rows_v2(liked, rules, taxonomy=taxonomy, use_llm=use_llm,
+        use_llm = bool((options or {}).get("use_llm"))
+        rows = classify_rows_v3(liked, taxonomy=taxonomy, rules=rules,
+                                data_dir=self.data_dir, platform=platform,
+                                use_llm=use_llm,
                                 config=load_config(self.data_dir), log=log)
-        # 保留之前人工/LLM 已确定但规则暂时归为待定的分类
+        # 规则暂归待定、但上一轮已有有效的 LLM/人工结果的旧行，保留上一轮结果
         for r in rows:
+            if str(r.get("小类") or "") != taxonomy_mod.UNCLASSIFIED_SMALL:
+                continue
             prev = old_map.get(song_key(r))
             if not prev:
                 continue
-            if r.get("分类") == UNKNOWN and prev[0] and prev[0] != UNKNOWN:
-                r["分类"] = prev[0]
-                r["大类"], r["小类"] = taxonomy_mod.resolve_row_taxonomy(
-                    {"分类": prev[0], "大类": prev[1], "小类": prev[2]}, taxonomy
-                )
+            prev_big = str(prev.get("大类") or "").strip()
+            prev_small = str(prev.get("小类") or "").strip()
+            prev_source = str(prev.get("标签来源") or "").strip()
+            if (prev_small and prev_small != taxonomy_mod.UNCLASSIFIED_SMALL
+                    and prev_big and prev_source in (SOURCE_LLM, SOURCE_MANUAL)):
+                labels = row_labels(prev, taxonomy)
+                set_row_labels(r, labels, taxonomy, source=prev_source,
+                               confidence=str(prev.get("标签置信度") or ""),
+                               review=is_pending_review(prev))
         if cancel.is_set():
             raise JobCancelled()
+        if paths["classified"].exists():
+            backup_file(paths["classified"], "v2.backup")
         write_csv(paths["classified"], rows, prepare_classified_fields(rows))
         counts = count_categories(rows)
         tax_counts = count_taxonomy(rows)
-        pending = [r for r in rows if (r.get("分类") or "").strip() == UNKNOWN]
-        log(f"分类完成：共 {len(rows)} 首，待定 {len(pending)} 首")
-        for entry in tax_counts:
+        pending = [r for r in rows if is_pending_review(r)]
+        multi = sum(1 for r in rows if len([x for x in str(r.get("小类标签") or "").split("；") if x.strip()]) > 1)
+        log(f"分类完成：共 {len(rows)} 首，多标签 {multi} 首，待复核 {len(pending)} 首")
+        for entry in tax_counts[:9]:
             log(f"  {entry['big']}：{entry['total']} 首")
         return {
             "total": len(rows),
@@ -404,6 +533,7 @@ class AppState:
             "taxonomy_counts": tax_counts,
             "pending_count": len(pending),
             "pending": pending[:200],
+            "multi_label_count": multi,
         }
 
     def _job_apply(self, platform: str, options: dict, log, cancel) -> dict:
@@ -746,6 +876,7 @@ def main(argv: list[str] | None = None) -> int:
     p_gui.add_argument("--self-test", action="store_true", help="无界面自检（打包冒烟测试用）")
     p_gui.add_argument("--screenshot", default="", help="渲染窗口截图到指定路径后退出")
     p_gui.add_argument("--page", default="wizard", choices=["wizard", "playlist", "likes", "taxonomy", "settings"])
+    p_gui.add_argument("--gallery", action="store_true", help="打开 v2.2 组件画廊（可配合 --screenshot 离屏截图）")
     p_serve = sub.add_parser("serve", help="兼容旧版：启动本地网页控制台")
     p_serve.add_argument("--port", type=int, default=17890)
     p_serve.add_argument("--data-dir", default="")
@@ -770,7 +901,8 @@ def main(argv: list[str] | None = None) -> int:
         return run_gui(Path(args.data_dir) if args.data_dir else None,
                        self_test=args.self_test,
                        screenshot=args.screenshot or None,
-                       page=args.page)
+                       page=args.page,
+                       gallery=args.gallery)
     return serve(args.port, Path(args.data_dir) if args.data_dir else None, not args.no_browser)
 
 

@@ -966,11 +966,18 @@ class PlayerBar(QFrame):
     toggle_lyrics_requested = Signal()
     toggle_queue_requested = Signal()
 
+    _TABLER = {
+        "play": "player-play", "pause": "player-pause", "prev": "player-track-prev",
+        "next": "player-track-next", "shuffle": "shuffle", "volume": "volume-2",
+        "mute": "volume-off", "heart": "heart", "heart_filled": "heart-filled",
+        "queue": "playlist", "comment": "message-circle", "sound": "sparkles",
+    }
+
     def __init__(self, controller: PlayerController, parent=None):
         super().__init__(parent)
         self.controller = controller
         self.setObjectName("playerBar")
-        self.setFixedHeight(92)
+        self.setFixedHeight(76)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self._seeking = False
         self._loading = False
@@ -984,11 +991,18 @@ class PlayerBar(QFrame):
         self._apply_initial_state()
         self._on_cover(None)
 
+    def _icon(self, kind: str, color: str = theme.TEXT_SECONDARY, size: int = 18):
+        """统一使用 Tabler 图标（missing 项回退内置绘制）。"""
+        name = self._TABLER.get(kind)
+        if name:
+            return theme.tabler_icon(name, color, size)
+        return theme.make_icon(kind, color, size)
+
     def _icon_button(self, kind: str, tooltip: str, icon_size: int = 19, checkable: bool = False) -> QPushButton:
         btn = QPushButton()
         btn.setObjectName("playerIconBtn")
         btn.setFixedSize(30, 30)
-        btn.setIcon(theme.make_icon(kind, theme.TEXT_SECONDARY, icon_size))
+        btn.setIcon(self._icon(kind, theme.TEXT_SECONDARY, icon_size))
         btn.setIconSize(QSize(icon_size, icon_size))
         btn.setToolTip(tooltip)
         btn.setCheckable(checkable)
@@ -1009,7 +1023,7 @@ class PlayerBar(QFrame):
         ll.setContentsMargins(0, 0, 0, 0)
         ll.setSpacing(10)
         self.cover_label = QLabel()
-        self.cover_label.setFixedSize(52, 52)
+        self.cover_label.setFixedSize(48, 48)
         self.cover_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         ll.addWidget(self.cover_label, 0, Qt.AlignmentFlag.AlignVCenter)
         info = QVBoxLayout()
@@ -1034,7 +1048,7 @@ class PlayerBar(QFrame):
         self.heart_btn = self._icon_button("heart", "喜欢", 18)
         self.comment_btn = QPushButton("")
         self.comment_btn.setObjectName("playerMiniBtn")
-        self.comment_btn.setIcon(theme.make_icon("comment", theme.TEXT_SECONDARY, 16))
+        self.comment_btn.setIcon(self._icon("comment", theme.TEXT_SECONDARY, 16))
         self.comment_btn.setIconSize(QSize(16, 16))
         self.comment_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.comment_btn.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -1063,7 +1077,7 @@ class PlayerBar(QFrame):
         self.play_btn = QPushButton()
         self.play_btn.setObjectName("playBtn")
         self.play_btn.setFixedSize(44, 44)
-        self.play_btn.setIcon(theme.make_icon("play", "#ffffff", 20))
+        self.play_btn.setIcon(self._icon("play", "#ffffff", 20))
         self.play_btn.setIconSize(QSize(20, 20))
         self.play_btn.setToolTip("播放")
         self.play_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
@@ -1132,6 +1146,17 @@ class PlayerBar(QFrame):
             rl.addWidget(w)
         root.addWidget(right, 0)
 
+    def resizeEvent(self, event) -> None:  # noqa: N802
+        super().resizeEvent(event)
+        self._apply_responsive()
+
+    def _apply_responsive(self) -> None:
+        """窄窗（<1040px）折叠音量滑条，仅保留静音按钮；加宽后恢复。"""
+        if not hasattr(self, "volume_slider"):
+            return
+        narrow = self.width() < 1040
+        self.volume_slider.setVisible(not narrow)
+
     def _connect(self) -> None:
         c = self.controller
         self.shuffle_btn.clicked.connect(lambda checked: c.set_shuffle(bool(checked)))
@@ -1188,7 +1213,7 @@ class PlayerBar(QFrame):
         self.prev_btn.setEnabled(False)
         self.next_btn.setEnabled(False)
         self.play_btn.setEnabled(False)
-        self.play_btn.setIcon(theme.make_icon("play", "#ffffff", 20))
+        self.play_btn.setIcon(self._icon("play", "#ffffff", 20))
         self.play_btn.setToolTip("播放")
         self.lyrics_btn.setEnabled(False)
         self.queue_btn.setEnabled(False)
@@ -1251,7 +1276,7 @@ class PlayerBar(QFrame):
             self.seek_slider.setRange(0, 0)
             self.seek_slider.setValue(0)
             self.seek_slider.blockSignals(False)
-            self.play_btn.setIcon(theme.make_icon("play", "#ffffff", 20))
+            self.play_btn.setIcon(self._icon("play", "#ffffff", 20))
         else:
             self._duration_ms = int(meta.get("duration_ms") or 0)
             self.seek_slider.setEnabled(self._duration_ms > 0)
@@ -1264,10 +1289,10 @@ class PlayerBar(QFrame):
 
     def _on_playback_changed(self, playing: bool) -> None:
         if playing:
-            self.play_btn.setIcon(theme.make_icon("pause", "#ffffff", 20))
+            self.play_btn.setIcon(self._icon("pause", "#ffffff", 20))
             self.play_btn.setToolTip("暂停")
         else:
-            self.play_btn.setIcon(theme.make_icon("play", "#ffffff", 20))
+            self.play_btn.setIcon(self._icon("play", "#ffffff", 20))
             self.play_btn.setToolTip("播放")
 
     def _on_loading(self, loading: bool) -> None:
@@ -1323,7 +1348,7 @@ class PlayerBar(QFrame):
         self.volume_slider.blockSignals(False)
         self._syncing_volume = False
         muted = int(value) <= 0
-        self.volume_btn.setIcon(theme.make_icon("mute" if muted else "volume", theme.TEXT_SECONDARY, 18))
+        self.volume_btn.setIcon(self._icon("mute" if muted else "volume", theme.TEXT_SECONDARY, 18))
         self.volume_btn.setToolTip("取消静音" if muted else "静音")
 
     def _on_quality_changed(self, mode: str, actual: str) -> None:
@@ -1338,10 +1363,10 @@ class PlayerBar(QFrame):
 
     def _on_liked_changed(self, liked: bool) -> None:
         if liked:
-            self.heart_btn.setIcon(theme.make_icon("heart_filled", "#ff3b30", 18))
+            self.heart_btn.setIcon(self._icon("heart_filled", "#ff3b30", 18))
             self.heart_btn.setToolTip("已喜欢（点击取消喜欢）")
         else:
-            self.heart_btn.setIcon(theme.make_icon("heart", theme.TEXT_SECONDARY, 18))
+            self.heart_btn.setIcon(self._icon("heart", theme.TEXT_SECONDARY, 18))
             self.heart_btn.setToolTip("喜欢（加入「我喜欢的音乐」）")
 
     def _on_comments_ready(self, payload) -> None:
@@ -1369,14 +1394,14 @@ class PlayerBar(QFrame):
         except Exception:
             dpr = 1.0
         src = pixmap if isinstance(pixmap, QPixmap) and not pixmap.isNull() else None
-        self.cover_label.setPixmap(_rounded_cover(src, 52, 10, dpr))
+        self.cover_label.setPixmap(_rounded_cover(src, 48, 10, dpr))
 
     def _on_shuffle_changed(self, enabled: bool) -> None:
         self.shuffle_btn.blockSignals(True)
         self.shuffle_btn.setChecked(bool(enabled))
         self.shuffle_btn.blockSignals(False)
         color = theme.ACCENT if enabled else theme.TEXT_SECONDARY
-        self.shuffle_btn.setIcon(theme.make_icon("shuffle", color, 18))
+        self.shuffle_btn.setIcon(self._icon("shuffle", color, 18))
         self.shuffle_btn.setToolTip("随机播放：开（点击关闭）" if enabled else "随机播放：关（点击开启）")
 
     def _toast(self, msg: str) -> None:

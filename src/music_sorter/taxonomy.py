@@ -2,19 +2,39 @@ from __future__ import annotations
 
 import copy
 import json
+import shutil
 from pathlib import Path
 
-from .config import app_data_dir
+from .config import app_data_dir, load_config, save_config
 
 UNCLASSIFIED_BIG = "其他 / 未分类"
 UNCLASSIFIED_SMALL = "待定"
+
+TAXONOMY_VERSION = 3
+LEGACY_RAP_SMALL = "喊麦"
+ALTERNATIVE_RAP_SMALL = "另类 / 地下说唱"
+ALTERNATIVE_RAP_BIG = "说唱与 R&B"
+PHONK_BIG, PHONK_SMALL = "电子 Electronic", "Phonk 与 Drift"
+
+# v2 默认树快照：仅用于识别老默认数据并自动无损升级到 v3。
+LEGACY_DEFAULT_TAXONOMY_V2 = [
+    {"name": "流行 Pop", "children": ["华语流行", "欧美流行", "日韩流行", "网络热歌", "独立流行"]},
+    {"name": "摇滚 Rock", "children": ["华语摇滚与独立", "欧美摇滚", "金属与朋克"]},
+    {"name": "民谣 Folk", "children": ["华语民谣", "欧美民谣", "城市民谣"]},
+    {"name": "电子 Electronic", "children": ["电子舞曲", "Phonk 与 Drift", "Remix 与 Slowed", "氛围电子"]},
+    {"name": "说唱与 R&B", "children": ["华语说唱", "欧美说唱", "Trap 与旋律说唱", "喊麦", "R&B 与 Soul"]},
+    {"name": "纯音乐与古典", "children": ["钢琴与器乐", "影视与游戏 OST", "古典音乐", "轻音乐"]},
+    {"name": "国风与民族", "children": ["古风", "国风流行", "民族与传统", "戏曲"]},
+    {"name": "爵士与蓝调", "children": ["爵士 Jazz", "蓝调 Blues", "Bossa Nova 与融合"]},
+    {"name": UNCLASSIFIED_BIG, "children": ["其他风格", UNCLASSIFIED_SMALL]},
+]
 
 DEFAULT_TAXONOMY = [
     {"name": "流行 Pop", "children": ["华语流行", "欧美流行", "日韩流行", "网络热歌", "独立流行"]},
     {"name": "摇滚 Rock", "children": ["华语摇滚与独立", "欧美摇滚", "金属与朋克"]},
     {"name": "民谣 Folk", "children": ["华语民谣", "欧美民谣", "城市民谣"]},
     {"name": "电子 Electronic", "children": ["电子舞曲", "Phonk 与 Drift", "Remix 与 Slowed", "氛围电子"]},
-    {"name": "说唱与 R&B", "children": ["华语说唱", "欧美说唱", "Trap 与旋律说唱", "喊麦", "R&B 与 Soul"]},
+    {"name": "说唱与 R&B", "children": ["华语说唱", "欧美说唱", "Trap 与旋律说唱", "另类 / 地下说唱", "R&B 与 Soul"]},
     {"name": "纯音乐与古典", "children": ["钢琴与器乐", "影视与游戏 OST", "古典音乐", "轻音乐"]},
     {"name": "国风与民族", "children": ["古风", "国风流行", "民族与传统", "戏曲"]},
     {"name": "爵士与蓝调", "children": ["爵士 Jazz", "蓝调 Blues", "Bossa Nova 与融合"]},
@@ -30,7 +50,7 @@ LEGACY_MAP: dict[str, tuple[str, str]] = {
     "华语独立摇滚": ("摇滚 Rock", "华语摇滚与独立"),
     "电子纯音乐": ("电子 Electronic", "电子舞曲"),
     "phonk": ("电子 Electronic", "Phonk 与 Drift"),
-    "喊麦": ("说唱与 R&B", "喊麦"),
+    "喊麦": ("电子 Electronic", "Phonk 与 Drift"),
     "古风": ("国风与民族", "古风"),
     "粤语金曲": ("流行 Pop", "华语流行"),
     "待定": (UNCLASSIFIED_BIG, UNCLASSIFIED_SMALL),
@@ -86,14 +106,66 @@ def normalize_taxonomy(taxonomy: list[dict] | None) -> list[dict]:
     return out or default_taxonomy()
 
 
+def _mark_version(data_dir: Path | str | None) -> None:
+    try:
+        root = Path(data_dir) if data_dir else app_data_dir()
+        cfg = load_config(root)
+        if cfg.get("taxonomy_version") != TAXONOMY_VERSION:
+            cfg["taxonomy_version"] = TAXONOMY_VERSION
+            save_config(cfg, root)
+    except Exception:
+        pass
+
+
+def _backup_taxonomy(path: Path) -> None:
+    backup = path.with_name("taxonomy.v2.backup.json")
+    if path.exists() and not backup.exists():
+        try:
+            shutil.copy2(path, backup)
+        except Exception:
+            pass
+
+
+def taxonomy_needs_v3_sync(taxonomy: list[dict] | None = None, data_dir: Path | str | None = None) -> bool:
+    """自定义树里仍存在已下线的「喊麦」小类时返回 True。"""
+    tax = normalize_taxonomy(taxonomy) if taxonomy is not None else load_taxonomy(data_dir)
+    return any(LEGACY_RAP_SMALL in b.get("children", []) for b in tax)
+
+
+def sync_taxonomy_v3(taxonomy: list[dict] | None = None) -> list[dict]:
+    """把任意旧树升级到 v3：删除喊麦、在说唱与 R&B 补入另类/地下说唱。"""
+    tax = normalize_taxonomy(copy.deepcopy(taxonomy) if taxonomy is not None else default_taxonomy())
+    for b in tax:
+        if LEGACY_RAP_SMALL in b["children"]:
+            b["children"].remove(LEGACY_RAP_SMALL)
+    target = next((b for b in tax if b["name"] == ALTERNATIVE_RAP_BIG), None)
+    if target is None:
+        target = next((b for b in tax if "说唱" in b["name"]), None)
+    if target is None:
+        target = {"name": ALTERNATIVE_RAP_BIG, "children": [ALTERNATIVE_RAP_SMALL]}
+        tax.append(target)
+    elif ALTERNATIVE_RAP_SMALL not in target["children"]:
+        target["children"].append(ALTERNATIVE_RAP_SMALL)
+    return normalize_taxonomy(tax)
+
+
 def load_taxonomy(data_dir: Path | str | None = None) -> list[dict]:
     path = taxonomy_path(data_dir)
     if path.exists():
         try:
-            data = json.loads(path.read_text(encoding="utf-8"))
-            return normalize_taxonomy(data)
+            raw = json.loads(path.read_text(encoding="utf-8"))
+            clean = normalize_taxonomy(raw)
+            # 老 v2 默认树：自动备份并升级，用户无感。
+            if clean == normalize_taxonomy(LEGACY_DEFAULT_TAXONOMY_V2):
+                _backup_taxonomy(path)
+                upgraded = default_taxonomy()
+                path.write_text(json.dumps(upgraded, ensure_ascii=False, indent=2), encoding="utf-8")
+                _mark_version(data_dir)
+                return upgraded
+            return clean
         except Exception:
             pass
+    _mark_version(data_dir)
     return default_taxonomy()
 
 
@@ -101,7 +173,20 @@ def save_taxonomy(taxonomy: list[dict], data_dir: Path | str | None = None) -> l
     clean = normalize_taxonomy(taxonomy)
     path = taxonomy_path(data_dir)
     path.write_text(json.dumps(clean, ensure_ascii=False, indent=2), encoding="utf-8")
+    _mark_version(data_dir)
     return clean
+
+
+def save_synced_taxonomy_v3(taxonomy: list[dict] | None, data_dir: Path | str | None = None) -> list[dict]:
+    path = taxonomy_path(data_dir)
+    _backup_taxonomy(path)
+    base = taxonomy if taxonomy is not None else load_taxonomy(data_dir)
+    # 若仍是旧默认树，直接采用最新默认树（含顺序与命名）
+    if normalize_taxonomy(base) == normalize_taxonomy(LEGACY_DEFAULT_TAXONOMY_V2):
+        clean = default_taxonomy()
+    else:
+        clean = sync_taxonomy_v3(base)
+    return save_taxonomy(clean, data_dir)
 
 
 def taxonomy_lookup(taxonomy: list[dict] | None = None) -> dict[str, list[str]]:

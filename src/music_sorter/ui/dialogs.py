@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from PySide6.QtCore import Qt
+from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
     QAbstractItemView, QDialog, QFrame, QHBoxLayout, QHeaderView, QLabel,
     QLineEdit, QPushButton, QScrollArea, QTableWidget, QTableWidgetItem,
@@ -10,6 +11,7 @@ from PySide6.QtWidgets import (
 from . import theme
 from ..schemes import artist_counts, filter_enabled, primary_artist
 from ..storage import song_key
+from ..labels import is_pending_review, row_labels
 from ..taxonomy import resolve_row_taxonomy
 
 
@@ -357,20 +359,27 @@ class QuickLookDialog(QDialog):
         root.setSpacing(12)
         _dialog_header(root, title, subtitle)
         table = QTableWidget()
-        _setup_table(table, ["歌名", "歌手", "专辑", "发行时间", "大类", "小类"], stretch_col=2)
-        table.setColumnWidth(0, 230)
-        table.setColumnWidth(1, 170)
-        table.setColumnWidth(3, 96)
-        table.setColumnWidth(4, 130)
-        table.setColumnWidth(5, 130)
+        _setup_table(table, ["歌名", "歌手", "专辑", "发行时间", "分类标签", "置信度", "待复核"], stretch_col=4)
+        table.setColumnWidth(0, 190)
+        table.setColumnWidth(1, 130)
+        table.setColumnWidth(2, 150)
+        table.setColumnWidth(3, 88)
+        table.setColumnWidth(5, 64)
+        table.setColumnWidth(6, 60)
         table.setRowCount(len(rows))
         for i, r in enumerate(rows):
-            big, small = resolve_row_taxonomy(r, taxonomy)
+            pairs = row_labels(r, taxonomy)
+            tags_text = "、".join(f"{b}/{s}" for b, s in pairs) if pairs else "—"
             values = [r.get("歌名", ""), r.get("歌手", ""), r.get("专辑", ""), r.get("发行时间", "") or "—",
-                      big or "—", small or "—"]
+                      tags_text, str(r.get("标签置信度") or "—"), "是" if is_pending_review(r) else "—"]
             for j, v in enumerate(values):
-                table.setItem(i, j, QTableWidgetItem(str(v)))
-            table.setRowHeight(i, 34)
+                item = QTableWidgetItem(str(v))
+                if j in (5, 6):
+                    item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+                if j == 6 and is_pending_review(r):
+                    item.setForeground(QColor(theme.WARNING))
+                table.setItem(i, j, item)
+            table.setRowHeight(i, 38)
         root.addWidget(table, 1)
         footer = QHBoxLayout()
         footer.addStretch(1)
@@ -379,3 +388,203 @@ class QuickLookDialog(QDialog):
         close_btn.clicked.connect(self.accept)
         footer.addWidget(close_btn)
         root.addLayout(footer)
+
+
+class LabelEditorDialog(QDialog):
+    """单曲多标签编辑：搜索分类、最多 3 个标签、点标签置为主分类。"""
+
+    MAX_LABELS = 3
+
+    def __init__(self, taxonomy: list[dict], current_labels: list[tuple[str, str]] | None = None,
+                 song_title: str = "", parent=None):
+        super().__init__(parent)
+        from .widgets import TagChip, make_label, primary_button, secondary_button
+
+        self.setWindowTitle("修改分类")
+        self.resize(680, 660)
+        self.taxonomy = [dict(b, children=list(b.get("children") or [])) for b in (taxonomy or [])]
+        self._labels: list[tuple[str, str]] = []
+        seen = set()
+        for big, small in current_labels or []:
+            key = (str(big), str(small))
+            if key[0] and key[1] and key not in seen:
+                seen.add(key)
+                self._labels.append(key)
+            if len(self._labels) >= self.MAX_LABELS:
+                break
+        self._loading = False
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(24, 22, 24, 20)
+        root.setSpacing(12)
+        title = "修改分类" + (f" · {song_title}" if song_title else "")
+        _dialog_header(root, title, "最多选择 3 个标签；第一个标签是主分类，用于只按主分类归入歌单。")
+
+        self.search = QLineEdit()
+        self.search.setObjectName("searchInput")
+        self.search.setPlaceholderText("搜索大类或小类…")
+        self.search.setClearButtonEnabled(True)
+        self.search.textChanged.connect(self._apply_search)
+        root.addWidget(self.search)
+
+        self.chips_host = QFrame()
+        self.chips_host.setObjectName("softCard")
+        self.chips_layout = QHBoxLayout(self.chips_host)
+        self.chips_layout.setContentsMargins(12, 10, 12, 10)
+        self.chips_layout.setSpacing(6)
+        root.addWidget(self.chips_host)
+
+        self.tree = QTableWidget(0, 2)
+        _setup_table(self.tree, ["大类 / 小类", "选择"], stretch_col=0)
+        self.tree.setColumnWidth(1, 84)
+        self.tree.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.Fixed)
+        self.tree.itemChanged.connect(self._on_item_changed)
+        root.addWidget(self.tree, 1)
+        self._populate_tree()
+
+        self.hint_label = make_label("", "tinyMuted")
+        root.addWidget(self.hint_label)
+
+        footer = QHBoxLayout()
+        self.clear_btn = secondary_button("清空标签")
+        self.clear_btn.clicked.connect(self._clear)
+        footer.addWidget(self.clear_btn)
+        footer.addStretch(1)
+        self.cancel_btn = secondary_button("取消")
+        self.cancel_btn.clicked.connect(self.reject)
+        self.ok_btn = primary_button("保存分类")
+        self.ok_btn.clicked.connect(self.accept)
+        footer.addWidget(self.cancel_btn)
+        footer.addWidget(self.ok_btn)
+        root.addLayout(footer)
+        self._refresh_chips()
+
+    def _populate_tree(self) -> None:
+        items: list[tuple[str, str, bool]] = []
+        for big in self.taxonomy:
+            items.append((big["name"], "", True))
+            for small in big.get("children") or []:
+                items.append((big["name"], small, False))
+        self._loading = True
+        self.tree.setRowCount(len(items))
+        self._items = items
+        font_big = self.tree.font()
+        font_big.setBold(True)
+        for i, (big, small, is_big) in enumerate(items):
+            name_item = QTableWidgetItem(big if is_big else f"    {small}")
+            name_item.setFlags(name_item.flags() & ~Qt.ItemFlag.ItemIsEditable)
+            if is_big:
+                name_item.setFont(font_big)
+            self.tree.setItem(i, 0, name_item)
+            chk = QTableWidgetItem("")
+            if is_big:
+                chk.setFlags(Qt.ItemFlag.NoItemFlags)
+            else:
+                chk.setFlags(chk.flags() | Qt.ItemFlag.ItemIsUserCheckable | Qt.ItemFlag.ItemIsEnabled)
+                chk.setCheckState(Qt.CheckState.Checked if (big, small) in self._labels else Qt.CheckState.Unchecked)
+            chk.setData(Qt.ItemDataRole.UserRole, (big, small))
+            self.tree.setItem(i, 1, chk)
+            self.tree.setRowHeight(i, 32)
+        self._loading = False
+
+    def _apply_search(self, text: str) -> None:
+        q = (text or "").strip().casefold()
+        if not q:
+            for i in range(self.tree.rowCount()):
+                self.tree.setRowHidden(i, False)
+            return
+        # 先判断每个大类是否匹配，或其下某个小类匹配
+        visible = set()
+        current_big = ""
+        for i, (big, small, is_big) in enumerate(self._items):
+            if is_big:
+                current_big = big
+                if q in big.casefold():
+                    visible.add(i)
+            else:
+                if q in small.casefold() or q in big.casefold():
+                    visible.add(i)
+                    # 显示所属大类标题行
+                    for j in range(i - 1, -1, -1):
+                        if self._items[j][2]:
+                            visible.add(j)
+                            break
+        for i in range(self.tree.rowCount()):
+            self.tree.setRowHidden(i, i not in visible)
+
+    def _on_item_changed(self, item) -> None:
+        if self._loading or item is None or item.column() != 1:
+            return
+        data = item.data(Qt.ItemDataRole.UserRole)
+        if not data or not data[0] or not data[1]:
+            return
+        label = (str(data[0]), str(data[1]))
+        self._loading = True
+        try:
+            if item.checkState() == Qt.CheckState.Checked:
+                if label not in self._labels:
+                    if len(self._labels) >= self.MAX_LABELS:
+                        item.setCheckState(Qt.CheckState.Unchecked)
+                        self.hint_label.setText(f"最多选择 {self.MAX_LABELS} 个标签；请先取消一个再选。")
+                    else:
+                        self._labels.append(label)
+            else:
+                if label in self._labels:
+                    self._labels.remove(label)
+        finally:
+            self._loading = False
+        self._refresh_chips()
+
+    def _refresh_chips(self) -> None:
+        from .widgets import TagChip
+
+        while self.chips_layout.count():
+            it = self.chips_layout.takeAt(0)
+            w = it.widget()
+            if w is not None:
+                w.deleteLater()
+        if not self._labels:
+            self.chips_layout.addWidget(QLabel("还没有选择标签"))
+        else:
+            for idx, (big, small) in enumerate(self._labels):
+                chip = TagChip(f"{big} / {small}" + ("  ★主" if idx == 0 else ""),
+                               kind="accent" if idx == 0 else "neutral", removable=True, primary=idx == 0)
+                chip.clicked.connect(lambda i=idx: self._set_primary(i))
+                chip.removed.connect(lambda i=idx: self._remove_label(i))
+                self.chips_layout.addWidget(chip)
+            self.chips_layout.addStretch(1)
+        self.hint_label.setText(
+            f"已选 {len(self._labels)} / {self.MAX_LABELS} 个标签 · 点击标签可设为「主分类」"
+            if self._labels else "勾选小类即可添加标签；最多 3 个。"
+        )
+        self.ok_btn.setEnabled(bool(self._labels))
+        self.clear_btn.setEnabled(bool(self._labels))
+        # 同步复选框
+        self._loading = True
+        try:
+            for i in range(self.tree.rowCount()):
+                chk = self.tree.item(i, 1)
+                if chk is None or not (chk.flags() & Qt.ItemFlag.ItemIsUserCheckable):
+                    continue
+                data = tuple(chk.data(Qt.ItemDataRole.UserRole) or ("", ""))
+                chk.setCheckState(Qt.CheckState.Checked if data in self._labels else Qt.CheckState.Unchecked)
+        finally:
+            self._loading = False
+
+    def _set_primary(self, index: int) -> None:
+        if 0 <= index < len(self._labels):
+            label = self._labels.pop(index)
+            self._labels.insert(0, label)
+            self._refresh_chips()
+
+    def _remove_label(self, index: int) -> None:
+        if 0 <= index < len(self._labels):
+            self._labels.pop(index)
+            self._refresh_chips()
+
+    def _clear(self) -> None:
+        self._labels = []
+        self._refresh_chips()
+
+    def result_labels(self) -> list[tuple[str, str]]:
+        return list(self._labels)

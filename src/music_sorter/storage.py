@@ -9,7 +9,9 @@ from typing import Any, Iterable
 from .config import app_data_dir, platform_dir
 
 SONG_FIELDS = ["歌名", "歌手", "专辑", "song_id", "mid", "song_type", "发行时间"]
-CLASSIFIED_FIELDS = SONG_FIELDS + ["分类", "大类", "小类"]
+CLASSIFIED_FIELDS = SONG_FIELDS + [
+    "分类", "大类", "小类", "小类标签", "标签来源", "标签置信度", "待复核",
+]
 
 
 def now_text() -> str:
@@ -104,6 +106,26 @@ def ensure_song_columns(rows: list[dict]) -> list[dict]:
                 item[k] = str(r[k])
         out.append(item)
     return out
+
+
+def backup_file(path: Path | str, suffix: str = "backup") -> Path | None:
+    """复制一份备份文件；默认只备份一次，避免重复覆盖最初版本。"""
+    import shutil
+
+    path = Path(path)
+    if not path.exists():
+        return None
+    if path.suffix:
+        backup = path.with_name(f"{path.stem}.{suffix}{path.suffix}")
+    else:
+        backup = path.with_name(f"{path.name}.{suffix}")
+    if backup.exists():
+        return backup
+    try:
+        shutil.copy2(path, backup)
+        return backup
+    except Exception:
+        return None
 
 def append_operation_log(data_dir: Path | str, platform: str, action: str, detail: dict, ok: bool = True) -> None:
     """写入操作记录（最多保留最近 200 条），用于界面查看与恢复提示。"""

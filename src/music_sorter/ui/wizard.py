@@ -6,21 +6,26 @@ from pathlib import Path
 from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QPixmap
 from PySide6.QtWidgets import (
-    QAbstractItemView, QCheckBox, QDoubleSpinBox, QFileDialog, QFrame,
+    QAbstractItemView, QCheckBox, QDoubleSpinBox, QFileDialog, QFrame, QGridLayout,
     QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMessageBox, QPlainTextEdit,
-    QPushButton, QScrollArea, QSpinBox, QStackedWidget, QTableWidget,
+    QPushButton, QScrollArea, QSizePolicy, QSpinBox, QStackedWidget, QTableWidget,
     QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
 from . import theme
-from .dialogs import QuickLookDialog, SchemeFilterDialog
+from .dialogs import LabelEditorDialog, QuickLookDialog, SchemeFilterDialog
 from .widgets import (
-    FilterEditorWidget, StableComboBox, StepRail, configure_table, danger_button, ghost_button,
-    hbox, make_card, make_label, page_header, primary_button, secondary_button, vbox,
+    ElidedLabel, FilterEditorWidget, SlidingPill, StableComboBox, StatCard, StepRail, TagChip,
+    Toast, configure_table, danger_button, ghost_button, hbox, make_card, make_label, page_header,
+    primary_button, secondary_button, vbox,
 )
 from .workers import run_task
 from .. import schemes as schemes_mod
-from ..schemes import empty_filter, filter_enabled, filter_rows, normalize_scheme, preview_scheme, preview_schemes, validate_scheme
+from ..labels import row_labels
+from ..schemes import (
+    cross_playlist_stats, empty_filter, filter_enabled, filter_rows, normalize_scheme,
+    preview_scheme, preview_schemes, validate_scheme,
+)
 from ..storage import now_text
 from ..taxonomy import PERIOD_LABELS, TIME_PERIODS, normalize_taxonomy
 
@@ -170,6 +175,8 @@ class SchemeCard(QFrame):
             text = f"命中 {preview['matched_count']} 首 · {preview['action_label']}"
             if preview.get("note"):
                 text += f" · {preview['note']}"
+            if self.scheme.get("dedupe_mode") == "primary_only":
+                text += " · 仅按主分类归入"
             color = theme.ACCENT if self.scheme["name"].strip() else theme.WARNING
             if not self.scheme["name"].strip():
                 text = "请先填写歌单名称 · " + text
@@ -180,6 +187,37 @@ class SchemeCard(QFrame):
         # 确保读取用户当前输入的名称
         self.scheme["name"] = self.name_edit.text()
         return normalize_scheme(self.scheme)
+
+
+class SuggestionCard(QFrame):
+    """第 4 步快捷模板建议卡片。"""
+
+    def __init__(self, title: str, desc: str, badge: str, action_text: str, callback, parent=None):
+        super().__init__(parent)
+        self.setObjectName("suggestionCard")
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+        layout = vbox(self, (16, 14, 16, 14), 8)
+        top = hbox()
+        top.addWidget(make_label(title, "cardTitle"), 1)
+        self.badge = TagChip(badge, "accent")
+        top.addWidget(self.badge, 0, Qt.AlignmentFlag.AlignTop)
+        layout.addLayout(top)
+        self.desc_label = make_label(desc, "muted", wrap=True)
+        self.desc_label.setMinimumHeight(38)
+        layout.addWidget(self.desc_label)
+        self.btn = secondary_button(action_text)
+        self.btn.clicked.connect(callback)
+        layout.addWidget(self.btn)
+        self.setStyleSheet(
+            "QFrame#suggestionCard { background: #ffffff; border: 1px solid #e5e5ea; border-radius: 14px; }"
+            "QFrame#suggestionCard:hover { border-color: #b9d9ff; background: #fbfdff; }"
+        )
+
+    def set_badge(self, text: str, kind: str = "accent") -> None:
+        self.badge.label.setText(text)
+        self.badge.setProperty("kind", kind)
+        self.badge.style().unpolish(self.badge)
+        self.badge.style().polish(self.badge)
 
 
 class WizardPage(QWidget):
@@ -216,6 +254,8 @@ class WizardPage(QWidget):
         self._apply_done = False
         self._verify_done = False
         self._verify_result: dict | None = None
+        self._result_rows: list[dict] = []
+        self._scheme_dedupe_mode = "same_playlist"
 
         root = vbox(self, (28, 10, 28, 14), 10)
         root.addLayout(page_header("开始整理", "把「我喜欢的音乐」整理成你自己的歌单，一步一步来。"))
@@ -235,11 +275,14 @@ class WizardPage(QWidget):
         self.footer_hint = make_label("", "muted")
         self.footer_hint.setWordWrap(False)
         self.back_btn = secondary_button("上一步")
+        theme.apply_button_icon(self.back_btn, "arrow-left", theme.TEXT)
         self.back_btn.clicked.connect(self._go_back)
         self.cancel_btn = danger_button("停止任务")
-        self.cancel_btn.clicked.connect(self._cancel_job)
         self.cancel_btn.setVisible(False)
+        self.cancel_btn.clicked.connect(self._cancel_job)
         self.next_btn = primary_button("下一步")
+        theme.apply_button_icon(self.next_btn, "arrow-right", "#ffffff")
+        self.next_btn.setLayoutDirection(Qt.LayoutDirection.RightToLeft)
         self.next_btn.clicked.connect(self._go_next)
         footer.addWidget(self.footer_hint, 1)
         footer.addWidget(self.cancel_btn)
@@ -255,13 +298,17 @@ class WizardPage(QWidget):
         self.job_timer.setInterval(300)
         self.job_timer.timeout.connect(self._poll_job)
         self.job_timer.start()
+        self._filter_debounce = QTimer(self)
+        self._filter_debounce.setSingleShot(True)
+        self._filter_debounce.setInterval(80)
+        self._filter_debounce.timeout.connect(self._apply_filter_preview)
 
         self._reset_platform_state()
         self._refresh_status_async()
 
     def shutdown(self) -> None:
         """窗口关闭前停掉所有定时器、保存方案，并请求取消当前后台任务与扫码登录。"""
-        for name in ("login_timer", "job_timer"):
+        for name in ("login_timer", "job_timer", "_filter_debounce"):
             timer = getattr(self, name, None)
             if timer is not None:
                 try:
@@ -295,6 +342,15 @@ class WizardPage(QWidget):
     def _reset_platform_state(self) -> None:
         self.taxonomy = self.state.get_taxonomy()
         self.schemes = self.state.get_schemes(self.platform)
+        self._scheme_dedupe_mode = (
+            "primary_only" if self.schemes and any(s.get("dedupe_mode") == "primary_only" for s in self.schemes)
+            else "same_playlist"
+        )
+        if hasattr(self, "multi_playlist_check"):
+            self.multi_playlist_check.blockSignals(True)
+            self.multi_playlist_check.setChecked(self._scheme_dedupe_mode == "same_playlist")
+            self.multi_playlist_check.blockSignals(False)
+            self._on_multi_playlist_toggled(self.multi_playlist_check.isChecked())
         self.current_filter = empty_filter()
         self.playlists = []
         self.previews = []
@@ -307,6 +363,8 @@ class WizardPage(QWidget):
         self._apply_done = False
         self._verify_done = False
         self._verify_result = None
+        self._result_rows = []
+        self._scheme_dedupe_mode = "same_playlist"
         self._reload_data(update_editor=True)
         # 批量默认参数
         self.batch_spin.setValue(50 if self.platform == "qq" else 100)
@@ -365,11 +423,15 @@ class WizardPage(QWidget):
             self._reload_data(update_editor=True)
             if self.data.get("has_liked") and not self.data.get("has_classified") and not self.job_active:
                 self._start_state_job("classify", {}, self.sync_log, self._on_classify_done, self.footer_hint)
+            self.current_filter = self.filter_editor.get_filter() if hasattr(self, "filter_editor") else self.current_filter
             self._update_hit_preview()
+            self._refresh_suggestion_cards()
         elif index == 3:
             self._reload_data(update_editor=True)
             if not self.schemes and filter_enabled(self.current_filter):
-                self.schemes = [normalize_scheme(schemes_mod.new_scheme("", "new", "", copy.deepcopy(self.current_filter)))]
+                ns = normalize_scheme(schemes_mod.new_scheme("", "new", "", copy.deepcopy(self.current_filter)))
+                ns["dedupe_mode"] = self._dedupe_mode()
+                self.schemes = [ns]
             self._render_schemes()
             self._load_playlists_async()
         elif index == 4:
@@ -462,7 +524,7 @@ class WizardPage(QWidget):
                 hint = "确认预览后点击「开始同步」，完成即可继续。"
         elif step == 5:
             can_next = self._verify_done and not self.job_active
-            hint = "核对完成，点击「完成」前往歌单管理。" if can_next else ("正在核对歌单数量…" if self.job_active else "点击「核对歌单数量」检查结果。")
+            hint = "核对完成，点击「完成」前往歌单管理。" if can_next else ("正在核对歌单数量…" if self.job_active else "点击「重新核对」检查歌单数量；也可以点「再整理一批」。")
         self.footer_hint.setText(hint)
         if step == 5:
             self.next_btn.setText("完成")
@@ -560,6 +622,7 @@ class WizardPage(QWidget):
         hint = make_label("• 登录凭证只保存在本机数据目录\n• 不会读取密码，也不会向第三方上传\n• 登录成功后即可在桌面窗口内继续操作", "tinyMuted", wrap=True)
         btns = hbox()
         self.login_btn = primary_button("扫码登录")
+        theme.apply_button_icon(self.login_btn, "message-circle", "#ffffff")
         self.login_btn.clicked.connect(self._start_login)
         self.cancel_login_btn = secondary_button("取消登录")
         self.cancel_login_btn.clicked.connect(self._cancel_login)
@@ -710,25 +773,35 @@ class WizardPage(QWidget):
     def _build_sync_step(self) -> QWidget:
         page = QWidget()
         layout = vbox(page, (0, 0, 0, 0), 14)
+        metrics = hbox()
+        metrics.setSpacing(12)
+        self.liked_card = StatCard("我喜欢的音乐", "—", "等待同步或导入", accent=True)
+        self.classified_card = StatCard("已分类", "—", "含多标签歌曲 0 首")
+        self.review_card = StatCard("待复核", "—", "低置信度建议人工确认")
+        self.liked_count_label = self.liked_card.value_label
+        metrics.addWidget(self.liked_card, 1)
+        metrics.addWidget(self.classified_card, 1)
+        metrics.addWidget(self.review_card, 1)
+        layout.addLayout(metrics)
+
         card = make_card()
-        c = hbox(card, (24, 20, 24, 20), 18)
+        c = hbox(card, (22, 18, 22, 18), 16)
         left = QVBoxLayout()
-        left.setSpacing(2)
-        left.addWidget(make_label("我喜欢的音乐", "muted"))
-        self.liked_count_label = make_label("—", "bigNumber")
+        left.setSpacing(3)
+        left.addWidget(make_label("同步或导入「我喜欢的音乐」", "cardTitle"))
         self.sync_meta_label = make_label("还没有同步数据", "muted", wrap=True)
-        left.addWidget(self.liked_count_label)
         left.addWidget(self.sync_meta_label)
         c.addLayout(left, 1)
         btn_col = QVBoxLayout()
         btn_col.setSpacing(8)
         self.sync_btn = primary_button("拉取最新我喜欢")
+        theme.apply_button_icon(self.sync_btn, "refresh", "#ffffff")
         self.sync_btn.clicked.connect(self._start_sync)
         self.import_btn = secondary_button("导入 CSV")
+        theme.apply_button_icon(self.import_btn, "cloud-download", theme.TEXT)
         self.import_btn.clicked.connect(self._import_csv)
         btn_col.addWidget(self.sync_btn)
         btn_col.addWidget(self.import_btn)
-        btn_col.addStretch(1)
         c.addLayout(btn_col)
         layout.addWidget(card)
 
@@ -743,7 +816,7 @@ class WizardPage(QWidget):
         il.addWidget(make_label("说明", "cardTitle"))
         il.addWidget(make_label(
             "拉取只会读取当前账号的「我喜欢的音乐」并保存本地快照，不会修改歌单或喜欢状态。"
-            "首次拉取或歌曲有增减时，会自动按分类规则（旧 11 类 + 新大类/小类）分类。", "muted", wrap=True))
+            "首次拉取或歌曲有增减时，会自动按分类规则（v3 多标签）分类；旧数据首次读取会先备份再迁移。", "muted", wrap=True))
         layout.addWidget(info)
 
         log_card = make_card()
@@ -751,7 +824,7 @@ class WizardPage(QWidget):
         ll.addWidget(make_label("同步日志", "cardTitle"))
         self.sync_log = QPlainTextEdit()
         self.sync_log.setReadOnly(True)
-        self.sync_log.setMinimumHeight(130)
+        self.sync_log.setMinimumHeight(110)
         self.sync_log.setPlaceholderText("点击「拉取最新我喜欢」开始；日志会显示在这里。")
         ll.addWidget(self.sync_log)
         layout.addWidget(log_card, 1)
@@ -763,17 +836,36 @@ class WizardPage(QWidget):
         updates = data.get("updates") or {}
         has_liked = bool(data.get("has_liked"))
         total = int(data.get("total", 0) or 0) if has_liked else 0
+        rows = list(data.get("rows") or [])
         self.liked_count_label.setText(str(total) if has_liked else "—")
         if has_liked:
             src = "导入 CSV" if meta.get("source") == "import" else "账号同步"
             when = meta.get("exported_at") or "未知时间"
             classified = "已分类" if data.get("has_classified") else "尚未分类"
+            self.liked_card.caption_label.setText(f"{when} · {src}")
             self.sync_meta_label.setText(f"上次同步：{when} · {src} · {classified}")
+            classified_n = sum(1 for r in rows if row_labels(r, self.taxonomy)) if data.get("has_classified") else 0
+            multi_n = sum(1 for r in rows if len(row_labels(r, self.taxonomy)) > 1) if data.get("has_classified") else 0
+            self.classified_card.set_value(
+                str(classified_n) if data.get("has_classified") else "—",
+                f"占全部 {round(classified_n * 100 / total, 1) if total and classified_n else 0}% · 多标签 {multi_n} 首"
+                if data.get("has_classified") else "分类后可查看标签分布",
+            )
+            pending_n = int(data.get("pending_count", 0) or 0)
+            self.review_card.set_value(
+                str(pending_n) if data.get("has_classified") else "—",
+                "置信度偏低，最后一步可逐首核对" if pending_n else ("全部达到可信阈值" if data.get("has_classified") else "分类后可查看"),
+            )
             added = int(updates.get("added", 0) or 0)
             removed = int(updates.get("removed", 0) or 0)
             self.sync_updates_label.setText(f"与上次快照相比：新增 {added} 首，减少 {removed} 首。同步后会在第 3 步按新分类整理。")
+            if data.get("taxonomy_needs_sync"):
+                self.sync_updates_label.setText(self.sync_updates_label.text() + " 当前自定义分类树需要同步到 v3（设置页可处理）。")
             self.sync_banner.setObjectName("banner")
         else:
+            self.liked_card.caption_label.setText("等待同步或导入")
+            self.classified_card.set_value("—", "分类后可查看标签分布")
+            self.review_card.set_value("—", "分类后可查看")
             self.sync_meta_label.setText("还没有同步数据。点击右侧按钮拉取，或导入已有 CSV。")
             self.sync_updates_label.setText("同步后这里会显示歌曲数量变化。")
             self.sync_banner.setObjectName("softCard")
@@ -834,45 +926,79 @@ class WizardPage(QWidget):
     # =====================================================================
     def _build_filter_step(self) -> QWidget:
         page = QWidget()
-        outer = QVBoxLayout(page)
+        outer = QHBoxLayout(page)
         outer.setContentsMargins(0, 0, 0, 0)
-        outer.setSpacing(10)
+        outer.setSpacing(14)
+
+        # 左栏：筛选条件（唯一滚动容器）
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        scroll.setMinimumWidth(440)
         holder = QWidget()
         holder.setObjectName("pageRoot")
-        layout = vbox(holder, (0, 0, 6, 10), 14)
+        layout = vbox(holder, (0, 0, 8, 10), 12)
         banner = _make_banner_frame("banner")
-        bl = vbox(banner, (16, 11, 16, 11), 0)
-        bl.addWidget(make_label("三个条件都是可选项：直接点子项就会自动勾选对应开关；同一类多选为“或”，不同类之间为“且”。", "muted", wrap=True))
+        bl = vbox(banner, (14, 10, 14, 10), 0)
+        bl.addWidget(make_label("三个维度都是可选项：在左侧选流派 / 歌手 / 上线时间，右侧实时显示命中歌曲。", "muted", wrap=True))
         layout.addWidget(banner)
         self.filter_editor = FilterEditorWidget(self.taxonomy, self.rows, self.current_filter)
         self.filter_editor.changed.connect(self._on_filter_changed)
+        self.filter_editor.validity_changed.connect(lambda _ok: self._update_footer())
         layout.addWidget(self.filter_editor)
         layout.addStretch(1)
         scroll.setWidget(holder)
-        outer.addWidget(scroll, 1)
+        self.filter_scroll = scroll
+        outer.addWidget(scroll, 52)
 
-        hit_card = make_card()
-        hl = hbox(hit_card, (20, 14, 20, 14), 14)
-        left = QVBoxLayout()
-        left.setSpacing(1)
-        left.addWidget(make_label("实时预览", "muted"))
+        # 右栏：常驻实时结果
+        result_card = make_card()
+        self.result_card = result_card
+        rl = vbox(result_card, (16, 14, 16, 14), 8)
+        head = QHBoxLayout()
+        head.setSpacing(8)
+        hleft = QVBoxLayout()
+        hleft.setSpacing(1)
+        hleft.addWidget(make_label("实时预览", "muted"))
         self.hit_label = make_label("命中 0 首", "metricNumber")
         self.hit_caption = make_label("勾选至少一个条件后即可继续。", "tinyMuted", wrap=True)
-        left.addWidget(self.hit_label)
-        left.addWidget(self.hit_caption)
-        hl.addLayout(left, 1)
-        self.view_hit_btn = secondary_button("查看命中歌曲")
+        hleft.addWidget(self.hit_label)
+        hleft.addWidget(self.hit_caption)
+        head.addLayout(hleft, 1)
+        rl.addLayout(head)
+
+        self.result_list_host = QWidget()
+        self.result_list_layout = QVBoxLayout(self.result_list_host)
+        self.result_list_layout.setContentsMargins(0, 2, 0, 2)
+        self.result_list_layout.setSpacing(6)
+        rl.addWidget(self.result_list_host, 1)
+
+        rfoot = hbox()
+        self.result_foot_hint = make_label("", "tinyMuted")
+        rfoot.addWidget(self.result_foot_hint, 1)
+        self.view_hit_btn = secondary_button("查看全部")
         self.view_hit_btn.clicked.connect(self._view_hit_songs)
         self.view_hit_btn.setEnabled(False)
-        hl.addWidget(self.view_hit_btn)
-        outer.addWidget(hit_card)
+        rfoot.addWidget(self.view_hit_btn)
+        rl.addLayout(rfoot)
+        outer.addWidget(result_card, 48)
+        self._refresh_result_preview([])
         return page
 
     def _on_filter_changed(self) -> None:
+        if getattr(self, "_loading_filter", False):
+            return
         self.current_filter = self.filter_editor.get_filter()
+        self._update_footer()
+        if hasattr(self, "_filter_debounce"):
+            self._filter_debounce.start()
+        else:
+            self._apply_filter_preview()
+
+    def _apply_filter_preview(self) -> None:
+        if hasattr(self, "filter_editor") and self.filter_editor is not None:
+            self.current_filter = self.filter_editor.get_filter()
         self._update_hit_preview()
         self._update_footer()
 
@@ -892,6 +1018,97 @@ class WizardPage(QWidget):
         else:
             self.hit_caption.setText(f"当前共有 {total} 首；没有歌曲符合当前条件，请放宽条件。")
             self.view_hit_btn.setEnabled(False)
+        self._refresh_result_preview(matched if enabled else [])
+
+    def _refresh_result_preview(self, matched: list[dict] | None = None) -> None:
+        if not hasattr(self, "result_list_layout"):
+            return
+        if matched is None:
+            enabled = filter_enabled(self.current_filter)
+            matched = filter_rows(self.rows, self.current_filter, self.taxonomy) if enabled else []
+        while self.result_list_layout.count():
+            item = self.result_list_layout.takeAt(0)
+            w = item.widget()
+            if w is not None:
+                w.hide()
+                w.setParent(None)
+                w.deleteLater()
+        if not matched:
+            hint = (make_label("勾选条件后，这里会实时列出前 8 首命中歌曲，可直接改分类。", "muted", wrap=True)
+                    if not filter_enabled(self.current_filter)
+                    else make_label("没有命中歌曲，试试放宽条件或清空部分标签。", "muted", wrap=True))
+            hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            hint.setMinimumHeight(160)
+            self.result_list_layout.addWidget(hint)
+            self.result_foot_hint.setText("")
+            return
+        shown = matched[:8]
+        for row in shown:
+            try:
+                idx = next(i for i, r0 in enumerate(self.rows) if r0 is row)
+            except StopIteration:
+                try:
+                    idx = self.rows.index(row)
+                except ValueError:
+                    idx = -1
+            self.result_list_layout.addWidget(self._make_result_row(row, idx))
+        self.result_list_layout.addStretch(1)
+        if len(matched) > 8:
+            self.result_foot_hint.setText(f"仅显示前 8 首，共 {len(matched)} 首；点「查看全部」看完整列表。")
+        else:
+            self.result_foot_hint.setText(f"共 {len(matched)} 首，已全部显示。")
+
+    def _make_result_row(self, row: dict, index: int) -> QFrame:
+        box = QFrame()
+        box.setObjectName("resultRow")
+        box.setFixedHeight(54)
+        hl = hbox(box, (10, 6, 10, 6), 8)
+        info = QVBoxLayout()
+        info.setSpacing(0)
+        title = ElidedLabel(row.get("歌名", "") or "（未知歌名）")
+        title.setStyleSheet(f"color: {theme.TEXT}; font-size: 10pt; font-weight: 600; background: transparent;")
+        meta = ElidedLabel(" · ".join([x for x in [row.get("歌手", ""), row.get("专辑", "")] if x]) or "未知歌手")
+        meta.setStyleSheet(f"color: {theme.TEXT_TERTIARY}; font-size: 8.5pt; background: transparent;")
+        info.addWidget(title)
+        info.addWidget(meta)
+        hl.addLayout(info, 1)
+
+        labels = row_labels(row, self.taxonomy)
+        if labels:
+            first = labels[0]
+            chip = TagChip(first[1], kind="accent", primary=True)
+            hl.addWidget(chip, 0, Qt.AlignmentFlag.AlignVCenter)
+            if len(labels) > 1:
+                hl.addWidget(TagChip(f"+{len(labels) - 1}", "neutral"), 0, Qt.AlignmentFlag.AlignVCenter)
+        else:
+            hl.addWidget(TagChip("未分类", "warning"), 0, Qt.AlignmentFlag.AlignVCenter)
+        if str(row.get("待复核") or "").strip():
+            hl.addWidget(TagChip("待复核", "warning"), 0, Qt.AlignmentFlag.AlignVCenter)
+        edit_btn = ghost_button("改分类")
+        edit_btn.setFixedHeight(28)
+        edit_btn.setEnabled(index >= 0)
+        edit_btn.clicked.connect(lambda _=False, i=index: self._edit_song_labels(i))
+        hl.addWidget(edit_btn, 0, Qt.AlignmentFlag.AlignVCenter)
+        return box
+
+    def _edit_song_labels(self, index: int) -> None:
+        if index < 0 or index >= len(self.rows):
+            return
+        row = self.rows[index]
+        try:
+            dlg = LabelEditorDialog(self.taxonomy, row_labels(row, self.taxonomy),
+                                    row.get("歌名", ""), self)
+            if not dlg.exec():
+                return
+            labels = dlg.result_labels()
+            if not labels:
+                return
+            self.state.set_song_labels(self.platform, [index], labels, primary=labels[0])
+            self._reload_data(update_editor=True)
+            self._apply_filter_preview()
+            Toast.show_message(self, "已更新分类标签", "success")
+        except Exception as e:  # noqa: BLE001
+            QMessageBox.warning(self, "修改分类失败", str(e))
 
     def _view_hit_songs(self) -> None:
         rows = filter_rows(self.rows, self.current_filter, self.taxonomy)
@@ -908,31 +1125,85 @@ class WizardPage(QWidget):
         outer.setContentsMargins(0, 0, 0, 0)
         outer.setSpacing(10)
         top_card = make_card()
-        tl = vbox(top_card, (18, 14, 18, 12), 10)
+        tl = vbox(top_card, (18, 14, 18, 14), 10)
         row1 = hbox()
         desc = QVBoxLayout()
         desc.setSpacing(2)
         desc.addWidget(make_label("把筛选结果变成歌单", "cardTitle"))
-        desc.addWidget(make_label("每个歌单自己命名；可选「新建歌单」「使用已有歌单（保留旧名）」或「跳过」。方案会保存，刷新后仍在。", "muted", wrap=True))
+        desc.addWidget(make_label("每个歌单自己命名；可新建、追加到已有歌单（保留旧名）或跳过。方案会自动保存，刷新后仍在。", "muted", wrap=True))
         row1.addLayout(desc, 1)
-        self.add_scheme_btn = primary_button("＋ 添加歌单方案")
+        self.add_scheme_btn = primary_button("添加歌单方案")
+        theme.apply_button_icon(self.add_scheme_btn, "plus", "#ffffff")
         self.add_scheme_btn.clicked.connect(self._add_scheme_from_current)
         row1.addWidget(self.add_scheme_btn, 0, Qt.AlignmentFlag.AlignTop)
         tl.addLayout(row1)
-        row2 = hbox()
-        row2.addWidget(make_label("快捷模板：", "muted"))
-        self.tpl_small_btn = secondary_button("按小类拆分")
-        self.tpl_small_btn.clicked.connect(self._template_by_small)
-        self.tpl_artist_btn = secondary_button("按歌手拆分")
-        self.tpl_artist_btn.clicked.connect(self._template_by_artist)
-        self.tpl_time_btn = secondary_button("按时间段拆分")
-        self.tpl_time_btn.clicked.connect(self._template_by_time)
+
+        gen_row = hbox()
+        gen_row.setSpacing(10)
+        gen_row.addWidget(make_label("生成方式", "muted"))
+        self.gen_mode_tabs = SlidingPill([("template", "快捷模板"), ("current", "按当前筛选")])
+        self.gen_mode_tabs.setFixedWidth(260)
+        self.gen_mode_tabs.setFixedHeight(36)
+        self.gen_mode_tabs.changed.connect(self._on_gen_mode_changed)
+        gen_row.addWidget(self.gen_mode_tabs)
+        self.gen_mode_caption = make_label("选择一个模板批量生成多个歌单方案，再逐个改名。", "tinyMuted")
+        gen_row.addWidget(self.gen_mode_caption, 1)
         self.refresh_pl_btn = ghost_button("刷新账号歌单")
+        theme.apply_button_icon(self.refresh_pl_btn, "refresh", theme.ACCENT, 16)
         self.refresh_pl_btn.clicked.connect(self._load_playlists_async)
-        for b in (self.tpl_small_btn, self.tpl_artist_btn, self.tpl_time_btn, self.refresh_pl_btn):
-            row2.addWidget(b)
-        row2.addStretch(1)
-        tl.addLayout(row2)
+        gen_row.addWidget(self.refresh_pl_btn)
+        tl.addLayout(gen_row)
+
+        self.gen_stack = QStackedWidget()
+        # 页 0：快捷模板建议卡片
+        tpl_page = QWidget()
+        tpl_layout = hbox(tpl_page, (0, 0, 0, 0), 10)
+        self.card_small = SuggestionCard(
+            "按小类拆分", "把当前勾选的流派小类拆成独立歌单；勾选大类会自动展开其下全部小类。",
+            "可生成 0 个", "按小类拆分", self._template_by_small)
+        self.card_artist = SuggestionCard(
+            "按歌手拆分", "把当前选中的主歌手每人拆成一张歌单，适合同一位歌手的精选整理。",
+            "可生成 0 个", "按歌手拆分", self._template_by_artist)
+        self.card_time = SuggestionCard(
+            "按时间段拆分", "按年代/自定义起止年份拆分，适合做「2010s 华语」「经典老歌」类歌单。",
+            "可生成 0 个", "按时间段拆分", self._template_by_time)
+        self.tpl_small_btn = self.card_small.btn
+        self.tpl_artist_btn = self.card_artist.btn
+        self.tpl_time_btn = self.card_time.btn
+        for card in (self.card_small, self.card_artist, self.card_time):
+            tpl_layout.addWidget(card, 1)
+        self.gen_stack.addWidget(tpl_page)
+
+        # 页 1：按当前筛选
+        cur_page = QFrame()
+        cur_page.setObjectName("softCard")
+        cl = hbox(cur_page, (16, 14, 16, 14), 12)
+        cleft = QVBoxLayout()
+        cleft.setSpacing(3)
+        cleft.addWidget(make_label("按当前筛选条件", "cardTitle"))
+        self.current_filter_label = make_label("还没有筛选条件", "muted", wrap=True)
+        cleft.addWidget(self.current_filter_label)
+        cl.addLayout(cleft, 1)
+        self.add_current_btn = primary_button("添加为歌单方案")
+        theme.apply_button_icon(self.add_current_btn, "plus", "#ffffff")
+        self.add_current_btn.clicked.connect(self._add_scheme_from_current)
+        cl.addWidget(self.add_current_btn)
+        self.gen_stack.addWidget(cur_page)
+        tl.addWidget(self.gen_stack)
+
+        multi_row = hbox()
+        multi_row.setSpacing(8)
+        self.multi_playlist_check = QCheckBox("允许同一首歌进入多个歌单（各歌单内去重）")
+        self.multi_playlist_check.setChecked(True)
+        self.multi_playlist_check.setToolTip(
+            "开启：多标签歌曲可以进入多个不同歌单，但同一歌单内不会重复；\n"
+            "关闭：每首歌只按主分类归入第一个命中的歌单。")
+        self.multi_playlist_check.toggled.connect(self._on_multi_playlist_toggled)
+        self.multi_playlist_hint = make_label("", "tinyMuted", wrap=True)
+        multi_row.addWidget(self.multi_playlist_check)
+        multi_row.addWidget(self.multi_playlist_hint, 1)
+        tl.addLayout(multi_row)
+
         self.scheme_status_label = make_label("", "tinyMuted", wrap=True)
         tl.addWidget(self.scheme_status_label)
         outer.addWidget(top_card)
@@ -940,13 +1211,87 @@ class WizardPage(QWidget):
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.scheme_holder = QWidget()
         self.scheme_holder.setObjectName("pageRoot")
         self.scheme_layout = vbox(self.scheme_holder, (0, 0, 6, 12), 12)
         scroll.setWidget(self.scheme_holder)
         self.scheme_scroll = scroll
         outer.addWidget(scroll, 1)
+        self._on_multi_playlist_toggled(True)
+        self._refresh_suggestion_cards()
         return page
+
+    def _on_gen_mode_changed(self, key: str) -> None:
+        idx = 1 if key == "current" else 0
+        if hasattr(self, "gen_stack"):
+            self.gen_stack.setCurrentIndex(idx)
+        if hasattr(self, "gen_mode_caption"):
+            self.gen_mode_caption.setText(
+                "按当前筛选条件直接生成 1 个歌单方案。" if idx else "选择一个模板批量生成多个歌单方案，再逐个改名。")
+            if idx:
+                self._refresh_suggestion_cards()
+
+    def _dedupe_mode(self) -> str:
+        return "same_playlist" if self.multi_playlist_check.isChecked() else "primary_only"
+
+    def _on_multi_playlist_toggled(self, checked: bool) -> None:
+        self._scheme_dedupe_mode = "primary_only" if not checked else "same_playlist"
+        if hasattr(self, "multi_playlist_hint"):
+            self.multi_playlist_hint.setText(
+                "已开启：一首多标签歌曲可进入多个不同歌单，各歌单内自动去重。"
+                if checked else "已关闭：每首歌只按主分类归入第一个命中的歌单。")
+        for card in getattr(self, "_scheme_cards", []):
+            card.scheme["dedupe_mode"] = self._scheme_dedupe_mode
+            try:
+                card.refresh_info()
+            except Exception:
+                pass
+        for s in getattr(self, "schemes", []):
+            if isinstance(s, dict):
+                s["dedupe_mode"] = self._scheme_dedupe_mode
+        if getattr(self, "current_step", -1) == 3 and not getattr(self, "_loading_schemes", False):
+            self._update_footer()
+
+    def _suggestion_counts(self) -> tuple[int, int, int]:
+        f = self.current_filter or empty_filter()
+        smalls: list[str] = []
+        if f.get("genres", {}).get("enabled"):
+            for s in f["genres"].get("small") or []:
+                if s not in smalls:
+                    smalls.append(s)
+            big_names = set(f["genres"].get("big") or [])
+            for big in self.taxonomy:
+                if big["name"] in big_names:
+                    for child in big.get("children") or []:
+                        if child not in smalls:
+                            smalls.append(child)
+        artists = list(f.get("artists", {}).get("names") or []) if f.get("artists", {}).get("enabled") else []
+        tf = f.get("time") or {}
+        time_n = 0
+        if tf.get("enabled"):
+            time_n = len(tf.get("periods") or [])
+            if tf.get("custom_start") is not None or tf.get("custom_end") is not None:
+                time_n += 1
+        return len(smalls), len(artists), time_n
+
+    def _refresh_suggestion_cards(self) -> None:
+        if not hasattr(self, "card_small"):
+            return
+        ns, na, nt = self._suggestion_counts()
+        for card, n, empty_desc in (
+            (self.card_small, ns, "当前未勾选流派；先到第 3 步选一个大类或小类。"),
+            (self.card_artist, na, "当前未勾选歌手；先到第 3 步选择歌手。"),
+            (self.card_time, nt, "当前未勾选上线时间；先到第 3 步选择时间段或自定义年份。"),
+        ):
+            card.set_badge(f"可生成 {n} 个" if n else "未选择条件", "accent" if n else "neutral")
+            card.btn.setEnabled(True)
+        if hasattr(self, "current_filter_label"):
+            enabled = filter_enabled(self.current_filter)
+            self.current_filter_label.setText(
+                (f"命中 {len(filter_rows(self.rows, self.current_filter, self.taxonomy))} 首 · "
+                 f"{schemes_mod.summarize_filter(self.current_filter)}")
+                if enabled else "还没有筛选条件：可先点「添加歌单方案」空白新建，或切回「快捷模板」。")
 
     def _scheme_save_path(self):
         return self.state.paths(self.platform)["schemes"]
@@ -960,8 +1305,13 @@ class WizardPage(QWidget):
 
     def _collect_schemes(self) -> list[dict]:
         if self._scheme_cards:
-            return [card.get_scheme() for card in self._scheme_cards]
-        return [normalize_scheme(s) for s in self.schemes]
+            out = [card.get_scheme() for card in self._scheme_cards]
+        else:
+            out = [normalize_scheme(s) for s in self.schemes]
+        mode = getattr(self, "_scheme_dedupe_mode", "same_playlist")
+        for s in out:
+            s["dedupe_mode"] = mode
+        return out
 
     def _render_schemes(self) -> None:
         _clear_layout(self.scheme_layout)
@@ -980,6 +1330,7 @@ class WizardPage(QWidget):
             self.scheme_layout.addWidget(card)
         self.scheme_layout.addStretch(1)
         self.schemes = self._collect_schemes()
+        self._refresh_suggestion_cards()
         self._update_footer()
 
     def _refresh_cards(self) -> None:
@@ -1022,9 +1373,9 @@ class WizardPage(QWidget):
         if not filter_enabled(self.current_filter):
             QMessageBox.information(self, "还没有筛选条件", "请先回到第 3 步勾选至少一个条件，或使用下方快捷模板。")
             return
-        self.schemes = self._collect_schemes() + [
-            normalize_scheme(schemes_mod.new_scheme("", "new", "", copy.deepcopy(self.current_filter)))
-        ]
+        new_scheme = normalize_scheme(schemes_mod.new_scheme("", "new", "", copy.deepcopy(self.current_filter)))
+        new_scheme["dedupe_mode"] = self._dedupe_mode()
+        self.schemes = self._collect_schemes() + [new_scheme]
         self._render_schemes()
         self._save_schemes_now()
         QTimer.singleShot(50, lambda: self.scheme_scroll.verticalScrollBar().setValue(self.scheme_scroll.verticalScrollBar().maximum()))
@@ -1032,7 +1383,18 @@ class WizardPage(QWidget):
     def _append_schemes(self, new_schemes: list[dict]) -> None:
         if not new_schemes:
             return
-        self.schemes = self._collect_schemes() + [normalize_scheme(s) for s in new_schemes]
+        # 若是从第 3 步自动带过来的唯一空白方案，用模板生成时自动移除，避免重复
+        existing = self._collect_schemes()
+        if (len(existing) == 1 and not str(existing[0].get("name") or "").strip()
+                and existing[0].get("target") != "skip"):
+            existing = []
+        mode = self._dedupe_mode()
+        added = []
+        for raw in new_schemes:
+            ns = normalize_scheme(raw)
+            ns["dedupe_mode"] = mode
+            added.append(ns)
+        self.schemes = existing + added
         self._render_schemes()
         self._save_schemes_now()
         self.scheme_status_label.setText(f"已生成 {len(new_schemes)} 个方案；歌单名称和筛选条件都可以继续修改。")
@@ -1136,22 +1498,33 @@ class WizardPage(QWidget):
         outer.setContentsMargins(0, 0, 0, 0)
         outer.setSpacing(10)
         top_card = make_card()
-        tl = vbox(top_card, (20, 14, 20, 14), 8)
+        tl = vbox(top_card, (20, 14, 20, 14), 10)
         row = hbox()
         left = QVBoxLayout()
         left.setSpacing(2)
         self.preview_summary_label = make_label("正在准备预览…", "sectionTitle")
-        self.preview_caption = make_label("", "muted", wrap=True)
         left.addWidget(self.preview_summary_label)
-        left.addWidget(self.preview_caption)
         row.addLayout(left, 1)
         self.preview_again_btn = secondary_button("重新预览")
+        theme.apply_button_icon(self.preview_again_btn, "refresh", theme.TEXT, 16)
         self.preview_again_btn.clicked.connect(lambda: self._generate_preview())
-        self.advanced_btn = ghost_button("高级设置 ▾")
+        self.advanced_btn = ghost_button("高级设置")
+        theme.apply_button_icon(self.advanced_btn, "settings", theme.ACCENT, 16)
         self.advanced_btn.clicked.connect(self._toggle_advanced)
         row.addWidget(self.preview_again_btn)
         row.addWidget(self.advanced_btn)
         tl.addLayout(row)
+        stats_row = hbox()
+        stats_row.setSpacing(10)
+        self.preview_schemes_card = StatCard("歌单方案", "0", "已勾选可执行方案", accent=True)
+        self.preview_songs_card = StatCard("将新增歌曲", "0", "自动跳过歌单内已存在曲目")
+        self.preview_dup_card = StatCard("跨歌单重复", "0", "同一首歌进入多个歌单")
+        stats_row.addWidget(self.preview_schemes_card, 1)
+        stats_row.addWidget(self.preview_songs_card, 1)
+        stats_row.addWidget(self.preview_dup_card, 1)
+        tl.addLayout(stats_row)
+        self.preview_caption = make_label("", "muted", wrap=True)
+        tl.addWidget(self.preview_caption)
         self.advanced_frame = QFrame()
         self.advanced_frame.setObjectName("softCard")
         al = hbox(self.advanced_frame, (14, 10, 14, 10), 10)
@@ -1180,50 +1553,50 @@ class WizardPage(QWidget):
         outer.addWidget(top_card)
 
         table_card = make_card()
-        tcl = vbox(table_card, (14, 10, 14, 10), 6)
+        tcl = vbox(table_card, (12, 8, 12, 8), 4)
         self.preview_table = QTableWidget()
         configure_table(self.preview_table, [
             "执行", "歌单名称", "目标", "筛选条件", "命中", "已在歌单", "待新增", "当前数量", "预计总数", "状态",
         ], stretch_col=3, checkable=True)
-        for col, w in ((0, 38), (1, 150), (2, 235), (3, 240), (4, 54), (5, 68), (6, 66), (7, 68), (8, 68), (9, 150)):
+        for col, w in ((0, 36), (1, 108), (2, 104), (3, 180), (4, 48), (5, 64), (6, 58), (7, 64), (8, 64), (9, 102)):
             self.preview_table.setColumnWidth(col, w)
         self.preview_table.horizontalHeader().setSectionResizeMode(3, QHeaderView.ResizeMode.Stretch)
-        self.preview_table.verticalHeader().setDefaultSectionSize(46)
+        self.preview_table.verticalHeader().setDefaultSectionSize(42)
+        self.preview_table.setMinimumHeight(210)
         self.preview_table.itemChanged.connect(self._on_preview_item_changed)
         self.preview_table.cellDoubleClicked.connect(self._on_preview_double_click)
         tcl.addWidget(self.preview_table)
         outer.addWidget(table_card, 1)
 
         bottom_card = make_card()
-        bcl = vbox(bottom_card, (16, 12, 16, 12), 8)
+        bcl = vbox(bottom_card, (16, 10, 16, 10), 6)
         log_head = hbox()
+        log_head.setSpacing(8)
         log_head.addWidget(make_label("同步日志", "cardTitle"))
         self.preview_status_label = make_label("", "muted")
         log_head.addWidget(self.preview_status_label, 1)
-        bcl.addLayout(log_head)
-        self.preview_log = QPlainTextEdit()
-        self.preview_log.setReadOnly(True)
-        self.preview_log.setFixedHeight(96)
-        self.preview_log.setPlaceholderText("确认预览并点击「开始同步」后，执行日志会显示在这里。")
-        bcl.addWidget(self.preview_log)
-        btn_row = hbox()
-        btn_row.addStretch(1)
         self.stop_btn = danger_button("停止任务")
         self.stop_btn.clicked.connect(self._cancel_job)
         self.stop_btn.setVisible(False)
         self.apply_btn = primary_button("开始同步")
+        theme.apply_button_icon(self.apply_btn, "play", "#ffffff", 16)
         self.apply_btn.clicked.connect(self._start_apply)
         self.apply_btn.setEnabled(False)
-        btn_row.addWidget(self.stop_btn)
-        btn_row.addWidget(self.apply_btn)
-        bcl.addLayout(btn_row)
+        log_head.addWidget(self.stop_btn)
+        log_head.addWidget(self.apply_btn)
+        bcl.addLayout(log_head)
+        self.preview_log = QPlainTextEdit()
+        self.preview_log.setReadOnly(True)
+        self.preview_log.setFixedHeight(56)
+        self.preview_log.setPlaceholderText("确认预览并点击「开始同步」后，执行日志会显示在这里。")
+        bcl.addWidget(self.preview_log)
         outer.addWidget(bottom_card)
         return page
 
     def _toggle_advanced(self) -> None:
         visible = not self.advanced_frame.isVisible()
         self.advanced_frame.setVisible(visible)
-        self.advanced_btn.setText("高级设置 ▴" if visible else "高级设置 ▾")
+        self.advanced_btn.setText("高级设置（收起）" if visible else "高级设置")
 
     def _enter_preview_step(self) -> None:
         self._apply_done = False
@@ -1339,7 +1712,7 @@ class WizardPage(QWidget):
             sitem.setForeground(QColor(color))
             sitem.setToolTip(p.get("note") or p.get("error") or "")
             self.preview_table.setItem(i, 9, sitem)
-            self.preview_table.setRowHeight(i, 46)
+            self.preview_table.setRowHeight(i, 42)
         self._filling_preview = False
         self._update_preview_summary()
 
@@ -1372,6 +1745,10 @@ class WizardPage(QWidget):
         if not self.previews:
             self.preview_summary_label.setText("没有可预览的歌单方案")
             self.preview_caption.setText("请回到上一步添加歌单方案。")
+            if hasattr(self, "preview_schemes_card"):
+                self.preview_schemes_card.set_value("0", "已勾选可执行方案")
+                self.preview_songs_card.set_value("0", "自动跳过歌单内已存在曲目")
+                self.preview_dup_card.set_value("0", "同一首歌进入多个歌单")
             self.apply_btn.setEnabled(False)
             return
         idxs = self._selected_preview_indices()
@@ -1379,9 +1756,17 @@ class WizardPage(QWidget):
         matched = sum(p.get("matched_count", 0) for p in sel)
         already = sum(p.get("already_count", 0) for p in sel)
         will = sum(p.get("will_add_count", 0) for p in sel)
+        dup_stats = cross_playlist_stats(sel)
+        dup_n = int(dup_stats.get("duplicate_songs", 0) or 0)
+        mode_note = "已开启多歌单（同一首歌可进入多个歌单）" if self._dedupe_mode() == "same_playlist" else "仅按主分类归入"
         self.preview_summary_label.setText(f"已选 {len(sel)} / {len(self.previews)} 个方案 · 本次待新增 {will} 首")
+        if hasattr(self, "preview_schemes_card"):
+            self.preview_schemes_card.set_value(str(len(sel)), f"共 {len(self.previews)} 个方案")
+            self.preview_songs_card.set_value(str(will), f"命中 {matched} 首 · 已在歌单 {already} 首")
+            self.preview_dup_card.set_value(str(dup_n), f"多占 {int(dup_stats.get('duplicate_extra', 0) or 0)} 个名额 · {mode_note}")
         self.preview_caption.setText(
-            f"命中 {matched} 首，已在歌单 {already} 首（自动跳过）；双击任意一行可查看命中歌曲。"
+            f"命中 {matched} 首，已在歌单 {already} 首（自动跳过）；跨歌单重复 {dup_n} 首。"
+            " 双击任意一行可查看命中歌曲。"
             + (" 同步完成后才能继续核对。" if not self._apply_done else " 已同步，可点击右下角继续。")
         )
         self.apply_btn.setEnabled(bool(sel) and not self.job_active and not self._preview_loading)
@@ -1475,14 +1860,28 @@ class WizardPage(QWidget):
         left = QVBoxLayout()
         left.setSpacing(3)
         left.addWidget(make_label("核对歌单数量", "sectionTitle"))
-        self.verify_summary_label = make_label("正在核对…", "bigNumber")
+        self.verify_summary_label = make_label("正在核对…", "statValue")
         self.verify_caption = make_label("", "muted", wrap=True)
         left.addWidget(self.verify_summary_label)
         left.addWidget(self.verify_caption)
         tl.addLayout(left, 1)
+        right_col = QVBoxLayout()
+        right_col.setSpacing(8)
         self.verify_btn = secondary_button("重新核对")
+        theme.apply_button_icon(self.verify_btn, "refresh", theme.TEXT, 16)
         self.verify_btn.clicked.connect(self._enter_verify_step)
-        tl.addWidget(self.verify_btn, 0, Qt.AlignmentFlag.AlignTop)
+        right_col.addWidget(self.verify_btn)
+        self.finish_btn = primary_button("完成，去歌单管理")
+        theme.apply_button_icon(self.finish_btn, "playlist", "#ffffff")
+        self.finish_btn.clicked.connect(self._finish_wizard)
+        self.finish_btn.setEnabled(False)
+        right_col.addWidget(self.finish_btn)
+        self.restart_btn = secondary_button("再整理一批")
+        theme.apply_button_icon(self.restart_btn, "plus", theme.TEXT, 16)
+        self.restart_btn.clicked.connect(self._restart_wizard)
+        right_col.addWidget(self.restart_btn)
+        right_col.addStretch(1)
+        tl.addLayout(right_col)
         outer.addWidget(top_card)
 
         table_card = make_card()
@@ -1518,6 +1917,8 @@ class WizardPage(QWidget):
             return
         self._verify_done = False
         self._verify_result = None
+        if hasattr(self, "finish_btn"):
+            self.finish_btn.setEnabled(False)
         self.verify_summary_label.setText("正在核对…")
         self.verify_caption.setText("正在读取账号歌单的最新曲目数量。")
         self._clear_verify_table()
@@ -1541,6 +1942,8 @@ class WizardPage(QWidget):
         result = job.get("result") or {}
         self._verify_result = result
         self._verify_done = True
+        if hasattr(self, "finish_btn"):
+            self.finish_btn.setEnabled(True)
         rows = result.get("rows") or []
         all_ok = bool(result.get("all_ok")) and bool(rows)
         self.verify_summary_label.setText("全部一致" if all_ok else ("没有可核对项" if not rows else "发现差异"))
@@ -1574,3 +1977,28 @@ class WizardPage(QWidget):
             self.verify_table.setRowHeight(i, 40)
         self._filling_verify = False
         self._update_footer()
+
+    # =====================================================================
+    # 第 6 步：完成入口
+    # =====================================================================
+    def _finish_wizard(self) -> None:
+        self.navigate_page.emit("playlist")
+
+    def _restart_wizard(self) -> None:
+        if self.job_active:
+            return
+        try:
+            self._save_schemes_now()
+        except Exception:
+            pass
+        self.schemes = []
+        self._scheme_cards = []
+        self.current_filter = empty_filter()
+        try:
+            self.state.save_schemes_for(self.platform, [])
+        except Exception:
+            pass
+        self._reload_data(update_editor=True)
+        self._render_schemes()
+        self._go_to(2)
+        Toast.show_message(self, "已清空本批条件，开始新一批整理", "info")

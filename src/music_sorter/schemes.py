@@ -7,6 +7,7 @@ from collections import Counter
 from pathlib import Path
 from typing import Callable
 
+from .labels import row_labels
 from .storage import now_text, read_json, song_key, write_json
 from .taxonomy import (
     PERIOD_LABELS, TIME_PERIODS, UNCLASSIFIED_BIG, load_taxonomy,
@@ -27,13 +28,15 @@ def empty_filter() -> dict:
 
 
 def new_scheme(name: str = "", target: str = "new", playlist_id: str = "",
-               filters: dict | None = None, enabled: bool = True) -> dict:
+               filters: dict | None = None, enabled: bool = True,
+               dedupe_mode: str = "same_playlist") -> dict:
     return {
         "id": uuid.uuid4().hex[:10],
         "name": (name or "").strip(),
         "target": target if target in ("new", "existing", "skip") else "new",
         "playlist_id": str(playlist_id or ""),
         "enabled": bool(enabled),
+        "dedupe_mode": dedupe_mode if dedupe_mode in ("same_playlist", "primary_only") else "same_playlist",
         "filters": copy.deepcopy(filters) if filters else empty_filter(),
     }
 
@@ -47,7 +50,22 @@ def normalize_filter(filters: dict | None) -> dict:
         if isinstance(raw, dict):
             base[key].update(raw)
     base["genres"]["big"] = [str(x) for x in (base["genres"].get("big") or []) if str(x).strip()]
-    base["genres"]["small"] = [str(x) for x in (base["genres"].get("small") or []) if str(x).strip()]
+    raw_smalls = [str(x) for x in (base["genres"].get("small") or []) if str(x).strip()]
+    migrated = list(base["genres"].get("migrated") or [])
+    # 旧方案选过「喊麦」：按 v3 迁移到 Phonk 与 Drift，并在摘要中提示
+    if "喊麦" in raw_smalls or "喊麦" in (base["genres"].get("big") or []):
+        raw_smalls = [("Phonk 与 Drift" if x == "喊麦" else x) for x in raw_smalls if x != "喊麦"]
+        if "Phonk 与 Drift" not in raw_smalls:
+            raw_smalls.append("Phonk 与 Drift")
+        base["genres"]["big"] = [x for x in base["genres"]["big"] if x != "喊麦"]
+        if "喊麦" not in migrated:
+            migrated.append("喊麦")
+    # 去重保序
+    seen = set()
+    base["genres"]["small"] = [x for x in raw_smalls if not (x in seen or seen.add(x))]
+    base["genres"].pop("migrated", None)
+    if migrated:
+        base["genres"]["migrated"] = migrated
     base["artists"]["names"] = [str(x) for x in (base["artists"].get("names") or []) if str(x).strip()]
     base["legacy"]["names"] = [str(x) for x in (base["legacy"].get("names") or []) if str(x).strip()]
     base["time"]["periods"] = [str(x) for x in (base["time"].get("periods") or []) if str(x) in PERIOD_LABELS]
@@ -69,6 +87,7 @@ def normalize_scheme(scheme: dict) -> dict:
         str(scheme.get("playlist_id") or ""),
         normalize_filter(scheme.get("filters")),
         bool(scheme.get("enabled", True)),
+        str(scheme.get("dedupe_mode") or "same_playlist"),
     )
     s["id"] = str(scheme.get("id") or s["id"])
     return s
@@ -120,12 +139,15 @@ def year_period(year: int | None) -> str:
     return "earlier"
 
 
-def _genre_match(row: dict, genres: dict, taxonomy: list[dict]) -> bool:
-    big, small = resolve_row_taxonomy(row, taxonomy)
-    if big in (genres.get("big") or []):
-        return True
-    if small in (genres.get("small") or []):
-        return True
+def _genre_match(row: dict, genres: dict, taxonomy: list[dict], primary_only: bool = False) -> bool:
+    labels = row_labels(row, taxonomy)
+    if primary_only:
+        labels = labels[:1]
+    bigs = set(genres.get("big") or [])
+    smalls = set(genres.get("small") or [])
+    for big, small in labels:
+        if big in bigs or small in smalls:
+            return True
     return False
 
 
@@ -162,13 +184,14 @@ def _time_match(row: dict, time_f: dict) -> bool:
     return False
 
 
-def match_row(row: dict, filters: dict | None, taxonomy: list[dict] | None = None) -> bool:
+def match_row(row: dict, filters: dict | None, taxonomy: list[dict] | None = None,
+              primary_only: bool = False) -> bool:
     f = normalize_filter(filters)
     tax = normalize_taxonomy(taxonomy) if taxonomy is not None else load_taxonomy()
     active = False
     if f["genres"]["enabled"]:
         active = True
-        if not _genre_match(row, f["genres"], tax):
+        if not _genre_match(row, f["genres"], tax, primary_only=primary_only):
             return False
     if f["artists"]["enabled"]:
         active = True
@@ -185,8 +208,16 @@ def match_row(row: dict, filters: dict | None, taxonomy: list[dict] | None = Non
     return active
 
 
-def filter_rows(rows: list[dict], filters: dict | None, taxonomy: list[dict] | None = None) -> list[dict]:
-    return [r for r in rows if match_row(r, filters, taxonomy)]
+def filter_rows(rows: list[dict], filters: dict | None, taxonomy: list[dict] | None = None,
+                primary_only: bool = False, exclude_keys: set[str] | None = None) -> list[dict]:
+    exclude = exclude_keys or set()
+    out = []
+    for r in rows:
+        if exclude and song_key(r) in exclude:
+            continue
+        if match_row(r, filters, taxonomy, primary_only=primary_only):
+            out.append(r)
+    return out
 
 
 def summarize_filter(filters: dict | None) -> str:
@@ -200,6 +231,8 @@ def summarize_filter(filters: dict | None) -> str:
             bits.append("大类：" + "、".join(bigs))
         if smalls:
             bits.append("小类：" + "、".join(smalls))
+        if f["genres"].get("migrated"):
+            bits.append("原「喊麦」已自动迁移为 Phonk 与 Drift")
         parts.append("流派（" + "；".join(bits) + "）" if bits else "流派（未选择）")
     if f["artists"]["enabled"]:
         names = f["artists"].get("names") or []
@@ -258,9 +291,12 @@ def playlist_key_set(rows: list[dict] | None) -> set[str]:
 
 def preview_scheme(rows: list[dict], scheme: dict, taxonomy: list[dict] | None = None,
                    playlists: list[dict] | None = None,
-                   existing_tracks: list[dict] | None = None) -> dict:
+                   existing_tracks: list[dict] | None = None,
+                   claimed_keys: set[str] | None = None) -> dict:
     s = normalize_scheme(scheme)
-    matched = filter_rows(rows, s["filters"], taxonomy)
+    primary_only = s.get("dedupe_mode") == "primary_only"
+    matched = filter_rows(rows, s["filters"], taxonomy, primary_only=primary_only,
+                          exclude_keys=claimed_keys if primary_only else None)
     error = validate_scheme(s)
     playlists = playlists or []
     entry = None
@@ -311,6 +347,7 @@ def preview_scheme(rows: list[dict], scheme: dict, taxonomy: list[dict] | None =
         "error": error,
         "summary": summarize_filter(s["filters"]),
         "enabled": bool(s.get("enabled", True)),
+        "dedupe_mode": s.get("dedupe_mode", "same_playlist"),
         "matched_count": len(matched),
         "will_add_count": len(will_add),
         "already_count": already_count,
@@ -327,6 +364,7 @@ def preview_schemes(rows: list[dict], schemes: list[dict], taxonomy: list[dict] 
                     existing_tracks_map: dict[str, list[dict]] | None = None) -> list[dict]:
     existing_tracks_map = existing_tracks_map or {}
     out = []
+    claimed: set[str] = set()
     for raw in schemes:
         s = normalize_scheme(raw)
         tracks = None
@@ -340,8 +378,35 @@ def preview_schemes(rows: list[dict], schemes: list[dict], taxonomy: list[dict] 
             pid = ""
         if pid and pid in existing_tracks_map:
             tracks = existing_tracks_map[pid]
-        out.append(preview_scheme(rows, s, taxonomy, playlists, tracks))
+        preview = preview_scheme(rows, s, taxonomy, playlists, tracks,
+                                 claimed_keys=claimed if s.get("dedupe_mode") == "primary_only" else None)
+        out.append(preview)
+        if s.get("dedupe_mode") == "primary_only" and s.get("enabled", True) and s.get("target") != "skip":
+            claimed.update(song_key(r) for r in preview.get("matched_rows") or [])
     return out
+
+
+def cross_playlist_stats(previews: list[dict]) -> dict:
+    """统计跨歌单重复：同一首歌进入多个不同启用歌单的情况。"""
+    counts: Counter[str] = Counter()
+    total_assignments = 0
+    for p in previews or []:
+        if not p or p.get("target") == "skip" or p.get("error") or not p.get("enabled", True):
+            continue
+        rows = p.get("will_add_rows")
+        if rows is None:
+            rows = p.get("matched_rows") or []
+        keys = {song_key(r) for r in rows}
+        total_assignments += len(keys)
+        for k in keys:
+            counts[k] += 1
+    duplicated = [k for k, n in counts.items() if n >= 2]
+    return {
+        "unique_songs": len(counts),
+        "assignments": total_assignments,
+        "duplicate_songs": len(duplicated),
+        "duplicate_extra": max(0, total_assignments - len(counts)),
+    }
 
 
 def make_scheme_apply_report(platform: str) -> dict:
@@ -357,6 +422,7 @@ def run_schemes(provider, rows: list[dict], schemes: list[dict], taxonomy: list[
     report_path = Path(report_path) if report_path else None
     report = make_scheme_apply_report(provider.platform)
     total_ok = total_submitted = 0
+    claimed: set[str] = set()
     for raw_scheme in schemes:
         s = normalize_scheme(raw_scheme)
         if not s.get("enabled", True) or s["target"] == "skip":
@@ -366,7 +432,13 @@ def run_schemes(provider, rows: list[dict], schemes: list[dict], taxonomy: list[
             }
             continue
         err = validate_scheme(s)
-        matched = filter_rows(rows, s["filters"], taxonomy)
+        primary_only = s.get("dedupe_mode") == "primary_only"
+        matched = filter_rows(rows, s["filters"], taxonomy, primary_only=primary_only,
+                              exclude_keys=claimed if primary_only else None)
+        if not err:
+            # 通过校验的方案（无论是否已存在歌单）先占用主分类歌单名额
+            if primary_only:
+                claimed.update(song_key(r) for r in matched)
         if err:
             log(f"「{s['name'] or '未命名'}」配置不完整：{err}")
             report["schemes"][s["id"]] = {

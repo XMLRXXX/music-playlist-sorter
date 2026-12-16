@@ -11,21 +11,22 @@ from pathlib import Path
 from PySide6.QtCore import Qt, QUrl, Signal
 from PySide6.QtGui import QColor, QDesktopServices, QFont
 from PySide6.QtWidgets import (
-    QAbstractItemView, QFileDialog, QFrame, QHBoxLayout, QHeaderView, QInputDialog,
+    QAbstractItemView, QCheckBox, QFileDialog, QFrame, QHBoxLayout, QHeaderView, QInputDialog,
     QLabel, QLineEdit, QListWidget, QListWidgetItem, QMessageBox, QScrollArea,
     QSplitter, QStackedWidget, QTableWidget, QTableWidgetItem, QTreeWidget,
     QTreeWidgetItem, QVBoxLayout, QWidget,
 )
 
 from . import theme
-from .dialogs import ReLikeDialog, TrackPickerDialog
+from .dialogs import LabelEditorDialog, ReLikeDialog, TrackPickerDialog
 from .widgets import (
-    MetricCard, configure_table, danger_button, ghost_button, hbox, make_card,
-    make_label, page_header, primary_button, secondary_button, vbox,
+    ElidedLabel, MetricCard, StatCard, TagChip, Toast, configure_table, danger_button, ghost_button,
+    hbox, make_card, make_label, page_header, primary_button, secondary_button, vbox,
 )
 from .workers import run_task
 from .. import APP_NAME, __version__
 from ..classifier import count_taxonomy, prepare_classified_fields
+from ..labels import is_pending_review, row_labels
 from ..config import PLATFORM_NAMES, load_config, save_config
 from ..rules import CATEGORY_DESC, CATEGORY_ORDER, UNKNOWN
 from ..storage import (
@@ -62,17 +63,30 @@ class PlaylistPage(QWidget):
         self.set_platform(platform)
 
     def _build(self) -> None:
-        root = vbox(self, (28, 10, 28, 18), 12)
+        root = vbox(self, (24, 10, 24, 16), 10)
         root.addLayout(page_header("歌单管理", "管理自建歌单、批量增删和移动曲目；喜欢歌单和收藏歌单只读。"))
+
+        metrics = hbox()
+        metrics.setSpacing(10)
+        self.playlist_stat = StatCard("歌单总数", "—", "含喜欢与收藏（只读）", accent=True, compact=True)
+        self.editable_stat = StatCard("自建歌单", "—", "可增删改曲目", compact=True)
+        self.tracks_stat = StatCard("当前歌单曲目", "—", "未选择歌单", compact=True)
+        for m in (self.playlist_stat, self.editable_stat, self.tracks_stat):
+            metrics.addWidget(m, 1)
+        root.addLayout(metrics)
 
         bar = hbox()
         self.new_btn = primary_button("新建歌单")
+        theme.apply_button_icon(self.new_btn, "plus", "#ffffff")
         self.new_btn.clicked.connect(self._new_playlist)
         self.rename_btn = secondary_button("重命名")
+        theme.apply_button_icon(self.rename_btn, "edit", theme.TEXT, 16)
         self.rename_btn.clicked.connect(self._rename_playlist)
         self.delete_btn = secondary_button("删除")
+        theme.apply_button_icon(self.delete_btn, "trash", theme.DANGER, 16)
         self.delete_btn.clicked.connect(self._delete_playlist)
         self.refresh_btn = secondary_button("刷新")
+        theme.apply_button_icon(self.refresh_btn, "refresh", theme.TEXT, 16)
         self.refresh_btn.clicked.connect(lambda: self.refresh_playlists_async())
         self.status_label = make_label("", "muted")
         for b in (self.new_btn, self.rename_btn, self.delete_btn, self.refresh_btn):
@@ -112,10 +126,13 @@ class PlaylistPage(QWidget):
         title_box.addWidget(self.pl_meta_label)
         head.addLayout(title_box, 1)
         self.add_track_btn = secondary_button("添加歌曲")
+        theme.apply_button_icon(self.add_track_btn, "plus", theme.TEXT, 16)
         self.add_track_btn.clicked.connect(self._add_tracks)
         self.remove_track_btn = secondary_button("移除选中")
+        theme.apply_button_icon(self.remove_track_btn, "trash", theme.DANGER, 16)
         self.remove_track_btn.clicked.connect(self._remove_selected)
         self.move_track_btn = secondary_button("移动到…")
+        theme.apply_button_icon(self.move_track_btn, "arrow-right", theme.TEXT, 16)
         self.move_track_btn.clicked.connect(self._move_selected)
         for b in (self.add_track_btn, self.remove_track_btn, self.move_track_btn):
             head.addWidget(b)
@@ -129,7 +146,7 @@ class PlaylistPage(QWidget):
         self.track_table.setColumnWidth(2, 160)
         self.track_table.setColumnWidth(4, 96)
         self.track_table.horizontalHeader().setSectionResizeMode(3, QHeaderView.ResizeMode.Stretch)
-        self.track_table.verticalHeader().setDefaultSectionSize(36)
+        self.track_table.verticalHeader().setDefaultSectionSize(40)
         self.track_table.itemChanged.connect(self._on_track_item_changed)
         self.track_table.cellDoubleClicked.connect(self._on_track_double_clicked)
         self.track_table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
@@ -155,6 +172,10 @@ class PlaylistPage(QWidget):
         self.pl_name_label.setText("请选择歌单")
         self.pl_meta_label.setText("")
         self.status_label.setText("")
+        if hasattr(self, "playlist_stat"):
+            self.playlist_stat.set_value("—", "含喜欢与收藏（只读）")
+            self.editable_stat.set_value("—", "可增删改曲目")
+            self.tracks_stat.set_value("—", "未选择歌单")
         self._update_action_state()
 
     def on_show(self) -> None:
@@ -183,6 +204,8 @@ class PlaylistPage(QWidget):
             self.refresh_btn.setEnabled(True)
             self.playlists = list(playlists or [])
             editable = sum(1 for p in self.playlists if p.get("kind") == "created")
+            self.playlist_stat.set_value(str(len(self.playlists)), f"含喜欢与收藏（只读）")
+            self.editable_stat.set_value(str(editable), "可增删改曲目")
             self.status_label.setText(message or f"共 {len(self.playlists)} 个歌单（可编辑的自建歌单 {editable} 个）")
             keep_id = select_id or (str(self.current.get("id")) if self.current else "")
             self._render_playlist_list(select_id=keep_id, reload_tracks=bool(select_id))
@@ -199,6 +222,8 @@ class PlaylistPage(QWidget):
                 return
             self.refresh_btn.setEnabled(True)
             self.status_label.setText(f"读取歌单失败：{msg}")
+            self.playlist_stat.set_value("—", "读取失败")
+            self.editable_stat.set_value("—", "读取失败")
             self.pl_name_label.setText("未能读取歌单")
             self.pl_meta_label.setText("请确认已在「开始整理」登录当前平台，然后点击「刷新」。")
             self._update_action_state()
@@ -263,6 +288,8 @@ class PlaylistPage(QWidget):
         count = int(p.get("track_count", 0) or 0)
         self.pl_name_label.setText(p.get("name") or "（未命名）")
         self.pl_meta_label.setText(f"{count} 首 · {self._kind_text(p)}")
+        if hasattr(self, "tracks_stat"):
+            self.tracks_stat.set_value(str(count), p.get("name") or "（未命名）")
         kind = p.get("kind")
         if kind == "liked":
             self.track_hint.setText("喜欢歌单为只读；双击任意歌曲可直接播放。需要批量取消或重新喜欢，请到「喜欢管理」。")
@@ -297,6 +324,7 @@ class PlaylistPage(QWidget):
             self._fill_tracks(preserve_checked=False, update_hint=False)
             if self.current:
                 self.pl_meta_label.setText(f"本地快照 {len(self.tracks)} 首 · {self._kind_text(self.current)}")
+            self.tracks_stat.set_value(str(len(self.tracks)), (self.current or {}).get("name") or "本地快照")
             self.track_hint.setText(f"已先显示本地快照 {len(cached)} 首，正在从账号刷新最新曲目…")
         self._update_action_state()
 
@@ -330,6 +358,7 @@ class PlaylistPage(QWidget):
             if self.current:
                 p2 = next((x for x in self.playlists if str(x.get("id")) == pid), self.current)
                 self.current = p2
+            self.tracks_stat.set_value(str(len(self.tracks)), (self.current or {}).get("name") or "")
             self._update_action_state()
 
         def failed(msg):
@@ -375,6 +404,7 @@ class PlaylistPage(QWidget):
                 self._write_track_row(i, self.tracks[i], checked=False)
             self.track_table.blockSignals(False)
         shown = max(loaded, len(self.tracks))
+        self.tracks_stat.set_value(str(shown), (self.current or {}).get("name") or "正在读取…")
         progress = f"已读取 {shown} / {self._track_expected} 首" if self._track_expected else f"已读取 {shown} 首"
         self.track_hint.setText(f"正在读取曲目… {progress}（已显示的歌曲可以先浏览）")
 
@@ -765,51 +795,66 @@ class LikesPage(QWidget):
         self._build()
 
     def _build(self) -> None:
-        root = vbox(self, (28, 10, 28, 18), 12)
-        root.addLayout(page_header("喜欢管理", "批量取消喜欢、重新喜欢；执行前自动保存本地快照，可从历史里恢复。"))
+        root = vbox(self, (24, 10, 24, 16), 10)
+        root.addLayout(page_header("喜欢管理", "批量取消喜欢、重新喜欢、批量改分类；执行前自动保存本地快照，可从历史里恢复。"))
 
         metrics = hbox()
-        metrics.setSpacing(12)
-        self.liked_metric = MetricCard("当前喜欢", "—", "当前账号「我喜欢的音乐」", accent=True)
-        self.unliked_metric = MetricCard("可恢复记录", "—", "之前取消过、且当前未喜欢的歌曲")
-        self.last_metric = MetricCard("最近一次喜欢操作", "—", "")
-        for m in (self.liked_metric, self.unliked_metric, self.last_metric):
+        metrics.setSpacing(10)
+        self.liked_metric = StatCard("当前喜欢", "—", "当前账号「我喜欢的音乐」", accent=True, compact=True)
+        self.review_metric = StatCard("待复核", "—", "置信度偏低，建议人工确认", compact=True)
+        self.unliked_metric = StatCard("可恢复记录", "—", "之前取消过、且当前未喜欢", compact=True)
+        self.last_metric = StatCard("最近一次喜欢操作", "—", "暂无记录", compact=True)
+        for m in (self.liked_metric, self.review_metric, self.unliked_metric, self.last_metric):
             metrics.addWidget(m, 1)
         root.addLayout(metrics)
 
         bar = hbox()
         self.search = QLineEdit()
-        self.search.setPlaceholderText("搜索歌名 / 歌手 / 专辑…")
+        self.search.setObjectName("searchInput")
+        self.search.setPlaceholderText("搜索歌名 / 歌手 / 专辑 / 分类标签…")
         self.search.setClearButtonEnabled(True)
         self.search.textChanged.connect(self._fill_table)
         bar.addWidget(self.search, 1)
+        self.review_check = QCheckBox("只看待复核")
+        self.review_check.toggled.connect(self._fill_table)
+        bar.addWidget(self.review_check)
+        self.batch_edit_btn = secondary_button("批量改分类")
+        theme.apply_button_icon(self.batch_edit_btn, "tags", theme.TEXT, 16)
+        self.batch_edit_btn.clicked.connect(self._batch_edit_labels)
+        bar.addWidget(self.batch_edit_btn)
+        self.restore_btn = ghost_button("恢复规则分类")
+        self.restore_btn.clicked.connect(self._reset_selected_labels)
+        bar.addWidget(self.restore_btn)
         self.refresh_btn = secondary_button("刷新")
+        theme.apply_button_icon(self.refresh_btn, "refresh", theme.TEXT, 16)
         self.refresh_btn.clicked.connect(self.on_show)
+        bar.addWidget(self.refresh_btn)
         self.relike_btn = secondary_button("重新喜欢…")
         self.relike_btn.clicked.connect(self._relike)
         self.unlike_btn = danger_button("取消喜欢选中")
         self.unlike_btn.clicked.connect(self._unlike_selected)
-        bar.addWidget(self.refresh_btn)
         bar.addWidget(self.relike_btn)
         bar.addWidget(self.unlike_btn)
         root.addLayout(bar)
 
-        self.hint_label = make_label(""
-            "提示：双击任意歌曲可直接播放；取消喜欢会从「我喜欢的音乐」移除歌曲，不会删除平台曲库；操作前会保存快照，执行后可在「重新喜欢…」里选回来。",
+        self.hint_label = make_label(
+            "提示：双击任意歌曲可直接播放；勾选后可批量改分类（最多 3 个标签）或恢复规则分类；"
+            "取消喜欢会从「我喜欢的音乐」移除歌曲，操作前会保存快照，可在「重新喜欢…」里恢复。",
             "tinyMuted", wrap=True)
         root.addWidget(self.hint_label)
 
         card = make_card()
-        cl = vbox(card, (14, 10, 14, 10), 6)
+        cl = vbox(card, (12, 8, 12, 8), 6)
         self.table = QTableWidget()
-        configure_table(self.table, ["", "歌名", "歌手", "专辑", "发行时间", "分类"], stretch_col=1, checkable=True)
-        self.table.setColumnWidth(0, 42)
-        self.table.setColumnWidth(1, 230)
-        self.table.setColumnWidth(2, 170)
-        self.table.setColumnWidth(4, 96)
-        self.table.setColumnWidth(5, 130)
+        configure_table(self.table, ["", "歌名", "歌手", "专辑", "发行时间", "标签", "待复核"], stretch_col=1, checkable=True)
+        self.table.setColumnWidth(0, 38)
+        self.table.setColumnWidth(1, 176)
+        self.table.setColumnWidth(2, 118)
+        self.table.setColumnWidth(4, 104)
+        self.table.setColumnWidth(5, 160)
+        self.table.setColumnWidth(6, 60)
         self.table.horizontalHeader().setSectionResizeMode(3, QHeaderView.ResizeMode.Stretch)
-        self.table.verticalHeader().setDefaultSectionSize(36)
+        self.table.verticalHeader().setDefaultSectionSize(40)
         self.table.itemChanged.connect(self._on_item_changed)
         self.table.cellDoubleClicked.connect(self._on_double_clicked)
         cl.addWidget(self.table)
@@ -821,6 +866,7 @@ class LikesPage(QWidget):
         self.platform = platform
         self.rows = []
         self._filtered = []
+        self.taxonomy = self.state.get_taxonomy()
         self._fill_table()
 
     def on_show(self) -> None:
@@ -829,6 +875,7 @@ class LikesPage(QWidget):
     def refresh_data(self) -> None:
         data = self.state.get_songs(self.platform)
         self.rows = list(data.get("rows") or [])
+        self.taxonomy = self.state.get_taxonomy()
         self._fill_table()
 
     def _unliked_all(self) -> list[dict]:
@@ -855,9 +902,16 @@ class LikesPage(QWidget):
 
     def _fill_table(self) -> None:
         needle = (self.search.text() or "").strip().lower()
+        pending_only = bool(self.review_check.isChecked()) if hasattr(self, "review_check") else False
+        taxonomy = getattr(self, "taxonomy", None) or self.state.get_taxonomy()
         self._filtered = []
         for r in self.rows:
-            hay = " ".join(str(r.get(k, "")) for k in ("歌名", "歌手", "专辑", "发行时间", "分类", "小类")).lower()
+            if pending_only and not is_pending_review(r):
+                continue
+            label_pairs = row_labels(r, taxonomy)
+            label_text = "；".join(f"{b}/{s}" for b, s in label_pairs)
+            hay = " ".join(str(r.get(k, "")) for k in ("歌名", "歌手", "专辑", "发行时间", "分类", "小类", "小类标签")) + " " + label_text
+            hay = hay.lower()
             if not needle or needle in hay:
                 self._filtered.append(r)
         self.table.blockSignals(True)
@@ -867,15 +921,33 @@ class LikesPage(QWidget):
             chk.setFlags(chk.flags() | Qt.ItemFlag.ItemIsUserCheckable | Qt.ItemFlag.ItemIsEnabled)
             chk.setCheckState(Qt.CheckState.Unchecked)
             self.table.setItem(i, 0, chk)
-            cat = r.get("小类") or r.get("分类") or "—"
-            values = [r.get("歌名", ""), r.get("歌手", ""), r.get("专辑", ""), r.get("发行时间", "") or "—", cat]
+            label_pairs = row_labels(r, taxonomy)
+            if label_pairs:
+                tag_text = "、".join(s for _b, s in label_pairs[:2])
+                if len(label_pairs) > 2:
+                    tag_text += f" +{len(label_pairs) - 2}"
+            else:
+                tag_text = "—"
+            pending = is_pending_review(r)
+            values = [r.get("歌名", ""), r.get("歌手", ""), r.get("专辑", ""),
+                      r.get("发行时间", "") or "—", tag_text, "是" if pending else "—"]
             for j, v in enumerate(values, 1):
-                self.table.setItem(i, j, QTableWidgetItem(str(v)))
-            self.table.setRowHeight(i, 36)
+                item = QTableWidgetItem(str(v))
+                if j == 5:
+                    item.setToolTip("；".join(f"{b}/{s}" for b, s in label_pairs) or "未分类")
+                    item.setForeground(QColor(theme.TEXT))
+                if j == 6 and pending:
+                    item.setForeground(QColor(theme.WARNING))
+                if j == 6:
+                    item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+                self.table.setItem(i, j, item)
+            self.table.setRowHeight(i, 40)
         self.table.blockSignals(False)
         unliked = self._unliked_all()
-        self.liked_metric.set_value(str(len(self.rows)))
-        self.unliked_metric.set_value(str(len(unliked)))
+        pending_n = sum(1 for r in self.rows if is_pending_review(r))
+        self.liked_metric.set_value(str(len(self.rows)), "当前账号「我喜欢的音乐」")
+        self.review_metric.set_value(str(pending_n), "置信度偏低，建议人工确认" if pending_n else "全部达到可信阈值")
+        self.unliked_metric.set_value(str(len(unliked)), "之前取消过、且当前未喜欢")
         logs = [x for x in read_operation_log(self.state.data_dir)
                 if x.get("platform") == self.platform and "喜欢" in (x.get("action") or "")]
         if logs:
@@ -902,10 +974,79 @@ class LikesPage(QWidget):
         if item.column() == 0:
             self._update_actions()
 
+    def _row_index(self, row: dict) -> int:
+        for i, r in enumerate(self.rows):
+            if r is row:
+                return i
+        try:
+            return self.rows.index(row)
+        except ValueError:
+            return -1
+
+    def _batch_edit_labels(self) -> None:
+        if self._busy:
+            return
+        selected = self._checked_rows()
+        if not selected:
+            return
+        indexes = [self._row_index(r) for r in selected]
+        indexes = [i for i in indexes if i >= 0]
+        if not indexes:
+            return
+        taxonomy = getattr(self, "taxonomy", None) or self.state.get_taxonomy()
+        first_labels = row_labels(selected[0], taxonomy)
+        if len(selected) > 1:
+            others = [row_labels(r, taxonomy) for r in selected[1:]]
+            common = [lab for lab in first_labels if all(lab in o for o in others)]
+            initial = common or first_labels
+        else:
+            initial = first_labels
+        dlg = LabelEditorDialog(taxonomy, initial, f"已选 {len(selected)} 首", self)
+        if not dlg.exec():
+            return
+        labels = dlg.result_labels()
+        if not labels:
+            return
+        try:
+            self.state.set_song_labels(self.platform, indexes, labels, primary=labels[0])
+        except Exception as e:  # noqa: BLE001
+            QMessageBox.warning(self, "修改分类失败", str(e))
+            return
+        self.refresh_data()
+        Toast.show_message(self, f"已更新 {len(indexes)} 首歌的分类", "success")
+
+    def _reset_selected_labels(self) -> None:
+        if self._busy:
+            return
+        selected = self._checked_rows()
+        if not selected:
+            return
+        indexes = [self._row_index(r) for r in selected]
+        indexes = [i for i in indexes if i >= 0]
+        if not indexes:
+            return
+        if QMessageBox.question(
+            self, "恢复规则分类",
+            f"将清除这 {len(indexes)} 首歌的手动纠错记录，并按规则重新分类。确认继续？",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No) != QMessageBox.StandardButton.Yes:
+            return
+        try:
+            self.state.clear_song_labels(self.platform, indexes)
+        except Exception as e:  # noqa: BLE001
+            QMessageBox.warning(self, "恢复分类失败", str(e))
+            return
+        self.refresh_data()
+        Toast.show_message(self, f"已恢复 {len(indexes)} 首歌的规则分类", "info")
+
     def _update_actions(self) -> None:
         checked = len(self._checked_rows())
         self.unlike_btn.setEnabled(checked > 0 and not self._busy)
         self.unlike_btn.setText(f"取消喜欢选中（{checked}）" if checked else "取消喜欢选中")
+        if hasattr(self, "batch_edit_btn"):
+            self.batch_edit_btn.setEnabled(checked > 0 and not self._busy)
+            self.batch_edit_btn.setText(f"批量改分类（{checked}）" if checked else "批量改分类")
+            self.restore_btn.setEnabled(checked > 0 and not self._busy)
         self.relike_btn.setEnabled(not self._busy)
         self.refresh_btn.setEnabled(not self._busy)
 
@@ -1069,17 +1210,37 @@ class TaxonomyPage(QWidget):
         self.reload()
 
     def _build(self) -> None:
-        root = vbox(self, (28, 10, 28, 18), 12)
+        root = vbox(self, (24, 10, 24, 16), 10)
         root.addLayout(page_header("分类与命名", "「大类 → 小类」两级词库；只是筛选用的分类，不会自动创建歌单，所有名称都可以自定义。"))
+
+        self.sync_banner = QFrame()
+        self.sync_banner.setObjectName("banner")
+        sb = hbox(self.sync_banner, (14, 10, 14, 10), 10)
+        self.sync_banner_label = make_label(
+            "检测到旧版分类树（含已下线的「喊麦」或缺少「另类 / 地下说唱」）。同步会先备份，保留你的自定义改名。",
+            "muted", wrap=True)
+        sb.addWidget(self.sync_banner_label, 1)
+        self.sync_v3_btn = primary_button("同步到 v3（先备份）")
+        self.sync_v3_btn.clicked.connect(self._sync_v3)
+        sb.addWidget(self.sync_v3_btn)
+        self.sync_later_btn = ghost_button("暂不")
+        self.sync_later_btn.clicked.connect(lambda: self.sync_banner.setVisible(False))
+        sb.addWidget(self.sync_later_btn)
+        self.sync_banner.setVisible(False)
+        root.addWidget(self.sync_banner)
 
         bar = hbox()
         self.add_big_btn = secondary_button("新增大类")
+        theme.apply_button_icon(self.add_big_btn, "plus", theme.TEXT, 16)
         self.add_big_btn.clicked.connect(self._add_big)
         self.add_small_btn = secondary_button("新增小类")
+        theme.apply_button_icon(self.add_small_btn, "plus", theme.TEXT, 16)
         self.add_small_btn.clicked.connect(self._add_small)
         self.rename_btn = secondary_button("重命名")
+        theme.apply_button_icon(self.rename_btn, "edit", theme.TEXT, 16)
         self.rename_btn.clicked.connect(self._rename)
         self.delete_btn = secondary_button("删除")
+        theme.apply_button_icon(self.delete_btn, "trash", theme.DANGER, 16)
         self.delete_btn.setStyleSheet(f"color: {theme.DANGER};")
         self.delete_btn.clicked.connect(self._delete)
         self.reset_btn = ghost_button("恢复默认")
@@ -1142,6 +1303,8 @@ class TaxonomyPage(QWidget):
         self._dirty = False
         data = self.state.get_songs(self.platform)
         self.rows = list(data.get("rows") or [])
+        if hasattr(self, "sync_banner"):
+            self.sync_banner.setVisible(bool(data.get("taxonomy_needs_sync")))
         self._populate()
 
     def _counts(self) -> tuple[dict[str, int], dict[str, int]]:
@@ -1201,11 +1364,30 @@ class TaxonomyPage(QWidget):
             total = make_label(f"{entry['total']} 首", "accentText")
             row.addWidget(total)
             l.addLayout(row)
-            bits = [f"{c['small']} {c['count']}" for c in entry.get("children") or []]
+            bits = []
+            for c in entry.get("children") or []:
+                bit = f"{c['small']} {c['count']}"
+                primary = int(c.get("primary", c["count"]) or 0)
+                if primary and primary != int(c["count"]):
+                    bit += f"（主 {primary}）"
+                review = int(c.get("review", 0) or 0)
+                if review:
+                    bit += f" · 待复核 {review}"
+                bits.append(bit)
             if bits:
                 l.addWidget(make_label(" · ".join(bits), "muted", wrap=True))
             self.overview_layout.addWidget(card)
         self.overview_layout.addStretch(1)
+
+    def _sync_v3(self) -> None:
+        try:
+            res = self.state.sync_taxonomy_v3()
+        except Exception as e:  # noqa: BLE001
+            QMessageBox.warning(self, "同步失败", str(e))
+            return
+        self.reload()
+        migrated = int(res.get("migrated", 0) or 0) if isinstance(res, dict) else 0
+        Toast.show_message(self, "分类树已同步到 v3" + (f"，迁移 {migrated} 首歌" if migrated else ""), "success")
 
     def _selected(self):
         item = self.tree.currentItem()
@@ -1342,8 +1524,8 @@ class SettingsPage(QWidget):
         self._build()
 
     def _build(self) -> None:
-        root = vbox(self, (28, 10, 28, 18), 12)
-        root.addLayout(page_header("设置", "数据目录、LLM 兜底（可选）、操作记录与版本信息。"))
+        root = vbox(self, (24, 10, 24, 16), 10)
+        root.addLayout(page_header("设置", "数据目录、外观与动效、LLM 兜底（可选）、操作记录与版本信息。"))
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QFrame.Shape.NoFrame)
@@ -1361,6 +1543,7 @@ class SettingsPage(QWidget):
         cl.addWidget(make_label(f"MusicSorter {__version__} · PySide6 原生桌面窗口 · 不打开浏览器、不依赖 WebView2", "tinyMuted", wrap=True))
         row = hbox()
         open_dir_btn = secondary_button("打开数据目录")
+        theme.apply_button_icon(open_dir_btn, "external-link", theme.TEXT, 16)
         open_dir_btn.clicked.connect(self._open_data_dir)
         repo_btn = ghost_button("打开 GitHub 仓库")
         repo_btn.clicked.connect(lambda: QDesktopServices.openUrl(QUrl("https://github.com/XMLRXXX/music-playlist-sorter")))
@@ -1369,6 +1552,20 @@ class SettingsPage(QWidget):
         row.addStretch(1)
         cl.addLayout(row)
         layout.addWidget(card)
+
+        # 外观与动效
+        anim_card = make_card()
+        ac = vbox(anim_card, (20, 16, 20, 16), 8)
+        ac.addWidget(make_label("外观与动效", "cardTitle"))
+        ac.addWidget(make_label(
+            "默认开启 Apple 浅色风格下的轻动效：按钮点击涟漪、分段控件滑动胶囊、运行中状态。"
+            "关闭后立即生效，适合低配设备或不喜欢动态效果时使用。", "muted", wrap=True))
+        self.reduce_motion_check = QCheckBox("减少动效（关闭按钮涟漪与滑动过渡）")
+        self.reduce_motion_check.toggled.connect(self._on_reduce_motion_toggled)
+        ac.addWidget(self.reduce_motion_check)
+        self.motion_status = make_label("", "tinyMuted")
+        ac.addWidget(self.motion_status)
+        layout.addWidget(anim_card)
 
         # LLM
         llm_card = make_card()
@@ -1429,7 +1626,23 @@ class SettingsPage(QWidget):
         self.base_url_edit.setText(str(llm.get("base_url") or ""))
         self.model_edit.setText(str(llm.get("model") or ""))
         self.api_key_edit.setText(str(llm.get("api_key") or ""))
+        if hasattr(self, "reduce_motion_check"):
+            self.reduce_motion_check.blockSignals(True)
+            self.reduce_motion_check.setChecked(bool(cfg.get("reduce_motion", False)))
+            self.reduce_motion_check.blockSignals(False)
+            self.motion_status.setText("当前：减少动效" if self.reduce_motion_check.isChecked() else "当前：默认轻动效")
         self.refresh_logs()
+
+    def _on_reduce_motion_toggled(self, checked: bool) -> None:
+        cfg = load_config(self.state.data_dir)
+        cfg["reduce_motion"] = bool(checked)
+        try:
+            save_config(cfg, self.state.data_dir)
+        except Exception as e:  # noqa: BLE001
+            QMessageBox.warning(self, "保存失败", str(e))
+            return
+        theme.set_reduce_motion(bool(checked))
+        self.motion_status.setText("当前：减少动效（已关闭涟漪/滑动过渡）" if checked else "当前：默认轻动效")
 
     def _open_data_dir(self) -> None:
         path = str(self.state.data_dir)

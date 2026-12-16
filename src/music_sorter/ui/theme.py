@@ -3,31 +3,63 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
-from PySide6.QtCore import QPointF, QRectF, Qt
+from PySide6.QtCore import QByteArray, QPointF, QRectF, QSize, Qt
 from PySide6.QtGui import (
     QBrush, QColor, QFont, QIcon, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap,
 )
 
-# Apple-like light palette
+# Apple-like light palette（v2.2 token；页面不再散落硬编码）
 BG = "#f5f5f7"
 SIDEBAR_BG = "#f0f0f3"
 SURFACE = "#ffffff"
+CARD = "#ffffff"
 SURFACE_ALT = "#f9f9fb"
 BORDER = "#e5e5ea"
+SEPARATOR = "#e5e5ea"
 BORDER_STRONG = "#d2d2d7"
+HOVER_BG = "#f2f2f7"
 TEXT = "#1d1d1f"
+TEXT_PRIMARY = "#1d1d1f"
 TEXT_SECONDARY = "#6e6e73"
 TEXT_TERTIARY = "#8e8e93"
-ACCENT = "#0071e3"
-ACCENT_HOVER = "#0077ed"
-ACCENT_PRESSED = "#0064c9"
-ACCENT_SOFT = "#eaf3ff"
+ACCENT = "#0a84ff"
+ACCENT_HOVER = "#2a96ff"
+ACCENT_PRESSED = "#0071e3"
+ACCENT_SOFT = "#eaf4ff"
 SUCCESS = "#248a3d"
+SUCCESS_BRIGHT = "#30d158"
 SUCCESS_SOFT = "#e8f6ec"
 WARNING = "#b25000"
+WARNING_BRIGHT = "#ff9f0a"
 WARNING_SOFT = "#fff3e5"
 DANGER = "#d70015"
+DANGER_BRIGHT = "#ff453a"
 DANGER_SOFT = "#ffeceb"
+
+# 8pt 栅格 / 字号 / 圆角 / 尺寸
+GRID = 8
+PAGE_MARGIN = 24
+CARD_PADDING = 16
+RADIUS_CARD = 14
+RADIUS_CONTROL = 8
+RADIUS_PILL = 999
+CONTROL_HEIGHT = 36
+BUTTON_HEIGHT = 36
+TABLE_ROW_HEIGHT = 44
+PLAYER_HEIGHT = 76
+SHADOW_CARD = "0 1px 3px rgba(0,0,0,.06)"
+SHADOW_POPUP = "0 8px 24px rgba(0,0,0,.12)"
+
+# 动效 token（秒转毫秒；可在设置页关闭）
+REDUCE_MOTION = False
+ANIM_RIPPLE_MS = 600
+ANIM_PILL_MS = 180
+ANIM_STEP_MS = 160
+
+
+def set_reduce_motion(enabled: bool) -> None:
+    global REDUCE_MOTION
+    REDUCE_MOTION = bool(enabled)
 
 if sys.platform.startswith("win"):
     FONT_STACK = ["Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", "Noto Sans CJK SC", "Noto Sans"]
@@ -277,6 +309,46 @@ def make_icon(kind: str, color: str = TEXT_SECONDARY, size: int = 20) -> QIcon:
     return icon
 
 
+def tabler_icon(name: str, color: str = TEXT_SECONDARY, size: int = 20) -> QIcon:
+    """渲染 Tabler Icons（MIT）单色 SVG；资源缺失时回退到内置绘制图标。"""
+    path = _ICON_DIR / f"{name}.svg"
+    if not path.exists():
+        return make_icon(name, color, size)
+    try:
+        from PySide6.QtSvg import QSvgRenderer
+
+        key = (name, color, size)
+        cached = _TABLER_CACHE.get(key)
+        if cached is not None:
+            return QIcon(cached)
+        svg = path.read_text(encoding="utf-8").replace("currentColor", color)
+        renderer = QSvgRenderer(QByteArray(svg.encode("utf-8")))
+        icon = QIcon()
+        for scale in (1.0, 1.5, 2.0, 3.0):
+            px = max(1, int(round(size * scale)))
+            pix = QPixmap(px, px)
+            pix.setDevicePixelRatio(scale)
+            pix.fill(Qt.GlobalColor.transparent)
+            painter = QPainter(pix)
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+            renderer.render(painter, QRectF(0, 0, size, size))
+            painter.end()
+            icon.addPixmap(pix)
+        _TABLER_CACHE[key] = icon
+        return icon
+    except Exception:
+        return make_icon(name, color, size)
+
+
+def apply_button_icon(button, name: str, color: str | None = None, size: int = 18) -> None:
+    """给按钮设置 Tabler 图标并同步图标色与文字色（主按钮用白色图标）。"""
+    icon_color = color
+    if icon_color is None:
+        icon_color = "#ffffff" if button.objectName() in ("primary", "danger") else TEXT_PRIMARY
+    button.setIcon(tabler_icon(name, icon_color, size))
+    button.setIconSize(QSize(18, 18))
+
+
 def _paint_app_icon(painter: QPainter, size: int) -> None:
     painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
     rect = QRectF(4, 4, size - 8, size - 8)
@@ -319,6 +391,8 @@ def app_icon(size: int = 128) -> QIcon:
 
 
 _UI_ASSETS = Path(__file__).resolve().parent.parent / "resources" / "ui"
+_ICON_DIR = Path(__file__).resolve().parent.parent / "resources" / "icons" / "tabler"
+_TABLER_CACHE: dict[tuple[str, str, int], QIcon] = {}
 _CHECK_ICON = (_UI_ASSETS / "check_white.png").as_posix()
 _DASH_ICON = (_UI_ASSETS / "dash_white.png").as_posix()
 
@@ -882,5 +956,154 @@ QTextBrowser#commentsView {{
     border: none;
     font-size: 10pt;
 }}
-
+/* ===================== v2.2 组件样式 ===================== */
+QLineEdit#yearInput {{
+    background: {SURFACE};
+    border: 1px solid {BORDER_STRONG};
+    border-radius: {RADIUS_CONTROL}px;
+    padding: 4px 10px;
+    font-size: 10pt;
+    color: {TEXT};
+}}
+QLineEdit#yearInput:focus {{ border: 1px solid {ACCENT}; }}
+QLineEdit#yearInput[invalid="true"] {{
+    border: 1px solid {DANGER};
+    color: {DANGER};
+    background: {DANGER_SOFT};
+}}
+QLineEdit#searchInput {{
+    background: {SURFACE};
+    border: 1px solid {BORDER};
+    border-radius: {RADIUS_CONTROL}px;
+    padding: 4px 10px;
+    font-size: 10pt;
+    color: {TEXT};
+}}
+QLineEdit#searchInput:focus {{ border: 1px solid {ACCENT}; }}
+QTreeWidget#genreTree {{
+    background: transparent;
+    border: none;
+    outline: none;
+    font-size: 10pt;
+    padding: 0px;
+}}
+QFrame#tagChip {{
+    background: #f2f2f7;
+    border: 1px solid {BORDER};
+    border-radius: 11px;
+}}
+QFrame#tagChip[kind="accent"] {{
+    background: {ACCENT_SOFT};
+    border: 1px solid #cfe6ff;
+}}
+QFrame#tagChip[kind="success"] {{
+    background: {SUCCESS_SOFT};
+    border: 1px solid #c9e9d2;
+}}
+QFrame#tagChip[kind="warning"] {{
+    background: {WARNING_SOFT};
+    border: 1px solid #f4d6b5;
+}}
+QFrame#tagChip[kind="danger"] {{
+    background: {DANGER_SOFT};
+    border: 1px solid #f5c3c0;
+}}
+QFrame#tagChip QLabel#tagChipText {{
+    background: transparent;
+    font-size: 9pt;
+    color: {TEXT};
+}}
+QPushButton#chipClose {{
+    background: transparent;
+    border: none;
+    color: {TEXT_TERTIARY};
+    font-size: 10pt;
+    padding: 0px;
+}}
+QPushButton#chipClose:hover {{ background: rgba(0,0,0,0.08); border-radius: 9px; color: {TEXT}; }}
+QFrame#statCard {{
+    background: {CARD};
+    border: 1px solid {BORDER};
+    border-radius: 12px;
+}}
+QFrame#statCard[accent="true"] {{
+    background: {ACCENT_SOFT};
+    border: 1px solid #cfe6ff;
+}}
+QLabel#statTitle {{ background: transparent; color: {TEXT_SECONDARY}; font-size: 9pt; }}
+QLabel#statValue {{ background: transparent; color: {TEXT}; font-size: 20pt; font-weight: 700; }}
+QLabel#statCaption {{ background: transparent; color: {TEXT_TERTIARY}; font-size: 9pt; }}
+QPushButton#primary, QPushButton#secondary, QPushButton#ghost, QPushButton#danger {{
+    font-size: 10pt;
+    font-weight: 600;
+    padding: 6px 14px;
+}}
+QPushButton#primary {{ background: {ACCENT}; color: #ffffff; border: 1px solid {ACCENT}; }}
+QPushButton#primary:hover {{ background: {ACCENT_HOVER}; border-color: {ACCENT_HOVER}; }}
+QPushButton#primary:pressed {{ background: {ACCENT_PRESSED}; }}
+QPushButton#primary:disabled {{ background: #a9d3ff; border-color: #a9d3ff; color: #ffffff; }}
+QPushButton#secondary {{ background: {SURFACE}; color: {TEXT}; border: 1px solid {BORDER_STRONG}; }}
+QPushButton#secondary:hover {{ background: {SURFACE_ALT}; border-color: #c4c4ca; }}
+QPushButton#secondary:disabled {{ color: {TEXT_TERTIARY}; background: {SURFACE_ALT}; }}
+QPushButton#ghost {{ background: transparent; color: {ACCENT}; border: 1px solid transparent; }}
+QPushButton#ghost:hover {{ background: {ACCENT_SOFT}; }}
+QPushButton#danger {{ background: {DANGER}; color: #ffffff; border: 1px solid {DANGER}; }}
+QPushButton#danger:hover {{ background: #c20013; }}
+QPushButton#danger:disabled {{ background: #f0a8ae; border-color: #f0a8ae; }}
+QPushButton#navPill {{
+    text-align: left;
+    padding: 10px 14px;
+    border-radius: 10px;
+    border: none;
+    background: transparent;
+    color: {TEXT};
+    font-size: 11pt;
+    font-weight: 500;
+}}
+QPushButton#navPill:hover {{ background: rgba(0,0,0,0.05); }}
+QPushButton#navPill:checked {{
+    background: transparent;
+    color: {ACCENT};
+    font-weight: 600;
+}}
+QFrame#navIndicator {{
+    background: {ACCENT_SOFT};
+    border: 1px solid #d3e7ff;
+    border-radius: 10px;
+}}
+QFrame#playerBar {{
+    background: rgba(255,255,255,0.96);
+    border-top: 1px solid {BORDER};
+}}
+QTreeWidget::indicator, QTreeView::indicator {{
+    width: 16px;
+    height: 16px;
+    border: 1.5px solid #c7c7cc;
+    border-radius: 4px;
+    background: {SURFACE};
+}}
+QTreeWidget::indicator:hover, QTreeView::indicator:hover {{ border-color: {ACCENT}; }}
+QTreeWidget::indicator:checked, QTreeView::indicator:checked {{
+    background: {ACCENT};
+    border-color: {ACCENT};
+    image: url("{_CHECK_ICON}");
+}}
+QTreeWidget::indicator:indeterminate, QTreeView::indicator:indeterminate {{
+    background: {ACCENT};
+    border-color: {ACCENT};
+    image: url("{_DASH_ICON}");
+}}
+QTreeWidget::indicator:unchecked:disabled, QTreeView::indicator:unchecked:disabled {{
+    background: #f2f2f7;
+    border-color: #e5e5ea;
+}}
+QFrame#resultRow {{
+    background: #f8f9fb;
+    border: 1px solid #eef0f3;
+    border-radius: 10px;
+}}
+QFrame#resultRow:hover {{
+    background: #f0f7ff;
+    border-color: #cfe4ff;
+}}
 """

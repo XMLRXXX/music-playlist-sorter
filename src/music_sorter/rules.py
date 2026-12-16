@@ -171,3 +171,96 @@ class Rules:
 def _same_override(line: str, title: str, artist: str) -> bool:
     parts = line.split("|")
     return len(parts) >= 3 and parts[1].strip() == title and parts[2].strip() == artist
+
+
+# ---------- v3 多标签规则 ----------
+V3_DEFAULT_WEIGHTS = {
+    "artist": 5.0,
+    "title": 4.0,
+    "album": 3.0,
+    "weak": 1.5,
+    "language_artist": 2.0,
+    "language_title": 1.0,
+    "year": 1.0,
+    "negative": -10.0,
+}
+
+_LIST_KEYS = (
+    "artists", "titles", "albums", "patterns", "weak",
+    "negatives", "artist_script", "title_script",
+)
+
+
+def normalize_v3_rule(raw: dict) -> dict | None:
+    if not isinstance(raw, dict):
+        return None
+    big = str(raw.get("big") or "").strip()
+    small = str(raw.get("small") or "").strip()
+    if not big or not small:
+        return None
+    rule = {
+        "big": big,
+        "small": small,
+        "weight": float(raw.get("weight") or 1.0),
+        "priority": int(raw.get("priority") or 0),
+    }
+    for key in _LIST_KEYS:
+        vals = raw.get(key)
+        if isinstance(vals, str):
+            vals = [vals]
+        rule[key] = [str(v).strip() for v in (vals or []) if str(v).strip()]
+    years = raw.get("years")
+    if isinstance(years, (list, tuple)) and len(years) == 2:
+        try:
+            rule["years"] = [int(years[0]), int(years[1])]
+        except (TypeError, ValueError):
+            pass
+    return rule
+
+
+def _read_v3_file(path: Path) -> dict:
+    import json
+
+    if not path.exists():
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def load_v3_rules(data_dir: Path | str | None = None) -> dict:
+    """内置 v3 规则 + 用户 v3_user.json；用户规则排前、权重可覆盖。"""
+    builtin_path = default_rules_dir() / "v3" / "rules.json"
+    user_path = user_rules_dir(Path(data_dir) if data_dir else None) / "v3_user.json"
+    builtin = _read_v3_file(builtin_path)
+    user = _read_v3_file(user_path)
+    weights = dict(V3_DEFAULT_WEIGHTS)
+    for src in (builtin.get("weights"), user.get("weights")):
+        if isinstance(src, dict):
+            for k, v in src.items():
+                if k in weights:
+                    try:
+                        weights[k] = float(v)
+                    except (TypeError, ValueError):
+                        pass
+    # 未指定规则优先级时，按文件顺序递减，保证先出现者优先。
+    def _parse(src: dict, user_layer: bool) -> list[dict]:
+        out = []
+        raw_rules = src.get("rules") or []
+        if not isinstance(raw_rules, list):
+            return out
+        for idx, raw in enumerate(raw_rules):
+            rule = normalize_v3_rule(raw)
+            if rule is None:
+                continue
+            if not rule.get("priority"):
+                rule["priority"] = (10000 if user_layer else 0) - idx
+            elif user_layer:
+                rule["priority"] += 10000
+            out.append(rule)
+        return out
+
+    rules = _parse(user, True) + _parse(builtin, False)
+    return {"version": 3, "weights": weights, "rules": rules}

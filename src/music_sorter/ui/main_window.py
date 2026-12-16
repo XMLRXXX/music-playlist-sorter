@@ -3,7 +3,7 @@ from __future__ import annotations
 import os
 import threading
 
-from PySide6.QtCore import QSize, Qt, QTimer
+from PySide6.QtCore import QEasingCurve, QPropertyAnimation, QRect, QSize, Qt, QTimer
 from PySide6.QtWidgets import (
     QApplication, QButtonGroup, QFrame, QHBoxLayout, QLabel, QMainWindow, QMessageBox,
     QPushButton, QSizePolicy, QStackedWidget, QVBoxLayout, QWidget,
@@ -38,8 +38,9 @@ class MainWindow(QMainWindow):
         self.platform = "qq"
         self.setWindowTitle("MusicSorter · 歌单整理工作台")
         self.setWindowIcon(theme.app_icon())
-        self.resize(1366, 840)
-        self.setMinimumSize(1160, 720)
+        self.resize(1360, 860)
+        self.setMinimumSize(1180, 760)
+        self._nav_anim: QPropertyAnimation | None = None
 
         root = QWidget()
         root.setObjectName("appRoot")
@@ -120,26 +121,41 @@ class MainWindow(QMainWindow):
         self.nav_buttons: dict[str, QPushButton] = {}
         self._nav_group = QButtonGroup(self)
         self._nav_group.setExclusive(True)
+        nav_wrap = QWidget()
+        nav_wrap.setObjectName("navWrap")
+        self._nav_wrap = nav_wrap
+        nav_layout = QVBoxLayout(nav_wrap)
+        nav_layout.setContentsMargins(0, 0, 0, 0)
+        nav_layout.setSpacing(3)
+        self._nav_indicator = QFrame(nav_wrap)
+        self._nav_indicator.setObjectName("navIndicator")
+        self._nav_indicator.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        self._nav_indicator.hide()
 
         def add_section(title: str):
             lbl = make_label(title, "tinyMuted")
             lbl.setContentsMargins(12, 8, 0, 3)
-            layout.addWidget(lbl)
+            nav_layout.addWidget(lbl)
 
         def add_nav(key: str, text: str, glyph: str):
+            tabler_name = {
+                "wizard": "sparkles", "playlist": "playlist", "like": "heart",
+                "taxonomy": "tags", "settings": "settings",
+            }.get(glyph, glyph)
             btn = QPushButton(text)
-            btn.setObjectName("navBtn")
+            btn.setObjectName("navPill")
             btn.setCheckable(True)
             btn.setFixedHeight(40)
             btn.setCursor(Qt.CursorShape.PointingHandCursor)
-            btn.setIcon(theme.make_icon(glyph, "#4a4a4f", 18))
+            btn.setIcon(theme.tabler_icon(tabler_name, "#4a4a4f", 18))
             btn.setIconSize(QSize(18, 18))
-            btn.toggled.connect(lambda checked, b=btn, g=glyph: b.setIcon(
-                theme.make_icon(g, theme.ACCENT if checked else "#4a4a4f", 18)))
+            btn.toggled.connect(lambda checked, b=btn, g=tabler_name: (
+                b.setIcon(theme.tabler_icon(g, theme.ACCENT if checked else "#4a4a4f", 18)),
+                self._move_nav_indicator(b) if checked else None))
             btn.clicked.connect(lambda _=False, k=key: self.show_page(k))
             self._nav_group.addButton(btn)
             self.nav_buttons[key] = btn
-            layout.addWidget(btn)
+            nav_layout.addWidget(btn)
 
         add_section("整理")
         add_nav("wizard", "开始整理", "wizard")
@@ -149,6 +165,7 @@ class MainWindow(QMainWindow):
         add_nav("taxonomy", "分类与命名", "taxonomy")
         add_section("其他")
         add_nav("settings", "设置", "settings")
+        layout.addWidget(nav_wrap)
         layout.addStretch(1)
         footer = make_label(f"本地桌面应用 · 数据只存本机\n版本 {__version__}", "tinyMuted")
         footer.setContentsMargins(10, 0, 0, 0)
@@ -172,6 +189,7 @@ class MainWindow(QMainWindow):
         )
         l.addWidget(self.account_pill)
         self.platform_seg = SegmentedControl([("qq", "QQ 音乐"), ("netease", "网易云音乐")])
+        self.platform_seg.setFixedWidth(216)
         self.platform_seg.changed.connect(self._on_platform_changed)
         l.addWidget(self.platform_seg)
         ver = make_label(f"v{__version__}", "tinyMuted")
@@ -187,9 +205,54 @@ class MainWindow(QMainWindow):
         btn = self.nav_buttons.get(key)
         if btn and not btn.isChecked():
             btn.setChecked(True)
+        if btn:
+            QTimer.singleShot(0, lambda b=btn: self._move_nav_indicator(b, animate=False))
         if hasattr(page, "on_show"):
             page.on_show()
         self.refresh_account_async()
+
+    def _move_nav_indicator(self, button: QPushButton, animate: bool = True) -> None:
+        """侧边栏选中胶囊平滑滑动到当前导航按钮。"""
+        if not hasattr(self, "_nav_indicator") or button is None:
+            return
+        wrap_w = self._nav_wrap.width()
+        if wrap_w <= 1:
+            QTimer.singleShot(0, lambda: self._move_nav_indicator(button, animate=False))
+            return
+        target = QRect(0, button.y(), wrap_w, button.height())
+        if not self._nav_indicator.isVisible():
+            self._nav_indicator.setGeometry(target)
+            self._nav_indicator.show()
+            self._nav_indicator.lower()
+            return
+        if self._nav_anim is not None:
+            try:
+                self._nav_anim.stop()
+            except Exception:
+                pass
+        if animate and not getattr(theme, "REDUCE_MOTION", False):
+            anim = QPropertyAnimation(self._nav_indicator, b"geometry", self)
+            anim.setDuration(int(getattr(theme, "ANIM_PILL_MS", 180)))
+            anim.setEasingCurve(QEasingCurve.Type.OutCubic)
+            anim.setStartValue(self._nav_indicator.geometry())
+            anim.setEndValue(target)
+            anim.start()
+            self._nav_anim = anim
+        else:
+            self._nav_indicator.setGeometry(target)
+        self._nav_indicator.lower()
+
+    def _sync_nav_indicator(self) -> None:
+        btn = next((b for b in self.nav_buttons.values() if b.isChecked()), None)
+        self._move_nav_indicator(btn, animate=False)
+
+    def showEvent(self, event) -> None:  # noqa: N802
+        super().showEvent(event)
+        QTimer.singleShot(0, self._sync_nav_indicator)
+
+    def resizeEvent(self, event) -> None:  # noqa: N802
+        super().resizeEvent(event)
+        QTimer.singleShot(0, self._sync_nav_indicator)
 
     def _on_platform_changed(self, key: str) -> None:
         if key == self.platform:
