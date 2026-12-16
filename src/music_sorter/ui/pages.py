@@ -21,7 +21,7 @@ from . import theme
 from .dialogs import LabelEditorDialog, ReLikeDialog, RiskControlDialog, TrackPickerDialog
 from .widgets import (
     ElidedLabel, MetricCard, RiskBanner, StatCard, TagChip, Toast, configure_table, danger_button, ghost_button,
-    hbox, make_card, make_label, page_header, primary_button, secondary_button, vbox,
+    hbox, install_auto_hide_scrollbar, make_card, make_label, page_header, primary_button, secondary_button, vbox,
 )
 from .workers import run_task
 from .. import APP_NAME, __version__
@@ -162,6 +162,7 @@ class PlaylistPage(QWidget):
         ll.addWidget(self.pl_search)
         self.pl_list = QListWidget()
         self.pl_list.setObjectName("playlistList")
+        install_auto_hide_scrollbar(self.pl_list)
         self.pl_list.setSpacing(2)
         self.pl_list.currentItemChanged.connect(self._on_selected)
         ll.addWidget(self.pl_list, 1)
@@ -1377,6 +1378,7 @@ class TaxonomyPage(QWidget):
         self.tree = QTreeWidget()
         self.tree.setHeaderHidden(True)
         self.tree.setIndentation(20)
+        install_auto_hide_scrollbar(self.tree)
         self.tree.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self.tree.itemDoubleClicked.connect(lambda *_: self._rename())
         ll.addWidget(self.tree, 1)
@@ -1388,6 +1390,7 @@ class TaxonomyPage(QWidget):
         self.overview_caption = make_label("", "muted")
         rl.addWidget(self.overview_caption)
         scroll = QScrollArea()
+        install_auto_hide_scrollbar(scroll)
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QFrame.Shape.NoFrame)
         self.overview_holder = QWidget()
@@ -1638,6 +1641,7 @@ class SettingsPage(QWidget):
         root = vbox(self, (24, 10, 24, 16), 10)
         root.addLayout(page_header("设置", "数据目录、外观与动效、LLM 兜底（可选）、操作记录与版本信息。"))
         scroll = QScrollArea()
+        install_auto_hide_scrollbar(scroll)
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QFrame.Shape.NoFrame)
         holder = QWidget()

@@ -1079,14 +1079,46 @@ class NeteaseProvider(BaseProvider):
             fee = 0
         vip = fee in (1, 4)
 
-        if str(quality).lower() == "sq":
+        def _size_of(key: str) -> int:
+            obj = song.get(key) if isinstance(song, dict) else None
+            if not isinstance(obj, dict):
+                return 0
+            try:
+                return max(0, int(obj.get("size") or 0))
+            except (TypeError, ValueError):
+                return 0
+
+        def _available_qualities() -> list[dict]:
+            from ..quality import make_quality
+
+            size_std = _size_of("l") or _size_of("m")
+            size_hq = _size_of("h") or _size_of("m")
+            size_sq = _size_of("sq") or _size_of("hr")
+            out: list[dict] = []
+            if size_std > 0:
+                out.append(make_quality("standard", size_std, False))
+            if size_hq > 0:
+                out.append(make_quality("hq", size_hq, vip))
+            if size_sq > 0:
+                out.append(make_quality("sq", size_sq, vip))
+            return out
+
+        requested = str(quality or "standard").strip().lower()
+        if requested == "sq":
             candidates = [
                 ("SQ", "lossless", "flac"),
                 ("HQ", "exhigh", "mp3"),
                 ("标准", "standard", "mp3"),
             ]
+        elif requested == "hq":
+            candidates = [
+                ("HQ", "exhigh", "mp3"),
+                ("HQ", "higher", "mp3"),
+                ("标准", "standard", "mp3"),
+            ]
         else:
             candidates = [("标准", "standard", "mp3")]
+        available = _available_qualities()
 
         label_by_level = {
             "lossless": "SQ", "hires": "SQ",
@@ -1135,8 +1167,9 @@ class NeteaseProvider(BaseProvider):
                 "cover_url": cover,
                 "duration_ms": item_dur or duration_ms,
                 "trial": trial,
-                "requested_quality": str(quality).lower(),
+                "requested_quality": requested,
                 "encode_type": str(item.get("type") or enc or ""),
+                "available_qualities": available,
             }
 
         if saw_ok:

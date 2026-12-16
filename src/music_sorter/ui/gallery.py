@@ -18,7 +18,7 @@ from PySide6.QtWidgets import (
 from . import theme
 from .widgets import (
     ElidedLabel, GlassPanel, SlidingPill, StatCard, TagChip, Toast, YearInput,
-    danger_button, ghost_button, make_label, primary_button, secondary_button,
+    danger_button, ghost_button, install_auto_hide_scrollbar, make_label, primary_button, secondary_button,
 )
 
 
@@ -67,6 +67,7 @@ class GalleryWindow(QMainWindow):
         outer.addWidget(header)
 
         scroll = QScrollArea()
+        install_auto_hide_scrollbar(scroll)
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QFrame.Shape.NoFrame)
         scroll.setObjectName("galleryScroll")

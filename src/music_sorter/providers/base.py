@@ -126,8 +126,9 @@ class BaseProvider(ABC):
     def play_url(self, row: dict, quality: str = "standard") -> dict:
         """获取可直接播放的音频地址与展示信息。
 
-        返回：{url, quality_label, quality_level, vip, cover_url, duration_ms, trial}
-        quality: standard / sq。平台没有对应音质时应自动降级并在 quality_label 里体现实际音质。
+        返回：{url, quality_label, quality_level, vip, cover_url, duration_ms, trial, available_qualities}
+        quality: standard / hq / sq。平台没有对应音质时应自动降级并在 quality_label 里体现实际音质。
+        available_qualities: [{mode, label, desc, size_bytes, vip}]，只列歌曲真实拥有的档位。
         """
         raise ProviderError("当前平台暂不支持直接播放")
 

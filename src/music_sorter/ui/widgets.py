@@ -4,7 +4,7 @@ import math
 import re
 
 from PySide6.QtCore import (
-    QEasingCurve, QPoint, QPointF, QPropertyAnimation, QRectF, QSize, Qt, QTimer,
+    QEasingCurve, QEvent, QPoint, QPointF, QPropertyAnimation, QRectF, QSize, Qt, QTimer,
     QVariantAnimation, Property, Signal,
 )
 from PySide6.QtGui import (
@@ -51,6 +51,93 @@ def make_label(text: str = "", obj: str = "", wrap: bool = False) -> QLabel:
     if wrap:
         label.setWordWrap(True)
     return label
+
+
+_ACTIVE_HOVER_TIP = None
+
+
+def hide_hover_tip(anchor=None) -> None:
+    """隐藏当前浅色悬浮提示；传入 anchor 时只隐藏属于该控件的提示。"""
+    global _ACTIVE_HOVER_TIP
+    tip = _ACTIVE_HOVER_TIP
+    if tip is None:
+        return
+    if anchor is not None and getattr(tip, "_anchor", None) is not anchor:
+        return
+    _ACTIVE_HOVER_TIP = None
+    try:
+        tip.hide()
+        tip.deleteLater()
+    except Exception:
+        pass
+
+
+class HoverTip(QFrame):
+    """自绘浅色文本提示：只在文字被省略时出现，避免 Windows 原生 QToolTip 的黑块与方角。"""
+
+    MAX_TEXT_WIDTH = 320
+
+    def __init__(self, parent: QWidget):
+        super().__init__(parent)
+        self.setObjectName("hoverTip")
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        self._anchor = None
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(10, 7, 10, 7)
+        layout.setSpacing(0)
+        self.label = QLabel("")
+        self.label.setObjectName("hoverTipText")
+        self.label.setWordWrap(True)
+        self.label.setTextFormat(Qt.TextFormat.PlainText)
+        self.label.setStyleSheet(
+            f"color: {theme.TEXT}; font-size: {theme.fs(10)}; background: transparent;"
+        )
+        layout.addWidget(self.label)
+
+    def present(self, anchor: QWidget, text: str) -> None:
+        window = anchor.window()
+        if window is None:
+            return
+        if self.parent() is not window:
+            self.setParent(window)
+        self._anchor = anchor
+        self.label.setFont(theme.font(10))
+        fm = self.label.fontMetrics()
+        want = max(20, fm.horizontalAdvance(text) + 2)
+        text_w = min(self.MAX_TEXT_WIDTH, want)
+        self.label.setFixedWidth(text_w)
+        self.label.setText(text)
+        flags = Qt.TextFlag.TextWordWrap if want > self.MAX_TEXT_WIDTH else Qt.TextFlag.TextSingleLine
+        br = fm.boundingRect(0, 0, text_w, 2000, flags, text)
+        self.label.setFixedHeight(max(fm.height(), br.height()) + 2)
+        self.adjustSize()
+        w, h = max(1, self.width()), max(1, self.height())
+        pos = anchor.mapTo(window, QPoint(0, 0))
+        x = pos.x() + (anchor.width() - w) // 2
+        x = max(8, min(x, max(8, window.width() - w - 8)))
+        y = pos.y() - h - 6
+        if y < 8:
+            y = pos.y() + anchor.height() + 6
+        y = max(8, min(y, max(8, window.height() - h - 8)))
+        self.move(x, y)
+        self.show()
+        self.raise_()
+
+
+def show_hover_tip(anchor: QWidget, text: str) -> HoverTip | None:
+    global _ACTIVE_HOVER_TIP
+    window = anchor.window()
+    if window is None or not text:
+        return None
+    if _ACTIVE_HOVER_TIP is not None and getattr(_ACTIVE_HOVER_TIP, "_anchor", None) is anchor:
+        tip = _ACTIVE_HOVER_TIP
+    else:
+        hide_hover_tip()
+        tip = HoverTip(window)
+        _ACTIVE_HOVER_TIP = tip
+    tip._anchor = anchor
+    tip.present(anchor, text)
+    return tip
 
 
 def page_header(title: str, subtitle: str = "") -> QVBoxLayout:
@@ -227,11 +314,17 @@ class YearInput(QLineEdit):
 
 
 class ElidedLabel(QLabel):
-    """单行省略标签；tooltip 始终保留完整文本。"""
+    """单行省略标签；只有文字真的被省略时才在悬停 400ms 后显示浅色提示。"""
+
+    HOVER_DELAY_MS = 400
 
     def __init__(self, text: str = "", parent=None):
         super().__init__(parent)
         self._full_text = ""
+        self._hover_timer = QTimer(self)
+        self._hover_timer.setSingleShot(True)
+        self._hover_timer.timeout.connect(self._maybe_show_tip)
+        self._tip_shown = False
         self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self.setMinimumWidth(40)
         self.setFullText(text or "")
@@ -241,9 +334,51 @@ class ElidedLabel(QLabel):
 
     def setFullText(self, text: str) -> None:  # noqa: N802
         self._full_text = str(text or "")
-        self.setToolTip(self._full_text)
+        if self._tip_shown:
+            hide_hover_tip(self)
+            self._tip_shown = False
         self.updateGeometry()
         self.update()
+
+    def _is_elided(self) -> bool:
+        if not self._full_text:
+            return False
+        width = max(0, self.width() - 2)
+        if width <= 0:
+            return False
+        return self.fontMetrics().horizontalAdvance(self._full_text) > width
+
+    def _maybe_show_tip(self) -> None:
+        if not self.isVisible() or not self._full_text or not self._is_elided():
+            self._tip_shown = False
+            return
+        show_hover_tip(self, self._full_text)
+        self._tip_shown = True
+
+    def enterEvent(self, event):  # noqa: N802
+        if self._is_elided():
+            self._hover_timer.start(self.HOVER_DELAY_MS)
+        super().enterEvent(event)
+
+    def leaveEvent(self, event):  # noqa: N802
+        self._hover_timer.stop()
+        if self._tip_shown:
+            hide_hover_tip(self)
+            self._tip_shown = False
+        super().leaveEvent(event)
+
+    def hideEvent(self, event):  # noqa: N802
+        self._hover_timer.stop()
+        if self._tip_shown:
+            hide_hover_tip(self)
+            self._tip_shown = False
+        super().hideEvent(event)
+
+    def resizeEvent(self, event):  # noqa: N802
+        super().resizeEvent(event)
+        if self._tip_shown and not self._is_elided():
+            hide_hover_tip(self)
+            self._tip_shown = False
 
     def setText(self, text: str) -> None:  # noqa: N802
         self.setFullText(text)
@@ -616,6 +751,273 @@ def danger_button(text: str) -> QPushButton:
     return b
 
 
+class AutoHideScrollBar(QWidget):
+    """悬在视口内部的细滚动条：不占布局宽度、不压表头，操作时淡入、闲置后自动淡出。"""
+
+    HIT_WIDTH = 16
+    HANDLE_WIDTH = 6
+    RIGHT_INSET = 4
+    V_MARGIN = 6
+    MIN_HANDLE = 28
+    SHOW_MS = 120
+    HIDE_MS = 220
+    IDLE_MS = 1200
+
+    def __init__(self, view):
+        super().__init__(view.viewport())
+        self.view = view
+        self.bar = view.verticalScrollBar()
+        self._handle_top = self.V_MARGIN
+        self._handle_h = self.MIN_HANDLE
+        self._handle_rect = QRectF(0, 0, 0, 0)
+        self._dragging = False
+        self._drag_offset = 0.0
+        self._hover = False
+        self._interactive = False
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, False)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setMouseTracking(True)
+        self._effect = QGraphicsOpacityEffect(self)
+        self._effect.setOpacity(0.0)
+        self.setGraphicsEffect(self._effect)
+        self._anim = QPropertyAnimation(self._effect, b"opacity", self)
+        self._anim.finished.connect(self._on_fade_done)
+        self._hide_timer = QTimer(self)
+        self._hide_timer.setSingleShot(True)
+        self._hide_timer.timeout.connect(self._fade_out)
+        self.hide()
+        self.bar.rangeChanged.connect(self._on_range_changed)
+        self.bar.valueChanged.connect(self._on_value_changed)
+        viewport = view.viewport()
+        viewport.installEventFilter(self)
+        try:
+            viewport.setMouseTracking(True)
+        except Exception:
+            pass
+        self.sync_geometry()
+
+    def _can_scroll(self) -> bool:
+        try:
+            return self.bar.maximum() > self.bar.minimum() and self.view.viewport().height() > 20
+        except Exception:
+            return False
+
+    def handle_rect(self) -> QRectF:
+        return QRectF(self._handle_rect)
+
+    def sync_geometry(self) -> None:
+        viewport = self.view.viewport()
+        vw, vh = max(0, viewport.width()), max(0, viewport.height())
+        if not self._can_scroll() or vw <= 0 or vh <= 0:
+            self._hide_now()
+            return
+        self.setGeometry(max(0, vw - self.HIT_WIDTH), 0, self.HIT_WIDTH, vh)
+        track_h = max(1, vh - 2 * self.V_MARGIN)
+        page = max(1, int(self.bar.pageStep()))
+        span = max(1, self.bar.maximum() - self.bar.minimum())
+        total = span + page
+        ratio = min(1.0, max(0.0, page / float(total)))
+        handle_h = max(self.MIN_HANDLE, int(round(track_h * ratio)))
+        handle_h = min(track_h, handle_h)
+        val = max(0, min(span, self.bar.value() - self.bar.minimum()))
+        travel = max(1, track_h - handle_h)
+        self._handle_h = handle_h
+        self._handle_top = self.V_MARGIN + (travel * val / float(span))
+        x = self.HIT_WIDTH - self.RIGHT_INSET - self.HANDLE_WIDTH
+        self._handle_rect = QRectF(x, self._handle_top, self.HANDLE_WIDTH, handle_h)
+        self.update()
+        if self.isVisible():
+            self.raise_()
+
+    def _on_range_changed(self, *_args) -> None:
+        self.sync_geometry()
+        if self._can_scroll():
+            self.show_bar()
+
+    def _on_value_changed(self, *_args) -> None:
+        self.sync_geometry()
+        if self._can_scroll() and self.isVisible():
+            self._reset_timer()
+
+    def eventFilter(self, obj, event):  # noqa: N802
+        try:
+            if obj is self.view.viewport():
+                et = event.type()
+                if et in (QEvent.Type.Resize, QEvent.Type.Show):
+                    QTimer.singleShot(0, self.sync_geometry)
+                elif et == QEvent.Type.Wheel:
+                    if self._can_scroll():
+                        self.show_bar()
+                elif et == QEvent.Type.MouseMove:
+                    try:
+                        pos = event.position()
+                        if pos.x() >= max(0, obj.width() - self.HIT_WIDTH - 2) and self._can_scroll():
+                            self.show_bar()
+                    except Exception:
+                        pass
+                elif et == QEvent.Type.Leave:
+                    if not self._dragging:
+                        self._fade_out()
+        except Exception:
+            pass
+        return super().eventFilter(obj, event)
+
+    def _reset_timer(self) -> None:
+        try:
+            self._hide_timer.start(self.IDLE_MS)
+        except Exception:
+            pass
+
+    def show_bar(self) -> None:
+        if not self._can_scroll():
+            return
+        self.sync_geometry()
+        self._reset_timer()
+        try:
+            self._anim.stop()
+        except Exception:
+            pass
+        if getattr(theme, "REDUCE_MOTION", False):
+            self._effect.setOpacity(1.0)
+            self.setVisible(True)
+            self._set_interactive(True)
+            self.raise_()
+            return
+        self.setVisible(True)
+        self._set_interactive(True)
+        self.raise_()
+        cur = float(self._effect.opacity())
+        if cur >= 0.99:
+            return
+        self._anim.setDuration(self.SHOW_MS)
+        self._anim.setStartValue(cur)
+        self._anim.setEndValue(1.0)
+        self._anim.start()
+
+    def _set_interactive(self, on: bool) -> None:
+        self._interactive = bool(on)
+        self.setCursor(Qt.CursorShape.PointingHandCursor if on else Qt.CursorShape.ArrowCursor)
+
+    def _fade_out(self) -> None:
+        if self._dragging:
+            return
+        if not self.isVisible():
+            return
+        try:
+            self._anim.stop()
+        except Exception:
+            pass
+        if getattr(theme, "REDUCE_MOTION", False):
+            self._hide_now()
+            return
+        self._anim.setDuration(self.HIDE_MS)
+        self._anim.setStartValue(float(self._effect.opacity()))
+        self._anim.setEndValue(0.0)
+        self._anim.start()
+
+    def _on_fade_done(self) -> None:
+        try:
+            if float(self._effect.opacity()) <= 0.01 and not self._dragging:
+                self._hide_now()
+        except Exception:
+            pass
+
+    def _hide_now(self) -> None:
+        try:
+            self._anim.stop()
+        except Exception:
+            pass
+        self._hide_timer.stop()
+        self._dragging = False
+        self._hover = False
+        self._effect.setOpacity(0.0)
+        self.setVisible(False)
+
+    def paintEvent(self, _event):  # noqa: N802
+        if not self.isVisible():
+            return
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        painter.setPen(Qt.PenStyle.NoPen)
+        alpha = 118 if (self._hover or self._dragging) else 72
+        painter.setBrush(QColor(60, 60, 67, alpha))
+        painter.drawRoundedRect(self._handle_rect, self.HANDLE_WIDTH / 2.0, self.HANDLE_WIDTH / 2.0)
+        painter.end()
+
+    def enterEvent(self, event):  # noqa: N802
+        self._hover = True
+        self.update()
+        super().enterEvent(event)
+
+    def leaveEvent(self, event):  # noqa: N802
+        self._hover = False
+        self.update()
+        super().leaveEvent(event)
+
+    def _handle_center(self) -> float:
+        return self._handle_top + self._handle_h / 2.0
+
+    def mousePressEvent(self, event):  # noqa: N802
+        if event.button() != Qt.MouseButton.LeftButton or not self._can_scroll():
+            return super().mousePressEvent(event)
+        self._hide_timer.stop()
+        y = float(event.position().y())
+        if self._handle_rect.adjusted(-4, -4, 4, 4).contains(event.position()):
+            self._drag_offset = y - self._handle_top
+        else:
+            self._drag_offset = self._handle_h / 2.0
+            self._set_value_from_y(y)
+        self._dragging = True
+        self.show_bar()
+        event.accept()
+
+    def mouseMoveEvent(self, event):  # noqa: N802
+        if self._dragging:
+            self._set_value_from_y(float(event.position().y()))
+            event.accept()
+            return
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event):  # noqa: N802
+        if self._dragging:
+            self._dragging = False
+            self._reset_timer()
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
+
+    def _set_value_from_y(self, y: float) -> None:
+        vh = max(1, self.view.viewport().height())
+        track_h = max(1, vh - 2 * self.V_MARGIN)
+        travel = max(1, track_h - self._handle_h)
+        top = y - self._drag_offset
+        ratio = max(0.0, min(1.0, (top - self.V_MARGIN) / float(travel)))
+        vmin, vmax = self.bar.minimum(), self.bar.maximum()
+        self.bar.setValue(int(round(vmin + ratio * (vmax - vmin))))
+        self.sync_geometry()
+
+
+_SCROLLBAR_ATTR = "_auto_hide_scrollbar"
+
+
+def install_auto_hide_scrollbar(view):
+    """给 QAbstractScrollArea（表格/列表/滚动区）接入悬层自动隐藏竖向滚动条。"""
+    existing = getattr(view, _SCROLLBAR_ATTR, None)
+    if existing is not None:
+        try:
+            existing.sync_geometry()
+            return existing
+        except Exception:
+            pass
+    try:
+        view.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+    except Exception:
+        pass
+    overlay = AutoHideScrollBar(view)
+    setattr(view, _SCROLLBAR_ATTR, overlay)
+    return overlay
+
+
 def configure_table(table, headers: list[str], stretch_col: int = 1, checkable: bool = False) -> None:
     table.setColumnCount(len(headers))
     table.setHorizontalHeaderLabels(headers)
@@ -635,6 +1037,7 @@ def configure_table(table, headers: list[str], stretch_col: int = 1, checkable: 
         header.setSectionResizeMode(stretch_col, QHeaderView.ResizeMode.Stretch)
     if checkable:
         table.setColumnWidth(0, 38)
+    install_auto_hide_scrollbar(table)
 
 
 class _ComboRowDelegate(QStyledItemDelegate):

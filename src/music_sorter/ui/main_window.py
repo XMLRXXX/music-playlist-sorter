@@ -80,6 +80,7 @@ class MainWindow(QMainWindow):
             self.stack.addWidget(page)
         self.wizard.account_changed.connect(self._update_account_pill)
         self.wizard.navigate_page.connect(self.show_page)
+        self.wizard.play_requested.connect(self._on_play_requested)
         self.playlist_page.play_requested.connect(self._on_play_requested)
         self.likes_page.play_requested.connect(self._on_play_requested)
 

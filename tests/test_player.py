@@ -125,7 +125,7 @@ class QQPlaybackTest(unittest.TestCase):
 
             async def get_song_urls(self, file_info, file_type=None, credential=None):
                 calls["types"].append(file_type)
-                if file_type == SongFileType.FLAC:
+                if file_type in (SongFileType.FLAC, SongFileType.OGG_640, SongFileType.OGG_320):
                     return _Obj(data=[_Obj(result=104003, purl="", filename="")])
                 if file_type == SongFileType.MP3_320:
                     return _Obj(data=[_Obj(result=0, purl="M800mediamid001.mp3?vkey=abc", filename="M800mediamid001.mp3")])
@@ -160,7 +160,7 @@ class QQPlaybackTest(unittest.TestCase):
         self.assertTrue(info["vip"])
         self.assertEqual(info["duration_ms"], 180000)
         self.assertEqual(info["cover_url"], "https://y.gtimg.cn/cover.jpg")
-        self.assertEqual(len(calls["types"]), 2)
+        self.assertEqual(len(calls["types"]), 3)
 
         info2 = p.play_url({"song_id": "1024", "mid": "songmid001"}, quality="standard")
         self.assertEqual(info2["quality_label"], "标准")

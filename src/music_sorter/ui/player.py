@@ -21,10 +21,14 @@ from PySide6.QtWidgets import (
 )
 
 from . import theme
-from .widgets import make_label, secondary_button
+from .widgets import install_auto_hide_scrollbar, make_label, secondary_button
 from .workers import run_task
 from ..config import load_config, save_config
 from ..providers.base import format_comment_count
+from ..quality import (
+    QUALITY_DESCS, QUALITY_LABELS, QUALITY_RANK, format_quality_size, normalize_available_qualities,
+    normalize_quality,
+)
 from ..storage import read_csv, song_key
 
 try:
@@ -259,6 +263,7 @@ class PlayerController(QObject):
     position_changed = Signal(int, int)
     volume_changed = Signal(int)
     quality_changed = Signal(str, str)
+    qualities_changed = Signal(object)
     liked_changed = Signal(bool)
     comments_ready = Signal(object)
     cover_changed = Signal(object)
@@ -276,6 +281,8 @@ class PlayerController(QObject):
         self.index = -1
         self._liked_all = False
         self.quality_mode = "standard"
+        self.available_qualities: list[dict] = []
+        self.actual_quality_mode = ""
         self.shuffle = False
         self._shuffle_history: list[int] = []
         self._resolve_token = 0
@@ -304,8 +311,7 @@ class PlayerController(QObject):
         except Exception:
             cfg = {}
         player_cfg = cfg.get("player") if isinstance(cfg.get("player"), dict) else {}
-        if str(player_cfg.get("quality") or "").lower() == "sq":
-            self.quality_mode = "sq"
+        self.quality_mode = normalize_quality(player_cfg.get("quality"))
         self.shuffle = bool(player_cfg.get("shuffle", False))
         try:
             self._volume = int(player_cfg.get("volume", 70))
@@ -457,6 +463,8 @@ class PlayerController(QObject):
         self._duration_ms = 0
         self._fallback_for_token = -1
         self._loading = True
+        self.available_qualities = []
+        self.actual_quality_mode = ""
         platform = self.platform
         quality = self.quality_mode
         provider = self.state.platform(platform)
@@ -471,6 +479,10 @@ class PlayerController(QObject):
         self.liked_changed.emit(self.is_liked(row))
         self.comments_ready.emit({"count": 0, "display": "", "loading": True})
         self.quality_changed.emit(quality, "")
+        self.qualities_changed.emit({
+            "available": [], "actual_mode": "", "actual_label": "",
+            "requested": quality, "loading": True,
+        })
         self.position_changed.emit(self._resume_ms, 0)
 
         info_key = (platform, key, quality)
@@ -567,15 +579,29 @@ class PlayerController(QObject):
         except (TypeError, ValueError):
             self._duration_ms = 0
         quality_label = str(info.get("quality_label") or "")
+        available = normalize_available_qualities(info.get("available_qualities"))
+        actual_mode = normalize_quality(info.get("quality_level") or self.quality_mode)
+        if not available and quality_label:
+            available = normalize_available_qualities([{
+                "mode": actual_mode, "label": quality_label,
+                "size_bytes": 0, "vip": bool(info.get("vip")),
+            }])
+        self.available_qualities = available
+        self.actual_quality_mode = actual_mode
         self.quality_changed.emit(self.quality_mode, quality_label)
+        self.qualities_changed.emit({
+            "available": list(available), "actual_mode": actual_mode,
+            "actual_label": quality_label, "requested": self.quality_mode, "loading": False,
+        })
         self.track_changed.emit({
             "row": row, "index": self.index, "total": len(self.queue),
             "loading": False, "quality_mode": self.quality_mode, "platform": platform,
             "vip": bool(info.get("vip")), "trial": bool(info.get("trial")),
             "quality_label": quality_label, "duration_ms": self._duration_ms,
         })
-        if self.quality_mode == "sq" and quality_label and quality_label != "SQ":
-            self.message.emit(f"当前歌曲没有可用的 SQ 音质，已自动降级为 {quality_label} 播放")
+        if QUALITY_RANK.get(actual_mode, 0) < QUALITY_RANK.get(self.quality_mode, 0) and quality_label:
+            wanted = QUALITY_DESCS.get(self.quality_mode, self.quality_mode)
+            self.message.emit(f"当前歌曲没有可用的 {QUALITY_LABELS.get(self.quality_mode, self.quality_mode)} 音质，已自动降级为 {quality_label} 播放")
 
         cover_url = str(info.get("cover_url") or "")
         if cover_url:
@@ -683,7 +709,7 @@ class PlayerController(QObject):
         self._save_settings_later()
 
     def set_quality(self, mode: str) -> None:
-        mode = "sq" if str(mode).lower() == "sq" else "standard"
+        mode = normalize_quality(mode)
         if mode == self.quality_mode:
             self.quality_changed.emit(self.quality_mode, str((self._info or {}).get("quality_label") or ""))
             return
@@ -1005,6 +1031,113 @@ class PlayerController(QObject):
 # =========================================================================
 # 底部播放栏
 # =========================================================================
+class QualityItem(QFrame):
+    """音质小窗中的单个档位行。"""
+
+    clicked = Signal(str)
+
+    def __init__(self, item: dict, selected: bool = False, parent=None):
+        super().__init__(parent)
+        self.mode = normalize_quality(item.get("mode") or item.get("label"))
+        self.setObjectName("qualityItem")
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setFixedHeight(50)
+        hl = QHBoxLayout(self)
+        hl.setContentsMargins(8, 6, 10, 6)
+        hl.setSpacing(10)
+
+        mark = QLabel("✓" if selected else "")
+        mark.setFixedSize(18, 18)
+        mark.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        if selected:
+            mark.setStyleSheet(
+                f"background: {theme.ACCENT}; color: #ffffff; border-radius: 9px; "
+                f"font-size: {theme.fs(8)}; font-weight: 700;"
+            )
+        else:
+            mark.setStyleSheet("background: transparent; border: 1.5px solid #d2d2d9; border-radius: 9px;")
+        mark.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        hl.addWidget(mark, 0, Qt.AlignmentFlag.AlignVCenter)
+
+        info = QVBoxLayout()
+        info.setContentsMargins(0, 0, 0, 0)
+        info.setSpacing(1)
+        top = QHBoxLayout()
+        top.setContentsMargins(0, 0, 0, 0)
+        top.setSpacing(6)
+        label = QLabel(str(item.get("label") or QUALITY_LABELS.get(self.mode, self.mode)))
+        label.setStyleSheet(
+            f"color: {theme.TEXT}; font-size: {theme.fs(10)}; font-weight: 700; background: transparent;"
+        )
+        label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        top.addWidget(label)
+        if item.get("vip") and self.mode != "standard":
+            badge = QLabel("VIP")
+            badge.setObjectName("qualityVip")
+            badge.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+            top.addWidget(badge)
+        top.addStretch(1)
+        info.addLayout(top)
+
+        desc = str(item.get("desc") or QUALITY_DESCS.get(self.mode, ""))
+        size_text = format_quality_size(item.get("size_bytes"))
+        sub_text = f"{desc}（{size_text}）" if size_text else desc
+        sub = QLabel(sub_text)
+        sub.setObjectName("qualityDesc")
+        sub.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        info.addWidget(sub)
+        hl.addLayout(info, 1)
+
+    def mouseReleaseEvent(self, event):  # noqa: N802
+        if event.button() == Qt.MouseButton.LeftButton and self.rect().contains(event.position().toPoint()):
+            self.clicked.emit(self.mode)
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
+
+
+class QualityPopup(QFrame):
+    """类似 QQ 音乐的浅色音质选择小窗，只展示当前歌曲真实拥有的档位。"""
+
+    quality_selected = Signal(str)
+
+    def __init__(self, items: list[dict], current_mode: str = "", loading: bool = False,
+                 empty_text: str = "", parent=None):
+        super().__init__(parent, Qt.WindowType.Popup | Qt.WindowType.FramelessWindowHint)
+        self.setObjectName("qualityPopup")
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        self.item_widgets: list[QualityItem] = []
+
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(6, 6, 6, 6)
+        card = QFrame()
+        card.setObjectName("qualityPopupCard")
+        outer.addWidget(card)
+
+        cl = QVBoxLayout(card)
+        cl.setContentsMargins(6, 6, 6, 6)
+        cl.setSpacing(1)
+        ordered = sorted(items or [], key=lambda it: -QUALITY_RANK.get(normalize_quality(it.get("mode")), 0))
+        if ordered:
+            for item in ordered:
+                mode = normalize_quality(item.get("mode"))
+                w = QualityItem(item, selected=(mode == normalize_quality(current_mode)), parent=card)
+                w.clicked.connect(self._choose)
+                cl.addWidget(w)
+                self.item_widgets.append(w)
+        else:
+            msg = QLabel(empty_text or ("正在读取这首歌的音质…" if loading else "暂无这首歌的音质信息"))
+            msg.setObjectName("qualityDesc")
+            msg.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            msg.setContentsMargins(14, 14, 14, 14)
+            cl.addWidget(msg)
+        self.setFixedWidth(236)
+
+    def _choose(self, mode: str) -> None:
+        self.quality_selected.emit(normalize_quality(mode))
+        self.close()
+
+
 class PlayerBar(QFrame):
     toggle_lyrics_requested = Signal()
     toggle_queue_requested = Signal()
@@ -1030,6 +1163,8 @@ class PlayerBar(QFrame):
         self._syncing_volume = False
         self._duration_ms = 0
         self._comment_dialog: CommentsDialog | None = None
+        self._quality_state: dict = {}
+        self._quality_popup: QualityPopup | None = None
         self._build()
         self._connect()
         self._apply_initial_state()
@@ -1186,7 +1321,6 @@ class PlayerBar(QFrame):
         sep.setFixedSize(1, 22)
         self.quality_btn = QPushButton("标准")
         self.quality_btn.setObjectName("qualityBtn")
-        self.quality_btn.setCheckable(True)
         self.quality_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.quality_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.quality_btn.setFixedSize(40, 26)
@@ -1233,7 +1367,7 @@ class PlayerBar(QFrame):
         self.seek_slider.sliderReleased.connect(self._on_seek_released)
         self.volume_btn.clicked.connect(c.toggle_mute)
         self.volume_slider.valueChanged.connect(self._on_volume_slider_changed)
-        self.quality_btn.clicked.connect(lambda checked: c.set_quality("sq" if checked else "standard"))
+        self.quality_btn.clicked.connect(self._open_quality_popup)
         self.lyrics_btn.clicked.connect(self.toggle_lyrics_requested.emit)
         self.queue_btn.clicked.connect(self.toggle_queue_requested.emit)
 
@@ -1243,6 +1377,8 @@ class PlayerBar(QFrame):
         c.position_changed.connect(self._on_position)
         c.volume_changed.connect(self._on_volume_changed)
         c.quality_changed.connect(self._on_quality_changed)
+        if hasattr(c, "qualities_changed"):
+            c.qualities_changed.connect(self._on_qualities_changed)
         c.liked_changed.connect(self._on_liked_changed)
         c.comments_ready.connect(self._on_comments_ready)
         c.cover_changed.connect(self._on_cover)
@@ -1418,15 +1554,92 @@ class PlayerBar(QFrame):
         self.volume_btn.setIcon(self._icon("mute" if muted else "volume", theme.TEXT_SECONDARY, 18))
         self.volume_btn.setToolTip("取消静音" if muted else "静音")
 
+    def _set_quality_active(self, active: bool) -> None:
+        self.quality_btn.setProperty("active", "true" if active else "false")
+        style = self.quality_btn.style()
+        if style is not None:
+            style.unpolish(self.quality_btn)
+            style.polish(self.quality_btn)
+        self.quality_btn.update()
+
+    def _display_quality_label(self, actual_label: str, mode: str) -> str:
+        if actual_label in ("标准", "HQ", "SQ"):
+            return actual_label
+        return QUALITY_LABELS.get(normalize_quality(mode), "标准")
+
     def _on_quality_changed(self, mode: str, actual: str) -> None:
-        self.quality_btn.blockSignals(True)
-        self.quality_btn.setChecked(mode == "sq")
-        self.quality_btn.setText("SQ" if mode == "sq" else "标准")
-        self.quality_btn.blockSignals(False)
+        mode = normalize_quality(mode)
+        self.quality_btn.setText(self._display_quality_label(actual, mode))
+        active = bool(actual) and actual in ("SQ", "HQ")
+        self._set_quality_active(active)
         if actual:
-            self.quality_btn.setToolTip(f"当前音质：{actual}；点击切换 标准 / SQ（无损）")
+            self.quality_btn.setToolTip(f"当前音质：{actual}；点击选择音质")
         else:
-            self.quality_btn.setToolTip("音质：标准 / SQ（无损）；点击切换")
+            self.quality_btn.setToolTip("点击选择音质（标准 / HQ / SQ）")
+
+    def _on_qualities_changed(self, payload) -> None:
+        if not isinstance(payload, dict):
+            return
+        data = dict(payload)
+        data["available"] = normalize_available_qualities(data.get("available"))
+        self._quality_state = data
+        loading = bool(data.get("loading"))
+        requested = normalize_quality(data.get("requested") or self.controller.quality_mode)
+        actual_mode = str(data.get("actual_mode") or "")
+        actual_label = str(data.get("actual_label") or "")
+        if loading:
+            text = QUALITY_LABELS.get(requested, "标准")
+            tooltip = "正在读取这首歌的音质信息…" if requested != "standard" else "点击选择音质（标准 / HQ / SQ）"
+            self._set_quality_active(False)
+            if self._quality_popup is not None:
+                try:
+                    self._quality_popup.close()
+                except Exception:
+                    pass
+        else:
+            text = self._display_quality_label(actual_label, actual_mode or requested)
+            tooltip = f"当前音质：{actual_label or text}；点击选择音质"
+            self._set_quality_active((actual_mode or requested) in ("hq", "sq") or actual_label in ("HQ", "SQ"))
+        self.quality_btn.setText(text)
+        self.quality_btn.setToolTip(tooltip)
+
+    def _open_quality_popup(self) -> None:
+        if self._quality_popup is not None:
+            try:
+                self._quality_popup.close()
+            except Exception:
+                pass
+            self._quality_popup = None
+        state = dict(self._quality_state or {})
+        available = normalize_available_qualities(state.get("available"))
+        loading = bool(state.get("loading"))
+        requested = normalize_quality(state.get("requested") or self.controller.quality_mode)
+        actual_mode = str(state.get("actual_mode") or "")
+        actual_label = str(state.get("actual_label") or "")
+        if not available and actual_label and not loading:
+            available = normalize_available_qualities([{
+                "mode": actual_mode or requested, "label": actual_label, "size_bytes": 0,
+            }])
+        empty_text = "正在读取这首歌的音质…" if loading else "暂无这首歌的音质信息"
+        popup = QualityPopup(available, current_mode=actual_mode or requested,
+                             loading=loading, empty_text=empty_text, parent=self)
+        popup.quality_selected.connect(self.controller.set_quality)
+        self._quality_popup = popup
+        popup.adjustSize()
+        btn = self.quality_btn
+        pos = btn.mapToGlobal(QPoint(0, 0))
+        w, h = popup.width(), popup.height()
+        x = pos.x() + btn.width() - w + 10
+        y = pos.y() - h + 6
+        screen = QGuiApplication.screenAt(pos) or QGuiApplication.primaryScreen()
+        if screen is not None:
+            geo = screen.availableGeometry()
+            x = max(geo.left() + 6, min(x, geo.right() - w - 6))
+            if y < geo.top() + 6:
+                y = pos.y() + btn.height() - 2
+        popup.move(int(x), int(y))
+        popup.show()
+        popup.raise_()
 
     def _on_liked_changed(self, liked: bool) -> None:
         if liked:
@@ -1562,6 +1775,7 @@ class LyricsPanel(QFrame):
 
         self.list = QListWidget()
         self.list.setObjectName("lyricsList")
+        install_auto_hide_scrollbar(self.list)
         self.list.setWordWrap(True)
         self.list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.list.setSelectionMode(QAbstractItemView.SelectionMode.NoSelection)
@@ -1717,6 +1931,7 @@ class QueuePanel(QFrame):
 
         self.list = QListWidget()
         self.list.setObjectName("queueList")
+        install_auto_hide_scrollbar(self.list)
         self.list.setWordWrap(False)
         self.list.setTextElideMode(Qt.TextElideMode.ElideRight)
         self.list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)

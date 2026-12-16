@@ -837,12 +837,22 @@ QProgressBar::chunk {{
 }}
 QSplitter::handle {{ background: transparent; width: 12px; }}
 QToolTip {{
-    background: #2c2c2e;
-    color: #ffffff;
-    border: none;
+    background: #ffffff;
+    color: {TEXT};
+    border: 1px solid {BORDER};
     padding: 5px 8px;
     border-radius: 6px;
-    font-size: 9pt;
+    font-size: 10pt;
+}}
+QFrame#hoverTip {{
+    background: #ffffff;
+    border: 1px solid {BORDER};
+    border-radius: 8px;
+}}
+QLabel#hoverTipText {{
+    color: {TEXT};
+    background: transparent;
+    font-size: 10pt;
 }}
 
 /* ---------- 2.1 底部播放栏 / 歌词 / 队列 ---------- */
@@ -922,7 +932,30 @@ QPushButton#qualityBtn {{
     font-weight: 700;
 }}
 QPushButton#qualityBtn:hover {{ background: #e6e6ec; }}
-QPushButton#qualityBtn:checked {{ background: {ACCENT_SOFT}; color: {ACCENT}; }}
+QPushButton#qualityBtn[active="true"] {{ background: {ACCENT_SOFT}; color: {ACCENT}; }}
+QFrame#qualityPopupCard {{
+    background: #ffffff;
+    border: 1px solid #d9d9e0;
+    border-radius: 12px;
+}}
+QFrame#qualityItem {{
+    background: transparent;
+    border-radius: 9px;
+}}
+QFrame#qualityItem:hover {{ background: #f2f2f7; }}
+QLabel#qualityDesc {{
+    color: {TEXT_TERTIARY};
+    background: transparent;
+    font-size: 8.5pt;
+}}
+QLabel#qualityVip {{
+    background: #fff1d6;
+    color: #b86b00;
+    border-radius: 4px;
+    padding: 1px 4px;
+    font-size: 7pt;
+    font-weight: 700;
+}}
 QPushButton#lyricsBtn {{
     background: transparent;
     color: {TEXT_SECONDARY};

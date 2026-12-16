@@ -606,6 +606,51 @@ class QQProvider(BaseProvider):
         return self._batch_song_operation("unlike_song", rows, batch, sleep, progress, cancel_check, dirid=None)
 
     # ---------------- 2.1 直接播放 / 歌词 / 评论 ----------------
+    @staticmethod
+    def _available_qualities(track) -> list[dict]:
+        from ..quality import make_quality
+
+        file_obj = getattr(track, "file", None)
+        if file_obj is None:
+            return []
+
+        def to_int(value) -> int:
+            try:
+                return max(0, int(value or 0))
+            except (TypeError, ValueError):
+                return 0
+
+        def first_size(*names) -> int:
+            for name in names:
+                val = to_int(getattr(file_obj, name, 0))
+                if val > 0:
+                    return val
+            return 0
+
+        size_new = list(getattr(file_obj, "size_new", None) or [])
+
+        def new_size(idx: int) -> int:
+            return to_int(size_new[idx]) if 0 <= idx < len(size_new) else 0
+
+        size_std = first_size("size_128mp3")
+        size_hq = first_size("size_320mp3", "size_192ogg", "size_192aac")
+        if size_hq <= 0:
+            size_hq = new_size(3)  # OGG 320k
+        size_sq = first_size("size_flac")
+        if size_sq <= 0:
+            size_sq = new_size(5)  # OGG 640k（SQ 无损）
+
+        pay = getattr(track, "pay", None)
+        vip = bool(to_int(getattr(pay, "pay_play", 0)) > 0 or to_int(getattr(pay, "pay_month", 0)) > 0)
+        out: list[dict] = []
+        if size_std > 0:
+            out.append(make_quality("standard", size_std, False))
+        if size_hq > 0:
+            out.append(make_quality("hq", size_hq, vip))
+        if size_sq > 0:
+            out.append(make_quality("sq", size_sq, vip))
+        return out
+
     def play_url(self, row: dict, quality: str = "standard") -> dict:
         async def run():
             from qqmusic_api.modules.song import SongFileInfo, SongFileType
@@ -638,18 +683,29 @@ class QQProvider(BaseProvider):
             except (TypeError, ValueError):
                 stype = int(str(row.get("song_type") or "0") or 0)
 
-            if str(quality).lower() == "sq":
+            requested = str(quality or "standard").strip().lower()
+            if requested == "sq":
                 candidates = [
                     ("SQ", "sq", SongFileType.FLAC),
+                    ("SQ", "sq", SongFileType.OGG_640),
                     ("HQ", "hq", SongFileType.MP3_320),
+                    ("HQ", "hq", SongFileType.OGG_320),
+                    ("HQ", "hq", SongFileType.ACC_192),
                     ("标准", "standard", SongFileType.MP3_128),
-                    ("标准", "standard", SongFileType.ACC_192),
+                ]
+            elif requested == "hq":
+                candidates = [
+                    ("HQ", "hq", SongFileType.MP3_320),
+                    ("HQ", "hq", SongFileType.OGG_320),
+                    ("HQ", "hq", SongFileType.ACC_192),
+                    ("标准", "standard", SongFileType.MP3_128),
                 ]
             else:
                 candidates = [
                     ("标准", "standard", SongFileType.MP3_128),
                     ("标准", "standard", SongFileType.ACC_192),
                 ]
+            available = self._available_qualities(track)
 
             sips: list[str] = []
             try:
@@ -713,7 +769,8 @@ class QQProvider(BaseProvider):
                     "cover_url": cover,
                     "duration_ms": duration_ms,
                     "trial": trial,
-                    "requested_quality": str(quality).lower(),
+                    "requested_quality": requested,
+                    "available_qualities": available,
                 }
 
             if last_result == 104003:

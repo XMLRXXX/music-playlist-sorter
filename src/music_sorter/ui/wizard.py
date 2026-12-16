@@ -16,8 +16,8 @@ from . import theme
 from .dialogs import LabelEditorDialog, QuickLookDialog, RiskControlDialog, SchemeFilterDialog
 from .widgets import (
     ElidedLabel, FilterEditorWidget, RiskBanner, SlidingPill, StableComboBox, StatCard, StepRail, TagChip,
-    Toast, configure_table, danger_button, ghost_button, hbox, make_card, make_label, page_header,
-    primary_button, secondary_button, vbox,
+    Toast, configure_table, danger_button, ghost_button, hbox, install_auto_hide_scrollbar, make_card,
+    make_label, page_header, primary_button, secondary_button, vbox,
 )
 from .workers import run_task
 from .. import schemes as schemes_mod
@@ -45,6 +45,23 @@ def _make_banner_frame(obj: str = "banner") -> QFrame:
     f = QFrame()
     f.setObjectName(obj)
     return f
+
+
+class PreviewSongRow(QFrame):
+    """第 3 步右侧预览行：单击行空白处试听，按钮点击不冒泡"""
+
+    clicked = Signal()
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+
+    def mouseReleaseEvent(self, event):  # noqa: N802
+        if event.button() == Qt.MouseButton.LeftButton and self.rect().contains(event.position().toPoint()):
+            self.clicked.emit()
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
 
 
 class SchemeCard(QFrame):
@@ -223,6 +240,7 @@ class SuggestionCard(QFrame):
 class WizardPage(QWidget):
     account_changed = Signal(dict)
     navigate_page = Signal(str)
+    play_requested = Signal(str, object, int, bool)
 
     def __init__(self, state, platform: str = "qq", parent=None):
         super().__init__(parent)
@@ -1107,6 +1125,7 @@ class WizardPage(QWidget):
 
         # 左栏：筛选条件（唯一滚动容器）
         scroll = QScrollArea()
+        install_auto_hide_scrollbar(scroll)
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QFrame.Shape.NoFrame)
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
@@ -1209,7 +1228,7 @@ class WizardPage(QWidget):
                 w.setParent(None)
                 w.deleteLater()
         if not matched:
-            hint = (make_label("勾选条件后，这里会实时列出前 8 首命中歌曲，可直接改分类。", "muted", wrap=True)
+            hint = (make_label("勾选条件后，这里会实时列出前 8 首命中歌曲，点击可试听、可直接改分类。", "muted", wrap=True)
                     if not filter_enabled(self.current_filter)
                     else make_label("没有命中歌曲，试试放宽条件或清空部分标签。", "muted", wrap=True))
             hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -1218,7 +1237,7 @@ class WizardPage(QWidget):
             self.result_foot_hint.setText("")
             return
         shown = matched[:8]
-        for row in shown:
+        for shown_idx, row in enumerate(shown):
             try:
                 idx = next(i for i, r0 in enumerate(self.rows) if r0 is row)
             except StopIteration:
@@ -1226,18 +1245,24 @@ class WizardPage(QWidget):
                     idx = self.rows.index(row)
                 except ValueError:
                     idx = -1
-            self.result_list_layout.addWidget(self._make_result_row(row, idx))
+            self.result_list_layout.addWidget(self._make_result_row(row, idx, matched, shown_idx))
         self.result_list_layout.addStretch(1)
         if len(matched) > 8:
-            self.result_foot_hint.setText(f"仅显示前 8 首，共 {len(matched)} 首；点「查看全部」看完整列表。")
+            self.result_foot_hint.setText(f"点击歌曲可试听；仅显示前 8 首，共 {len(matched)} 首；点「查看全部」看完整列表。")
         else:
-            self.result_foot_hint.setText(f"共 {len(matched)} 首，已全部显示。")
+            self.result_foot_hint.setText(f"点击歌曲可试听；共 {len(matched)} 首，已全部显示。")
 
-    def _make_result_row(self, row: dict, index: int) -> QFrame:
-        box = QFrame()
+    def _make_result_row(self, row: dict, index: int, matched: list[dict] | None = None,
+                         matched_index: int = -1) -> QFrame:
+        box = PreviewSongRow()
         box.setObjectName("resultRow")
         box.setFixedHeight(54)
         hl = hbox(box, (10, 6, 10, 6), 8)
+        play_icon = QLabel()
+        play_icon.setPixmap(theme.tabler_icon("player-play", theme.TEXT_TERTIARY, 14).pixmap(14, 14))
+        play_icon.setFixedSize(16, 16)
+        play_icon.setStyleSheet("background: transparent;")
+        hl.addWidget(play_icon, 0, Qt.AlignmentFlag.AlignVCenter)
         info = QVBoxLayout()
         info.setSpacing(0)
         title = ElidedLabel(row.get("歌名", "") or "（未知歌名）")
@@ -1264,7 +1289,19 @@ class WizardPage(QWidget):
         edit_btn.setEnabled(index >= 0)
         edit_btn.clicked.connect(lambda _=False, i=index: self._edit_song_labels(i))
         hl.addWidget(edit_btn, 0, Qt.AlignmentFlag.AlignVCenter)
+        if matched and 0 <= matched_index < len(matched):
+            queue_rows = list(matched)
+            queue_idx = int(matched_index)
+            box.clicked.connect(lambda q=queue_rows, i=queue_idx: self._play_preview_rows(q, i))
+        else:
+            box.setCursor(Qt.CursorShape.ArrowCursor)
         return box
+
+    def _play_preview_rows(self, rows, index: int) -> None:
+        rows = list(rows or [])
+        if index < 0 or index >= len(rows):
+            return
+        self.play_requested.emit(self.platform, rows, int(index), True)
 
     def _edit_song_labels(self, index: int) -> None:
         if index < 0 or index >= len(self.rows):
@@ -1287,8 +1324,9 @@ class WizardPage(QWidget):
 
     def _view_hit_songs(self) -> None:
         rows = filter_rows(self.rows, self.current_filter, self.taxonomy)
-        dlg = QuickLookDialog("命中歌曲", f"共 {len(rows)} 首 · {schemes_mod.summarize_filter(self.current_filter)}",
+        dlg = QuickLookDialog("命中歌曲", f"共 {len(rows)} 首 · 双击任意歌曲即可试听；{schemes_mod.summarize_filter(self.current_filter)}",
                               rows, self.taxonomy, self)
+        dlg.play_requested.connect(lambda q, i: self.play_requested.emit(self.platform, q, i, True))
         dlg.exec()
 
     # =====================================================================
@@ -1384,6 +1422,7 @@ class WizardPage(QWidget):
         outer.addWidget(top_card)
 
         scroll = QScrollArea()
+        install_auto_hide_scrollbar(scroll)
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QFrame.Shape.NoFrame)
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
@@ -1984,8 +2023,9 @@ class WizardPage(QWidget):
         if 0 <= row < len(self.previews):
             p = self.previews[row]
             dlg = QuickLookDialog(f"{p.get('name') or '未命名'} · 命中歌曲",
-                                  f"共 {p.get('matched_count', 0)} 首 · {p.get('summary', '')}",
+                                  f"共 {p.get('matched_count', 0)} 首 · 双击任意歌曲即可试听；{p.get('summary', '')}",
                                   p.get("matched_rows") or [], self.taxonomy, self)
+            dlg.play_requested.connect(lambda q, i: self.play_requested.emit(self.platform, q, i, True))
             dlg.exec()
 
     def _start_apply(self) -> None:

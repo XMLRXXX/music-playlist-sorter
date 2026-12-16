@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
     QAbstractItemView, QDialog, QFrame, QHBoxLayout, QHeaderView, QLabel,
@@ -41,6 +41,8 @@ def _setup_table(table: QTableWidget, headers: list[str], stretch_col: int = 1) 
     header.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
     header.setSectionResizeMode(stretch_col, QHeaderView.ResizeMode.Stretch)
     table.setColumnWidth(0, 38)
+    from .widgets import install_auto_hide_scrollbar
+    install_auto_hide_scrollbar(table)
 
 
 class CheckableTableDialog(QDialog):
@@ -289,7 +291,7 @@ class ArtistPickerDialog(QDialog):
 class SchemeFilterDialog(QDialog):
     def __init__(self, taxonomy: list[dict], rows: list[dict], filters: dict, parent=None):
         super().__init__(parent)
-        from .widgets import FilterEditorWidget  # 延迟导入，避免循环依赖
+        from .widgets import FilterEditorWidget, install_auto_hide_scrollbar  # 延迟导入，避免循环依赖
         self.setWindowTitle("编辑筛选条件")
         self.resize(760, 760)
         root = QVBoxLayout(self)
@@ -297,6 +299,7 @@ class SchemeFilterDialog(QDialog):
         root.setSpacing(12)
         _dialog_header(root, "编辑筛选条件", "同一类多选为“或”，不同类之间为“且”；不勾选的条件不参与筛选。")
         scroll = QScrollArea()
+        install_auto_hide_scrollbar(scroll)
         scroll.setWidgetResizable(True)
         self.editor = FilterEditorWidget(taxonomy, rows, filters)
         scroll.setWidget(self.editor)
@@ -350,10 +353,13 @@ class ReLikeDialog(CheckableTableDialog):
 
 
 class QuickLookDialog(QDialog):
+    play_requested = Signal(object, int)
+
     def __init__(self, title: str, subtitle: str, rows: list[dict], taxonomy: list[dict], parent=None):
         super().__init__(parent)
         self.setWindowTitle(title)
         self.resize(940, 620)
+        self._rows = list(rows or [])
         root = QVBoxLayout(self)
         root.setContentsMargins(24, 22, 24, 20)
         root.setSpacing(12)
@@ -380,6 +386,7 @@ class QuickLookDialog(QDialog):
                     item.setForeground(QColor(theme.WARNING))
                 table.setItem(i, j, item)
             table.setRowHeight(i, 38)
+        table.cellDoubleClicked.connect(self._on_row_double_clicked)
         root.addWidget(table, 1)
         footer = QHBoxLayout()
         footer.addStretch(1)
@@ -388,6 +395,11 @@ class QuickLookDialog(QDialog):
         close_btn.clicked.connect(self.accept)
         footer.addWidget(close_btn)
         root.addLayout(footer)
+
+
+    def _on_row_double_clicked(self, row: int, _col: int) -> None:
+        if 0 <= row < len(self._rows):
+            self.play_requested.emit(list(self._rows), int(row))
 
 
 class LabelEditorDialog(QDialog):
