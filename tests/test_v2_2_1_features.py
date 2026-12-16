@@ -458,6 +458,10 @@ class UiV221Test(unittest.TestCase):
         self.assertFalse(is_allowed_netease_url(QUrl("https://example.com/")))
         with tempfile.TemporaryDirectory() as tmp:
             state = AppState(Path(tmp))
+            # 模拟旧的接口二维码文件遗留：未点击备用二维码登录时不应展示。
+            npath = state.paths("netease")["dir"]; npath.mkdir(parents=True, exist_ok=True)
+            from PySide6.QtGui import QPixmap
+            pm = QPixmap(20, 20); pm.fill(); pm.save(str(npath / "login_qr.png"))
             win = MainWindow(state)
             win._on_platform_changed("netease")
             self.app.processEvents()
@@ -466,6 +470,8 @@ class UiV221Test(unittest.TestCase):
             self.assertFalse(w.qr_login_btn.isHidden())
             self.assertFalse(w.cookie_import_btn.isHidden())
             self.assertFalse(w.login_btn.isHidden())
+            self.assertTrue(w.qr_label.pixmap() is None or w.qr_label.pixmap().isNull())
+            self.assertIn("官方网页", w.qr_label.text())
             win.close()
             self.app.processEvents()
 

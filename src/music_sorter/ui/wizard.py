@@ -3,7 +3,7 @@ from __future__ import annotations
 import copy
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QTimer, QUrl, Signal
+from PySide6.QtCore import QCoreApplication, QEvent, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QColor, QDesktopServices, QPixmap
 from PySide6.QtWidgets import (
     QAbstractItemView, QCheckBox, QDoubleSpinBox, QFileDialog, QFrame, QGridLayout,
@@ -378,7 +378,7 @@ class WizardPage(QWidget):
         self.sleep_spin.setValue(0.6 if self.platform == "qq" else 1.0)
         if hasattr(self, "qr_label"):
             self.qr_label.setPixmap(QPixmap())
-            self.qr_label.setText("二维码将在这里显示")
+            self.qr_label.setText("二维码将在这里显示" if self.platform == "qq" else "官方网页\n登录窗口")
         self._update_login_ui()
         self._update_sync_ui()
         self._update_hit_preview()
@@ -757,7 +757,17 @@ class WizardPage(QWidget):
             return
         dlg = NeteaseWebLoginDialog(p, self)
         dlg.login_succeeded.connect(self._on_web_login_succeeded)
-        dlg.exec()
+        try:
+            dlg.exec()
+        finally:
+            # 对话框父对象是向导页，exec() 返回后若不销毁会一直持有 QWebEngineProfile，
+            # 导致 QtWebEngineProcess 后台残留；这里先释放网页内核，再删除对话框对象。
+            try:
+                dlg.shutdown_web()
+            except Exception:
+                pass
+            dlg.deleteLater()
+            QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
 
     def _open_cookie_import_dialog(self) -> None:
         p = self.state.platform("netease")
@@ -817,7 +827,7 @@ class WizardPage(QWidget):
         qr_version = st.get("qr_version")
         logged = bool(self.account_status.get("logged_in"))
         status = st.get("status")
-        if qr_version != self._last_qr_version and (not logged or status in ("starting", "waiting", "scanned", "confirmed")):
+        if qr_version != self._last_qr_version and status in ("starting", "waiting", "scanned", "confirmed"):
             self._last_qr_version = qr_version
             qr_path = self.state.paths(platform)["login_qr"]
             if qr_path.exists():
@@ -918,7 +928,10 @@ class WizardPage(QWidget):
             self.login_btn.setText("扫码登录" if not status or status in ("idle", "cancelled", "error", "refused", "expired") else "重新生成二维码")
         self.cancel_login_btn.setVisible(status in ("starting", "waiting", "scanned", "confirmed"))
         if status in ("idle", "cancelled", "error", "refused", "expired"):
-            if not self.qr_label.pixmap() or self.qr_label.pixmap().isNull():
+            if is_netease:
+                # 网易云主路径是官方网页窗口；未处于备用二维码轮询状态时不要展示旧二维码。
+                self.qr_label.setPixmap(QPixmap())
+            if is_netease or not self.qr_label.pixmap() or self.qr_label.pixmap().isNull():
                 self.qr_label.setText("二维码将在这里显示" if not is_netease else "官方网页\n登录窗口")
 
     # =====================================================================

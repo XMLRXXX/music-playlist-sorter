@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PySide6.QtCore import QDateTime, Qt, QTimer, QUrl, Signal
+from PySide6.QtCore import QCoreApplication, QDateTime, QEvent, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtNetwork import QNetworkCookie
 from PySide6.QtWidgets import (
@@ -65,6 +65,7 @@ class NeteaseWebLoginDialog(QDialog):
         self._cookies: dict[str, str] = {}
         self._completed = False
         self._attempted_profile = False
+        self._web_shutdown = False
         self.setWindowTitle("登录网易云音乐 · 官方网页登录")
         self.setModal(True)
         self.resize(980, 760)
@@ -257,11 +258,42 @@ class NeteaseWebLoginDialog(QDialog):
         self.status_label.setText("已清除网页登录状态，正在重新打开官方登录页…")
         QTimer.singleShot(400, lambda: self.view.setUrl(QUrl(LOGIN_URL)))
 
-    def closeEvent(self, event) -> None:  # noqa: N802
+    def shutdown_web(self) -> None:
+        """关闭对话框时先销毁 view/page，再销毁 profile，释放 QtWebEngineProcess。"""
+        if self._web_shutdown:
+            return
+        self._web_shutdown = True
         try:
             self._load_poll.stop()
         except Exception:
             pass
+        try:
+            self.view.stop()
+        except Exception:
+            pass
+        try:
+            self.view.hide()
+        except Exception:
+            pass
+        try:
+            self.view.setParent(None)
+            self.view.deleteLater()
+            self.page.deleteLater()
+            QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+        except Exception:
+            pass
+        try:
+            self.profile.deleteLater()
+            QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+        except Exception:
+            pass
+
+    def done(self, result: int) -> None:  # noqa: D401
+        self.shutdown_web()
+        super().done(result)
+
+    def closeEvent(self, event) -> None:  # noqa: N802
+        self.shutdown_web()
         super().closeEvent(event)
 
 

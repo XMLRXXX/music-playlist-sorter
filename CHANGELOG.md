@@ -25,6 +25,7 @@
 
 - 新增 `tests/test_v2_2_1_features.py`（23 项）：覆盖高级设置展开/收起高度不变、StatCard 约束、字体字重/矢量图标/QSS、界面缩放配置、风控识别与熔断、冷却锁不联网、Cookie 规范化与导入、803 补查、写入默认节奏、任务预算与 JobManager 风险状态。
 - 修复 `JobManager` 在风控结果分支内重复获取非重入锁导致的死锁。
+- 网易云官方网页登录窗口关闭后主动按 view/page → profile 顺序销毁 `QWebEngineProfile` 并处理 `DeferredDelete`，避免 `QtWebEngineProcess` 后台残留；未点击备用二维码登录时不再展示磁盘上遗留的旧二维码。
 - PyInstaller 打包补充 QtWebEngine 相关隐藏导入（`QtWebEngineWidgets/QtWebEngineCore/QtWebChannel/QtPositioning/QtSvg`）；注意因内置 Chromium，单文件 EXE 体积会明显增大。
 
 ## 2.2.0
