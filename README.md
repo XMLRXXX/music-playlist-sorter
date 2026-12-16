@@ -1,162 +1,103 @@
-# MusicSorter 2.2
+<div align="center">
+  <img src="build/icon.png" width="112" alt="MusicSorter 图标">
+  <h1>MusicSorter 歌单整理工作台</h1>
+  <p>把 QQ 音乐 / 网易云音乐的「我喜欢的音乐」，按流派、歌手、上线时间整理成你自己的歌单。本地桌面软件，Windows 单文件绿色 exe，不用装 Python。</p>
+  <p>
+    <a href="https://github.com/XMLRXXX/music-playlist-sorter/releases/latest"><img src="https://img.shields.io/github/v/release/XMLRXXX/music-playlist-sorter?label=release" alt="release"></a>
+    <a href="https://github.com/XMLRXXX/music-playlist-sorter/releases"><img src="https://img.shields.io/github/downloads/XMLRXXX/music-playlist-sorter/total?label=downloads" alt="downloads"></a>
+    <img src="https://img.shields.io/badge/platform-Windows%2010%2F11%20x64-0078D6" alt="platform">
+    <a href="LICENSE"><img src="https://img.shields.io/github/license/XMLRXXX/music-playlist-sorter?label=license" alt="license"></a>
+    <img src="https://img.shields.io/badge/Python-3.10%2B-3776AB?logo=python&logoColor=white" alt="Python 3.10+">
+    <a href="https://github.com/XMLRXXX/music-playlist-sorter/actions/workflows/build-windows.yml"><img src="https://github.com/XMLRXXX/music-playlist-sorter/actions/workflows/build-windows.yml/badge.svg" alt="CI"></a>
+  </p>
+  <p><a href="https://github.com/XMLRXXX/music-playlist-sorter/releases/latest/download/MusicSorter.exe"><b>下载最新版 MusicSorter.exe</b></a></p>
+</div>
 
-把 QQ 音乐 / 网易云音乐的「我喜欢的音乐」整理成自定义歌单的本地桌面工具：**PySide6 原生窗口 + 单文件绿色 EXE**。界面与交互参考 Apple / macOS 风格（浅色玻璃卡片、分段控件、分步引导），**不拉起浏览器**。
+> **TinyTools 系列**：[MusicSorter 歌单整理](https://github.com/XMLRXXX/music-playlist-sorter) · [FrameToolbox 本地工具箱](https://github.com/XMLRXXX/frame-toolbox) · [FrameGrab 视频抽帧](https://github.com/XMLRXXX/frame-grab) · [ChatClean 对话清洗](https://github.com/XMLRXXX/chat-clean) · [PhoneRemote 手机遥控](https://github.com/XMLRXXX/phone-remote) · [旧版存档](https://github.com/XMLRXXX/XMLRXXX)
 
-源码托管在 GitHub，本地只需一个 `MusicSorter.exe` 和测试用的 CSV 文件，不用安装 Python。
+| 分类与筛选：实时预览命中歌曲，点一下就能试听 | 音质小窗：只列这首歌真实拥有的档位和大小 |
+| :---: | :---: |
+| <img src="docs/screenshot-main.png" width="560" alt="MusicSorter 第 3 步分类与筛选：左侧筛选条件，右侧实时预览命中歌曲"> | <img src="docs/screenshot-quality.png" width="190" alt="MusicSorter 音质小窗：SQ 无损品质、HQ 高品质、标准品质及文件大小"> |
 
-## 2.0 功能
+浅色 Apple 风格界面，不打开浏览器、不依赖网页组件。下载一个 `MusicSorter.exe` 双击就能用，数据只保存在你自己的电脑上。
 
-- **界面与分类 v3（2.2 新增）**：Apple 浅色风组件库（涟漪按钮、滑动分段胶囊、年份输入、标签 chip、统计卡、轻提示）与 Tabler 图标；六步向导重排为实时命中列表、模板建议卡与跨歌单重复统计；分类树升级为多标签（最多 3 个，首项为主分类）+ 置信度 + 待复核，删除「喊麦」并新增「另类 / 地下说唱」，旧喊麦自动迁移到「Phonk 与 Drift」；支持手动改分类/批量改分类、恢复规则分类、只按主分类归入歌单，以及减少动效开关。旧 CSV 与旧分类树首次启动自动备份后升级。
-- **原生桌面软件**：默认启动 PySide6 窗口，不打开浏览器、不依赖 WebView2。
-- **底部全局播放栏（2.1 新增）**：在「歌单管理」或「喜欢管理」表格里**双击任意歌曲**即可直接从平台流式播放；播放栏常驻内容区底部、切页不中断。包含封面、歌名/歌手（过长省略）、VIP/试听徽标、红心喜欢、评论数（点击看热评）、更多菜单、随机、上一首/播放暂停/下一首、可拖动进度条与时间、静音/音量、标准/SQ 音质、歌词浮层（逐行高亮、点击跳转）、播放队列浮层（双击切歌）。音效按钮暂为禁用并注明原因：QQ 音乐 / 网易云音效与均衡器是平台私有能力，无法接入。在线流式失败时会自动下载到本地缓存重试；SQ 不可用时自动降级并提示实际音质。
-- **双平台**：QQ 音乐 / 网易云音乐，在窗口右上角分段控件切换；登录凭证只保存在本机数据目录。
-- **六步整理向导**：登录平台 → 同步我喜欢 → 分类与筛选 → 歌单命名 → 预览并同步 → 核对与维护。
-  - 每一步下方都直接写明「下一步还缺什么」，不会出现没有原因的灰按钮。
-- **两级分类词库**：默认 9 个大类、33 个小类（如 `流行 Pop / 华语流行`、`电子 Electronic / Phonk 与 Drift`），一首歌最多 3 个标签，主分类为第一项，可在「分类与命名」里自定义增删改名；只是筛选词库，不会自动建几十个歌单。
-- **三类可选筛选**：按流派（大类 / 小类）、按歌手（按第一主唱歌手）、按上线/发行时间（2020s、2010s、2000s…、更早、时间未知，以及自定义起止年份）。全部可选，直接点子项就会自动勾选对应开关；流派大类显示半选/已选状态，只选小类不会带入同组其他小类；同一类多选为「或」，不同类之间为「且」。
-- **歌单由你命名**：每条方案自己填歌单名，可选「新建歌单」「使用已有歌单（保留原名）」或「跳过」。同名可编辑歌单会自动复用、只补差量，不重复新建；快捷模板包含按小类 / 按歌手 / 按时间段。
-- **预览 / 执行 / 核对**：执行前显示命中、已在歌单、待新增、当前数量、预计总数；执行后可一键核对平台实际数量。
-- **歌单管理**：新建、重命名（网易云支持；QQ 接口暂不支持，按钮会禁用并说明）、删除（二次确认 + 自动备份）、从喜欢里选曲添加、批量移除、批量移动到其他歌单；曲目按页读取、边读边显示，喜欢歌单先显示本地快照再后台刷新；喜欢歌单和收藏歌单只读。
-- **喜欢管理**：批量取消喜欢 / 重新喜欢之前取消过的歌曲；操作前自动保存快照，记录到 `unliked_history.json`，可回选恢复。
-- **安全与留痕**：破坏性操作前二次确认 + 本地自动备份（`backups/`）+ 操作记录（最多保留最近 200 条）。
-- **可选 LLM 兜底**：在设置页填写 OpenAI 兼容接口即可；不配置也能正常按规则分类。
-- **保留旧版兼容**：旧「分类」列与 11 类规则快照仍保留（883 首基准逐首一致）；`serve` 子命令仍可启动旧版网页控制台。
+## 能做什么
 
-## 下载使用（Windows）
+- **登录两个平台**：QQ 音乐 / 网易云音乐，在窗口右上角切换；手机扫码登录。登录凭证只保存在本机数据目录。
+- **把「我喜欢的音乐」分好类**：同步喜欢歌单（也可以导入 CSV），按两级词库自动打标签。默认 9 个大类、33 个小类，一首歌最多 3 个标签。
+- **按条件挑歌**：按流派（大类 / 小类）、按歌手、按上线时间（2020s、2010s、2000s… 或自定义年份）筛选；条件都可以不选，同一类多选是「或」，不同类之间是「且」。
+- **自己命名歌单**：每个筛选条件生成一条歌单方案，自己填名字；可以新建、追加到已有歌单或跳过。同名歌单会自动复用，只补没有的歌。
+- **先预览再写入**：执行前先看命中和待新增数量，可调批次与间隔、随时停止；写完后可以一键核对平台实际数量。
+- **边看边听，不用靠歌名猜风格**（2.3 新增）：第 3 步右侧预览里的歌曲**单击就能试听**，「查看全部」里**双击也能播放**，队列是当前筛选命中的全部歌曲。
+- **底部播放栏**：在歌单管理 / 喜欢管理表格里双击歌曲播放；有封面、歌词（点击跳转）、评论数、红心喜欢、随机、上一首 / 下一首、播放队列。
+- **三档音质小窗**（2.3 新增）：播放栏音质按钮支持 **标准 / HQ / SQ**，点开小窗只显示**当前歌曲真实拥有的档位**、品质说明和文件大小；歌曲没有所求档位时自动降级，按钮显示实际正在播放的档位。
+- **歌单管理**：新建、重命名（网易云支持；QQ 接口暂不支持）、删除（二次确认 + 自动备份）、从喜欢里选曲添加、批量移除、移动到其他歌单。
+- **喜欢管理**：批量取消喜欢；取消前自动保存快照，之后可以勾选重新喜欢。
+- **安全留痕**：删除、移除、移动、取消喜欢前自动备份到本地；操作记录最多保留最近 200 条。
+- **可选 AI 兜底**：设置页可以填 OpenAI 兼容接口，让规则分不出来的歌多一层分类；不配置也能正常使用。
 
-1. 打开仓库 **Releases**，下载最新的 `MusicSorter.exe`（可附带 `SHA256SUMS.txt` 校验）。
-2. 双击 `MusicSorter.exe` 直接打开桌面窗口。
-3. 数据默认在 `%LOCALAPPDATA%\MusicSorter\`；左侧「设置」可以打开数据目录或查看操作记录。
+## 安装
 
-> EXE 未做数字签名，Windows SmartScreen 首次运行可能提示「更多信息 → 仍要运行」。
-> 绿色单文件，不写注册表、不需要安装；登录凭证、CSV、备份与报告都在本机数据目录。
+1. 打开 [Releases](https://github.com/XMLRXXX/music-playlist-sorter/releases/latest)，下载最新版 `MusicSorter.exe`（可同时下载 `SHA256SUMS.txt` 核对文件）。
+2. 双击 `MusicSorter.exe` 直接打开窗口，不需要安装。首次运行如果 Windows 提示「已保护你的电脑」，点「更多信息 → 仍要运行」（exe 没有数字签名）。
+3. 在「开始整理」第 1 步点「扫码登录」，用手机 QQ 音乐 / 网易云音乐扫码并确认。
+4. 按向导一步一步点「下一步」：同步我喜欢 → 分类与筛选 → 歌单命名 → 预览并同步 → 核对与维护。
+
+只支持 Windows 10 / 11 64 位。切换数据目录可以用启动参数 `--data-dir 路径`，或设置环境变量 `MUSIC_SORTER_DATA_DIR`。
 
 ## 使用步骤
 
-1. **登录平台**：在「开始整理」第 1 步点「扫码登录」，手机 App 扫码并确认。
-2. **同步我喜欢**：拉取最新「我喜欢的音乐」（或导入 CSV），自动按规则分类。
-3. **设置筛选条件**：按需勾选流派 / 歌手 / 上线时间，实时显示命中歌曲数，可点「查看命中歌曲」。
-4. **命名歌单方案**：点「添加歌单方案」或使用快捷模板；每条方案填自己的歌单名并选择目标。
-5. **预览并同步**：确认预览表后执行；可调批大小 / 间隔，随时停止。
-6. **核对与维护**：核对数量；之后可在「歌单管理」「喜欢管理」批量维护。
+1. **登录平台**：右上角先选 QQ 音乐或网易云音乐，再扫码登录。
+2. **同步我喜欢**：点「拉取最新我喜欢」；没有登录也可以导入已有 CSV。
+3. **分类与筛选**：左侧勾选流派 / 歌手 / 上线时间，右侧实时显示命中歌曲；点击歌曲可直接试听，觉得不对可点「改分类」。
+4. **命名歌单方案**：点「添加歌单方案」或快捷模板（按小类 / 按歌手 / 按时间段），填歌单名并选择新建 / 追加 / 跳过。
+5. **预览并同步**：确认命中、已在歌单、待新增和预计总数后执行；可调批大小和间隔，随时停止。
+6. **核对与维护**：执行完核对数量；之后在「歌单管理」「喜欢管理」「分类与命名」里继续调整。
 
-## 平台差异与已知限制
+### 第 3 步预览的小提示
 
-- 两个平台都依赖非官方接口/接口库；平台改接口或触发风控时可能失败，失败原因会写入任务日志和报告，不会静默丢失。
-- QQ 音乐接口暂不支持歌单重命名；界面中按钮禁用并提示在手机 QQ 音乐修改。
-- 演唱者含「A / B」时按第一主歌手归类筛选；发行时间取不到的歌曲归入「时间未知」。
-- 「喜欢 / 收藏 / 订阅」歌单只读，不能改名、删除或直接增删曲目；取消/恢复喜欢请使用「喜欢管理」。
-- 删除歌单前会备份曲目清单到本地，但平台侧删除不可恢复，请谨慎操作。
-- 首次登录与真实歌单写入需要你本人扫码并在手机上确认。
-- 在线播放依赖平台返回的播放地址：VIP/付费歌曲需先在平台登录且有相应会员权益；无版权、下架或地区受限歌曲会提示无法播放。
-- **播放栏音效暂不可用**：QQ 音乐 / 网易云的音乐音效、环绕声、均衡器属于各自客户端私有功能，第三方无法调用；界面保留按钮但禁用并悬停说明。
-- 歌词支持逐行 LRC（无逐字歌词）；评论弹窗展示热评；QQ 音乐播放地址是私有接口拼接，如接口调整可能需要在后续版本更新。
+- 点整行任意位置（「改分类」按钮除外）就会从这首开始播放；底部播放栏会同步显示歌名和播放控制。
+- 只显示前 8 首时，点右下角「查看全部」，列表里**双击**歌曲即可播放。
+- 音质按钮上的字是**实际播放档位**：例如选了 SQ 但歌曲只有 HQ，会自动用 HQ 播放并显示 `HQ`；点按钮可以换成这首歌有的其他档位。
 
-## 数据目录（`%LOCALAPPDATA%\MusicSorter\`）
+## 常见问题
 
-```
-MusicSorter/
-├─ config.json              # LLM 配置、播放器偏好（音质 / 随机 / 音量）
-├─ player_cache/            # 播放兜底缓存（在线流式失败时自动写入）
-├─ taxonomy.json            # 自定义大类 / 小类词库
-├─ operation_log.json       # 最近 200 条操作记录
-├─ rules/overrides.txt      # 旧版手动分类覆盖
-├─ qq/
-│  ├─ credential.json       # QQ 登录凭证（敏感，勿分享）
-│  ├─ liked_songs.csv / classified_songs.csv
-│  ├─ schemes.json          # 歌单方案（按平台分别保存）
-│  ├─ schemes_report.json / schemes_verify.json
-│  ├─ unliked_history.json  # 取消喜欢的历史（用于恢复）
-│  ├─ backups/              # 删除 / 移除 / 移动 / 取消喜欢前自动备份
-│  └─ export_meta.json / apply_report.json / verify_report.json / login_qr.png
-└─ netease/
-   ├─ netease_cookie.txt    # 网易云 Cookie（敏感，勿分享）
-   └─ ...（同上）
-```
+**扫码或同步失败？**
+两个平台都通过非官方接口读取数据，平台改接口或触发风控时可能暂时失败；失败原因会写在任务日志里，不会悄悄丢歌。QQ 音乐如果提示「登录设备超限」，请到手机 QQ 音乐的设备管理里移除不用的设备后再扫。
 
-切换数据目录：设置环境变量 `MUSIC_SORTER_DATA_DIR`，或启动参数 `--data-dir 路径`。
+**为什么有的歌不能播放？**
+在线播放依赖平台返回的播放地址。VIP / 付费歌曲需要当前账号有对应权益；无版权、下架或地区受限的歌曲会提示无法播放。在线流式失败时会尝试缓存到本地再播。
 
-## 从源码运行
+**为什么 QQ 音乐不能重命名歌单？**
+QQ 音乐接口目前不提供重命名，按钮会禁用并提示到手机 QQ 音乐里改；其他编辑功能正常。
 
-要求 Python 3.10+（Windows 打包使用 3.13）。
+**为什么音质按钮显示的不是我选的？**
+歌曲本身没有那个档位时会自动降级，按钮显示实际档位，并提示「已自动降级为 … 播放」。音质小窗里也只列这首歌真实拥有的档位。
 
-```bash
-python -m venv .venv
-# Windows: .venv\Scripts\activate
-source .venv/bin/activate
-pip install -r requirements.txt
+**歌手写了两个人为什么只按第一个分？**
+筛选和分类按第一主唱歌手归类；发行时间取不到的歌曲归到「时间未知」。
 
-# 启动 PySide6 桌面窗口（默认）
-PYTHONPATH=src python -m music_sorter
+**喜欢 / 收藏 / 订阅歌单为什么不能改？**
+这些平台歌单是只读的，不能改名、删除或直接增删曲目；取消或恢复喜欢请用「喜欢管理」。
 
-# 无界面自检（打包冒烟测试 / CI 用）
-PYTHONPATH=src python -m music_sorter --self-test
+**播放栏的音效按钮为什么是灰的？**
+QQ 音乐 / 网易云的音乐音效、环绕声、均衡器是各自客户端的私有功能，第三方播放器接不进来；可以用系统音量或外放设备调节。
 
-# 兼容旧版：启动本地网页控制台
-PYTHONPATH=src python -m music_sorter serve --no-browser --port 17890
+**数据存在哪里？安全吗？**
+默认在 `%LOCALAPPDATA%\MusicSorter\`，包括配置、分类结果、备份、操作记录和登录凭证。凭证和歌单数据只留在本机，不会上传到作者服务器；请勿把自己的 `credential.json`、`netease_cookie.txt` 或 CSV 发给别人。
 
-# 离线分类 CSV
-PYTHONPATH=src python -m music_sorter classify --input 喜欢.csv --output 分类结果.csv
+**界面上的滚动条去哪了？**
+表格和列表的滚动条改为悬在视口内侧的细滑块：滚动、悬停右缘或拖动时出现，停 1.2 秒自动淡出，内容不足一屏时隐藏，不再顶出卡片边缘。
 
-# 版本
-PYTHONPATH=src python -m music_sorter version
-```
+## 更新与反馈
 
-## 测试与构建
+- 每个版本改了什么见 [CHANGELOG.md](CHANGELOG.md)，历史版本在 [Releases](https://github.com/XMLRXXX/music-playlist-sorter/releases)。
+- 遇到问题或有建议欢迎提 [Issue](https://github.com/XMLRXXX/music-playlist-sorter/issues)；参与代码请看 [CONTRIBUTING.md](CONTRIBUTING.md)。遇到安全问题请按 [SECURITY.md](SECURITY.md) 私下反馈。
 
-```bash
-pip install -r requirements-dev.txt
-python -m unittest discover -s tests -v
-```
+## 开发与构建
 
-测试覆盖：
-
-- 旧 883 首分类快照回归（11 类数量与逐首一致）。
-- 两级词库默认 9 大类 / 33 小类、旧 11 类映射、增删改名与持久化。
-- 筛选规则：同维度「或」、跨维度「且」、第一主歌手、发行时间段 / 自定义年份 / 时间未知 / 旧分类条件。
-- 歌单方案：自定义命名、新歌单、同名复用只补差量、跳过、校验、预览、执行、部分失败报告、幂等重跑、核对不一致 / 歌单丢失。
-- 旧版规划 / 规则覆盖 / 本地 HTTP API 测试保留。
-- PySide6 无界面冒烟测试：主窗口五个页面、筛选控件勾选级联。
-
-Windows EXE 由 GitHub Actions 自动打包（`.github/workflows/build-windows.yml`）：
-
-- 推送 `v*` 标签时自动运行测试 → `pyinstaller MusicSorter.spec` → `--self-test` 冒烟测试 → 生成 `SHA256SUMS.txt` → 发布 GitHub Release。
-- 也可以手动触发 `workflow_dispatch`，在 Actions 的 Artifacts 里下载 `MusicSorter-windows`。
-
-## 项目结构
-
-```
-src/music_sorter/
-├─ app.py                # CLI 入口、AppState / JobManager、旧版 HTTP 兼容
-├─ __main__.py           # python -m music_sorter 入口
-├─ config.py             # 数据目录、默认配置、平台常量
-├─ rules.py              # 旧 11 类规则引擎
-├─ classifier.py         # 批量分类、两级词库映射与可选 LLM 兜底
-├─ taxonomy.py           # 9 大类 / 33 小类词库与旧 11 类映射
-├─ schemes.py            # 筛选条件、歌单方案、预览 / 执行 / 核对
-├─ storage.py            # CSV / JSON / 快照对比 / 备份 / 操作记录
-├─ planner.py            # 旧版预览、执行、核对逻辑
-├─ providers/
-│  ├─ base.py
-│  ├─ qq.py              # QQ 音乐适配器（qqmusic-api-python）
-│  ├─ netease.py         # 网易云适配器（自写 weapi/eapi）
-│  └─ netease_crypto.py
-├─ ui/                   # PySide6 原生界面
-│  ├─ theme.py           # Apple 风浅色主题、图标绘制、QSS
-│  ├─ workers.py         # 后台异步任务
-│  ├─ widgets.py         # 卡片、步骤条、筛选编辑器、分段控件
-│  ├─ dialogs.py         # 歌手选择、喜欢选曲、恢复喜欢、命中查看
-│  ├─ wizard.py          # 六步整理向导
-│  ├─ pages.py           # 歌单管理 / 喜欢管理 / 分类与命名 / 设置
-│  ├─ main_window.py     # 侧边栏 + 顶栏 + 页面切换
-│  └─ entry.py           # QApplication 入口、自检 / 截图
-├─ resources/            # 内置规则与默认配置
-└─ web/                  # 旧版网页控制台（兼容保留）
-packaging/entry.py       # PyInstaller 入口
-MusicSorter.spec         # 单文件打包配置
-tests/                   # 单元测试与 883 回归样本
-```
+从源码运行、测试、打包 Windows exe、项目结构与数据目录明细都整理在 [docs/DEV.md](docs/DEV.md)。
 
 ## License
 
-MIT
+[MIT](LICENSE)

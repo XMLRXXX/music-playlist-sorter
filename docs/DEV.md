@@ -1,0 +1,139 @@
+# MusicSorter 开发与构建
+
+写给要改代码、跑测试或自己打包的人；普通使用看仓库根目录的 [README](../README.md)。
+
+## 从源码运行
+
+要求 Python 3.10+（Windows 打包使用 3.13）。
+
+```bash
+python -m venv .venv
+# Windows: .venv\Scripts\activate
+source .venv/bin/activate
+pip install -r requirements.txt
+
+# 启动 PySide6 桌面窗口（默认）
+PYTHONPATH=src python -m music_sorter
+
+# 无界面自检（打包冒烟测试 / CI 用）
+PYTHONPATH=src python -m music_sorter --self-test
+
+# 兼容旧版：启动本地网页控制台
+PYTHONPATH=src python -m music_sorter serve --no-browser --port 17890
+
+# 离线分类 CSV
+PYTHONPATH=src python -m music_sorter classify --input 喜欢.csv --output 分类结果.csv
+
+# 版本
+PYTHONPATH=src python -m music_sorter version
+```
+
+## 测试与构建
+
+```bash
+pip install -r requirements-dev.txt
+python -m unittest discover -s tests -v
+```
+
+测试覆盖：
+
+- 旧 883 首分类快照回归（11 类数量与逐首一致）。
+- 两级词库默认 9 大类 / 33 小类、旧 11 类映射、增删改名与持久化。
+- 筛选规则：同维度「或」、跨维度「且」、第一主歌手、发行时间段 / 自定义年份 / 时间未知 / 旧分类条件。
+- 歌单方案：自定义命名、新歌单、同名复用只补差量、跳过、校验、预览、执行、部分失败报告、幂等重跑、核对不一致 / 歌单丢失。
+- 旧版规划 / 规则覆盖 / 本地 HTTP API 测试保留。
+- PySide6 无界面冒烟测试：主窗口五个页面、筛选控件勾选级联。
+- v2.3：省略标签不设原生 tooltip、悬层滚动条在视口内并自动隐藏、预览行点击发出完整队列且按钮不冒泡、查看全部双击播放、音质档位与大小解析、音质小窗只列真实档位、播放栏显示实际档位并切档（`tests/test_v2_3_improvements.py`，8 项）。
+- 当前全量 101 项测试。
+
+Windows 打包由 GitHub Actions 工作流 `.github/workflows/build-windows.yml` 完成：推送 `v*` 标签后自动跑测试、用 PyInstaller 构建 `MusicSorter.exe`、跑 `--self-test`、生成 `SHA256SUMS.txt` 并发布 Release。本地手动构建可在 Windows 下执行：
+
+```bash
+pyinstaller --clean --noconfirm MusicSorter.spec
+```
+
+打包入口是 `packaging/entry.py`，图标 / DPI 清单位于 `build/` 与 `packaging/MusicSorter.manifest`。
+
+## 项目结构
+
+```
+src/music_sorter/
+  app.py              应用入口、AppState 数据读写、命令行子命令
+  storage.py          CSV / JSON / 备份 / 操作记录
+  taxonomy.py         两级分类词库默认值与持久化
+  labels.py           多标签读写（最多 3 个，首项为主分类）
+  schemes.py          歌单方案筛选、预览、去重与核对
+  classifier.py       规则分类 / 可选 LLM 兜底
+  quality.py          音质档位标准化、排序与文件大小格式化（v2.3）
+  providers/
+    qq.py             QQ 音乐接口（登录、歌单、播放 URL 与各档大小）
+    netease.py        网易云音乐接口
+    base.py           Provider 基类与公共格式化
+  ui/
+    main_window.py    主窗口、侧栏、页面切换、播放信号接线
+    wizard.py         六步向导、第 3 步筛选与实时预览试听
+    pages.py          歌单管理 / 喜欢管理 / 分类与命名 / 设置
+    player.py         底部播放栏、PlayerController、音质小窗、歌词与队列浮层
+    widgets.py        通用组件：ElidedLabel / HoverTip / AutoHideScrollBar / 表格配置等
+    dialogs.py        修改分类、查看全部（QuickLookDialog）、筛选条件等弹窗
+    theme.py          Apple 浅色主题、QSS、DPI 字号与矢量图标
+    gallery.py        图标库页面
+  resources/          默认配置、规则、Tabler 图标
+  web/                旧版网页控制台（serve 子命令兼容用）
+tests/                单元测试（unittest）
+packaging/            PyInstaller 入口与 Windows 清单
+build/                 图标与打包中间产物
+docs/                  截图、开发文档
+```
+
+### v2.3 实现备忘
+
+- 悬停提示：`ElidedLabel` 不再 `setToolTip`；只在 `_is_elided()` 为真、悬停 400ms 后调用 `show_hover_tip`，提示是自绘浅色 `HoverTip`，不使用图形阴影（Windows 150% 下避免文字二次栅格化）。
+- 自动隐藏滚动条：`install_auto_hide_scrollbar(view)` 把原生竖向滚动条设为 `ScrollBarAlwaysOff`，在 `view.viewport()` 内部叠加 `AutoHideScrollBar`；表格通过 `configure_table` 自动接入，其余 `QScrollArea` / `QListWidget` / `QTreeWidget` 显式调用。
+- 预览试听：`WizardPage.play_requested = Signal(str, object, int, bool)`，由 `MainWindow._on_play_requested` 接到全局播放器；`QuickLookDialog` 双击发出 `play_requested(object, int)`。
+- 音质：provider `play_url(row, quality)` 支持 `standard / hq / sq`，返回 `available_qualities=[{mode,label,desc,size_bytes,vip}]`。QQ 从 `File` 的 `size_128mp3 / size_320mp3 / size_192ogg / size_192aac / size_flac / size_new[3]/[5]` 读取；网易云从歌曲详情 `sq/hr/h/m/l` 的 `size` 读取。PlayBar 的 `QualityPopup` 只渲染这些真实档位；`PlayerController.qualities_changed` 向界面同步可用档位、实际档位与加载状态，缺档按优先级自动降级。
+
+## 数据目录（`%LOCALAPPDATA%\MusicSorter\`）
+
+```
+MusicSorter/
+├─ config.json              # LLM 配置、播放器偏好（音质 / 随机 / 音量）
+├─ player_cache/            # 播放兜底缓存（在线流式失败时自动写入，按档位隔离）
+├─ taxonomy.json            # 自定义大类 / 小类词库
+├─ operation_log.json       # 最近 200 条操作记录
+├─ rules/overrides.txt      # 旧版手动分类覆盖
+├─ qq/
+│  ├─ credential.json       # QQ 登录凭证（敏感，勿分享）
+│  ├─ qq/device.json        # 固定虚拟设备指纹（避免重复扫码触发设备超限）
+│  ├─ liked_songs.csv / classified_songs.csv
+│  ├─ schemes.json          # 歌单方案（按平台分别保存）
+│  ├─ schemes_report.json / schemes_verify.json
+│  ├─ unliked_history.json  # 取消喜欢的历史（用于恢复）
+│  ├─ backups/              # 删除 / 移除 / 移动 / 取消喜欢前自动备份
+│  └─ export_meta.json / apply_report.json / verify_report.json / login_qr.png
+└─ netease/
+   ├─ netease_cookie.txt    # 网易云 Cookie（敏感，勿分享）
+   └─ ...（同上）
+```
+
+切换数据目录：设置环境变量 `MUSIC_SORTER_DATA_DIR`，或启动参数 `--data-dir 路径`。
+
+## 平台差异与实现限制
+
+- 两个平台都依赖非官方接口/接口库；平台改接口或触发风控时可能失败，失败原因会写入任务日志和报告，不会静默丢失。
+- QQ 音乐接口暂不支持歌单重命名；界面中按钮禁用并提示在手机 QQ 音乐修改。
+- 演唱者含「A / B」时按第一主歌手归类筛选；发行时间取不到的歌曲归入「时间未知」。
+- 「喜欢 / 收藏 / 订阅」歌单只读，不能改名、删除或直接增删曲目；取消/恢复喜欢请使用「喜欢管理」。
+- 删除歌单前会备份曲目清单到本地，但平台侧删除不可恢复。
+- 首次登录与真实歌单写入需要本人扫码并在手机上确认。
+- 在线播放依赖平台返回的播放地址：VIP/付费歌曲需先在平台登录且有相应会员权益；无版权、下架或地区受限歌曲会提示无法播放。
+- 播放栏音效暂不可用：QQ 音乐 / 网易云的音乐音效、环绕声、均衡器属于各自客户端私有功能，第三方无法调用。
+- 歌词支持逐行 LRC（无逐字歌词）；评论弹窗展示热评；QQ 音乐播放地址是私有接口拼接，如接口调整可能需要在后续版本更新。
+- 历史兼容：旧「分类」列与 11 类规则快照仍保留；`serve` 子命令仍可启动旧版网页控制台。
+
+## 发布流程
+
+1. 更新 `src/music_sorter/__init__.py`、`pyproject.toml` 中的版本号，并在 `CHANGELOG.md` 顶部写清改动与测试数量。
+2. 在仓库根目录跑全量测试和 `--self-test`。
+3. 提交后打标签 `vX.Y.Z` 并推送，等待 Actions 构建并生成 Release。
+4. 下载 Release 中的 `MusicSorter.exe` 在 Windows 上启动，检查 `--ui-diag`、界面显示与基本操作。
