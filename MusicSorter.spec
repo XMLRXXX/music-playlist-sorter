@@ -99,6 +99,8 @@ proc _pyi_animate_progress {} {
 after 28 _pyi_animate_progress
 """
 splash.script = splash.script + "\n" + _SPLASH_PROGRESS_ANIMATION
+# Splash 在构造时即已写出首个资源文件，这里修改 script 后需要重新打包一次资源。
+splash.assemble()
 
 manifest_file = os.path.join(ROOT, "packaging", "MusicSorter.manifest")
 
