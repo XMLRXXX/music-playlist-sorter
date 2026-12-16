@@ -1,5 +1,15 @@
 # Changelog
 
+## 2.3.1
+
+修复 Windows 安装包仍显示 PyInstaller 默认图标的问题。
+
+### 修复
+- 新增多尺寸 `packaging/MusicSorter.ico`（16/24/32/48/64/128/256），由应用蓝色音符图标生成。
+- `MusicSorter.spec` 在 Windows 打包时传入 `icon`，让 `MusicSorter.exe` 的快捷方式、资源管理器和任务栏显示应用图标。
+- 同步打包清单版本号并重新发布 Windows 安装包。
+
+
 ## 2.3.0
 
 修复第 3 步预览的黑块提示、滚动条顶出卡片，并新增预览直接试听与按歌曲实际档位选择的音质小窗。

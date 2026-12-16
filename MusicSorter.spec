@@ -85,4 +85,5 @@ exe = EXE(
     codesign_identity=None,
     entitlements_file=None,
     manifest=manifest_file if sys.platform == "win32" and os.path.exists(manifest_file) else None,
+    icon=os.path.join(ROOT, "packaging", "MusicSorter.ico") if sys.platform == "win32" else None,
 )
