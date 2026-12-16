@@ -15,7 +15,7 @@ from PySide6.QtGui import (
     QPainter, QPainterPath, QPen, QPixmap,
 )
 from PySide6.QtWidgets import (
-    QAbstractItemView, QDialog, QFrame, QGraphicsDropShadowEffect, QGridLayout, QHBoxLayout, QLabel,
+    QAbstractItemView, QDialog, QFrame, QGridLayout, QHBoxLayout, QLabel,
     QListWidget, QListWidgetItem, QMenu, QMessageBox, QPushButton, QSizePolicy,
     QSlider, QTextBrowser, QToolTip, QVBoxLayout, QWidget,
 )
@@ -1537,12 +1537,6 @@ class LyricsPanel(QFrame):
         self.setObjectName("lyricsPanel")
         self.setFixedSize(440, 420)
         self.hide()
-        shadow = QGraphicsDropShadowEffect(self)
-        shadow.setBlurRadius(30)
-        shadow.setOffset(0, 8)
-        shadow.setColor(QColor(0, 0, 0, 46))
-        self.setGraphicsEffect(shadow)
-
         layout = QVBoxLayout(self)
         layout.setContentsMargins(18, 14, 18, 10)
         layout.setSpacing(6)
@@ -1696,12 +1690,6 @@ class QueuePanel(QFrame):
         self.setObjectName("queuePanel")
         self.setFixedSize(390, 440)
         self.hide()
-        shadow = QGraphicsDropShadowEffect(self)
-        shadow.setBlurRadius(30)
-        shadow.setOffset(0, 8)
-        shadow.setColor(QColor(0, 0, 0, 46))
-        self.setGraphicsEffect(shadow)
-
         layout = QVBoxLayout(self)
         layout.setContentsMargins(16, 14, 16, 10)
         layout.setSpacing(6)
@@ -1843,7 +1831,7 @@ class CommentsDialog(QDialog):
         items = list(items or [])
         if not items:
             self.status_label.setText("暂无热评")
-            self.view.setHtml("<p style='color:#8e8e93; font-size:10.5pt;'>这首歌暂时没有可展示的热评。</p>")
+            self.view.setHtml(f"<p style='color:{theme.TEXT_TERTIARY}; font-size:{theme.fs(10.5)};'>这首歌暂时没有可展示的热评。</p>")
             return
         self.status_label.setText(f"已加载 {len(items)} 条热评")
         blocks = []
@@ -1856,9 +1844,9 @@ class CommentsDialog(QDialog):
                 likes = 0
             blocks.append(
                 "<div style='padding:9px 2px 11px 2px; border-bottom:1px solid #ececf0;'>"
-                f"<div style='color:#6e6e73; font-size:10pt;'>{i}. {user}"
+                f"<div style='color:{theme.TEXT_SECONDARY}; font-size:{theme.fs(10)};'>{i}. {user}"
                 f"<span style='color:#b0b0b5;'>&nbsp;&nbsp;赞 {likes}</span></div>"
-                f"<div style='color:#1d1d1f; font-size:10.5pt; line-height:150%; margin-top:4px;'>{content}</div>"
+                f"<div style='color:{theme.TEXT}; font-size:{theme.fs(10.5)}; line-height:150%; margin-top:4px;'>{content}</div>"
                 "</div>"
             )
         self.view.setHtml("".join(blocks))
@@ -1866,7 +1854,7 @@ class CommentsDialog(QDialog):
     def _failed(self, msg: str) -> None:
         self.status_label.setText("评论加载失败")
         self.view.setHtml(
-            "<p style='color:#d70015; font-size:10.5pt;'>"
+            f"<p style='color:{theme.DANGER}; font-size:{theme.fs(10.5)};'>"
             + html_mod.escape(str(msg or "请稍后重试"))
             + "</p>"
         )

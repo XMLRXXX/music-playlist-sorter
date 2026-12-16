@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "music-sorter"
-version = "2.2.2"
+version = "2.2.3"
 description = "QQ 音乐 / 网易云音乐「我喜欢的音乐」歌单分类整理器（PySide6 原生桌面应用 + 绿色 EXE）"
 readme = "README.md"
 requires-python = ">=3.10"

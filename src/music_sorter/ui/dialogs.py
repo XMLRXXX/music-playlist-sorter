@@ -17,7 +17,7 @@ from ..taxonomy import resolve_row_taxonomy
 
 def _dialog_header(layout: QVBoxLayout, title: str, subtitle: str = "") -> None:
     t = QLabel(title)
-    t.setStyleSheet("font-size: 14pt; font-weight: 700;")
+    t.setStyleSheet(f"font-size: {theme.fs(14)}; font-weight: 700;")
     layout.addWidget(t)
     if subtitle:
         s = QLabel(subtitle)

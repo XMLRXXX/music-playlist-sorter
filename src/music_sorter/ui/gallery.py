@@ -167,7 +167,7 @@ class GalleryWindow(QMainWindow):
         box.addLayout(_row(seg))
         elided = ElidedLabel("周杰伦 - 以父之名（超长歌名在窄窗口自动省略，悬停看完整名称）")
         elided.setFixedWidth(300)
-        elided.setStyleSheet(f"font-size: 10pt; color: {theme.TEXT};")
+        elided.setStyleSheet(f"font-size: {theme.fs(10)}; color: {theme.TEXT};")
         elided.setToolTip("周杰伦 - 以父之名（超长歌名在窄窗口自动省略，悬停看完整名称）")
         box.addWidget(elided)
         return box
@@ -251,6 +251,7 @@ class GalleryWindow(QMainWindow):
 def main(argv: list[str] | None = None) -> int:
     argv = list(sys.argv if argv is None else argv)
     app = QApplication.instance() or QApplication(argv[:1])
+    theme.configure_typography()
     app.setFont(theme.font(10))
     app.setStyleSheet(theme.build_stylesheet())
     win = GalleryWindow()

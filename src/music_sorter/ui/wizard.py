@@ -66,13 +66,13 @@ class SchemeCard(QFrame):
         self.badge = make_label(f"歌单 {index}", "accentText")
         self.badge.setStyleSheet(
             f"background: {theme.ACCENT_SOFT}; color: {theme.ACCENT}; border-radius: 8px; "
-            "padding: 3px 9px; font-weight: 700; font-size: 9pt;"
+            f"padding: 3px 9px; font-weight: 700; font-size: {theme.fs(9)};"
         )
         self.name_edit = QLineEdit()
         self.name_edit.setPlaceholderText("输入歌单名称，例如：周杰伦精选 / 夜晚通勤")
         self.name_edit.setText(self.scheme.get("name", ""))
         self.name_edit.setMinimumHeight(36)
-        self.name_edit.setStyleSheet("font-size: 11pt; font-weight: 400;")
+        self.name_edit.setStyleSheet(f"font-size: {theme.fs(11)}; font-weight: 400;")
         self.name_edit.textEdited.connect(self._on_name_changed)
         remove_btn = ghost_button("移除")
         remove_btn.clicked.connect(lambda: self.removed.emit(self))
@@ -97,7 +97,7 @@ class SchemeCard(QFrame):
         layout.addLayout(second)
 
         self.info_label = make_label("", "", wrap=True)
-        self.info_label.setStyleSheet("font-size: 9pt;")
+        self.info_label.setStyleSheet(f"font-size: {theme.fs(9)};")
         layout.addWidget(self.info_label)
         self.refresh_info()
 
@@ -181,7 +181,7 @@ class SchemeCard(QFrame):
             if not self.scheme["name"].strip():
                 text = "请先填写歌单名称 · " + text
         self.info_label.setText(text)
-        self.info_label.setStyleSheet(f"font-size: 9pt; color: {color};")
+        self.info_label.setStyleSheet(f"font-size: {theme.fs(9)}; color: {color};")
 
     def get_scheme(self) -> dict:
         # 确保读取用户当前输入的名称
@@ -624,7 +624,7 @@ class WizardPage(QWidget):
         self.qr_label = QLabel("二维码将在这里显示")
         self.qr_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.qr_label.setWordWrap(True)
-        self.qr_label.setStyleSheet(f"color: {theme.TEXT_SECONDARY}; font-size: 10pt;")
+        self.qr_label.setStyleSheet(f"color: {theme.TEXT_SECONDARY}; font-size: {theme.fs(10)};")
         qh.addWidget(self.qr_label)
         inner.addWidget(qr_holder, 0, Qt.AlignmentFlag.AlignTop)
 
@@ -892,7 +892,7 @@ class WizardPage(QWidget):
         if logged and not active:
             self.qr_label.setPixmap(QPixmap())
             self.qr_label.setText("✓\n已登录")
-            self.qr_label.setStyleSheet(f"color: {theme.ACCENT}; font-size: 20pt; font-weight: 700;")
+            self.qr_label.setStyleSheet(f"color: {theme.ACCENT}; font-size: {theme.fs(20)}; font-weight: 700;")
             acct = self.account_status.get("account") or f"{name} 已登录"
             if self.account_status.get("pending_profile"):
                 acct = f"{acct}（资料稍后刷新）"
@@ -901,7 +901,7 @@ class WizardPage(QWidget):
             self.login_btn.setText("重新打开官方网页登录" if is_netease else "重新扫码登录")
             self.cancel_login_btn.setVisible(False)
             return
-        self.qr_label.setStyleSheet(f"color: {theme.TEXT_SECONDARY}; font-size: 10pt;")
+        self.qr_label.setStyleSheet(f"color: {theme.TEXT_SECONDARY}; font-size: {theme.fs(10)};")
         default_msg = (
             "点击「打开官方网页登录（推荐）」，在网易云官方页面里扫码，避开接口二维码风控。"
             if is_netease else "点击「扫码登录」，用手机 QQ 或 QQ 音乐 App 扫描二维码并确认。"
@@ -1233,9 +1233,9 @@ class WizardPage(QWidget):
         info = QVBoxLayout()
         info.setSpacing(0)
         title = ElidedLabel(row.get("歌名", "") or "（未知歌名）")
-        title.setStyleSheet(f"color: {theme.TEXT}; font-size: 10pt; font-weight: 700; background: transparent;")
+        title.setStyleSheet(f"color: {theme.TEXT}; font-size: {theme.fs(10)}; font-weight: 700; background: transparent;")
         meta = ElidedLabel(" · ".join([x for x in [row.get("歌手", ""), row.get("专辑", "")] if x]) or "未知歌手")
-        meta.setStyleSheet(f"color: {theme.TEXT_TERTIARY}; font-size: 8.5pt; background: transparent;")
+        meta.setStyleSheet(f"color: {theme.TEXT_TERTIARY}; font-size: {theme.fs(8.5)}; background: transparent;")
         info.addWidget(title)
         info.addWidget(meta)
         hl.addLayout(info, 1)

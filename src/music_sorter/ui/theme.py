@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+import math
+import re
 import sys
 from pathlib import Path
 
 from PySide6.QtCore import QByteArray, QPointF, QRectF, QSize, Qt
 from PySide6.QtGui import (
-    QBrush, QColor, QFont, QIcon, QIconEngine, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap,
+    QBrush, QColor, QFont, QGuiApplication, QIcon, QIconEngine, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap,
 )
 
 # Apple-like light palette（v2.2 token；页面不再散落硬编码）
@@ -20,8 +22,8 @@ BORDER_STRONG = "#d2d2d7"
 HOVER_BG = "#f2f2f7"
 TEXT = "#1d1d1f"
 TEXT_PRIMARY = "#1d1d1f"
-TEXT_SECONDARY = "#6e6e73"
-TEXT_TERTIARY = "#8e8e93"
+TEXT_SECONDARY = "#56565c"
+TEXT_TERTIARY = "#6e6e73"
 ACCENT = "#0a84ff"
 ACCENT_HOVER = "#2a96ff"
 ACCENT_PRESSED = "#0071e3"
@@ -72,17 +74,74 @@ else:
 FONT_FAMILY = ", ".join(f'"{x}"' for x in FONT_STACK) + ", sans-serif"
 
 
-def font(size: int = 10, weight: int = 400, family: str | None = None) -> QFont:
-    """统一用 pt 字号；字重只保留 400 / 700，避免合成粗体与可变字体。"""
+# 设备像素对齐的字体排版参数（configure_typography 在 QApplication 创建后调用）
+_FONT_DPR = 1.0
+
+
+def configure_typography(dpr: float | None = None) -> float:
+    """记录当前主屏 DPR，让字号按整数设备像素取整。
+
+    Qt Widgets 的 pt 字号先在 96 DPI 下取整成逻辑像素，再乘以 DPR 绘制；在
+    125%/150% 缩放下 10pt 会变成 13×1.5=19.5 设备像素，DirectWrite 只能按小数
+    像素栅格化，文字边缘就会发虚。这里取最接近原字号、且乘以 DPR 后为整数的
+    逻辑像素值，保证 Windows 上字形以整数设备像素光栅化。
+    """
+    global _FONT_DPR
+    if dpr is None:
+        app = QGuiApplication.instance()
+        screen = app.primaryScreen() if app is not None else None
+        try:
+            dpr = screen.devicePixelRatio() if screen is not None else 1.0
+        except Exception:
+            dpr = 1.0
+    try:
+        _FONT_DPR = max(0.5, min(4.0, float(dpr)))
+    except (TypeError, ValueError):
+        _FONT_DPR = 1.0
+    return _FONT_DPR
+
+
+def aligned_font_px(pt: float) -> int:
+    """把 pt 字号映射为与当前 DPR 对齐的整数逻辑像素字号。
+
+    优先在字号原值 ±10% 内找“设备像素为整数”的逻辑像素；遇到 1.875 这类
+    无法在不明显改变字号的前提下对齐的缩放时，退回普通四舍五入，保持版面比例。
+    """
+    ideal = float(pt) * 96.0 / 72.0
+    lo = max(1, int(math.floor(ideal)) - 2)
+    hi = max(lo + 1, int(math.ceil(ideal)) + 2)
+    max_delta = max(1.0, ideal * 0.10)
+    candidates = []
+    for px in range(lo, hi + 1):
+        device = px * _FONT_DPR
+        frac_err = abs(device - round(device))
+        delta = abs(px - ideal)
+        if delta <= max_delta + 1e-6 and frac_err <= 0.12:
+            candidates.append((round(frac_err, 3), delta, px))
+    if candidates:
+        return min(candidates)[2]
+    return max(1, int(round(ideal)))
+
+
+def fs(pt: float) -> str:
+    """样式表内联字号：返回已按设备像素对齐的 CSS px 值。"""
+    return f"{aligned_font_px(pt)}px"
+
+
+def font(size: float = 10, weight: int = 400, family: str | None = None) -> QFont:
+    """按设备像素对齐的 px 字号；字重只保留 400 / 700，避免合成粗体与可变字体。"""
     f = QFont()
     f.setFamilies([family] if family else FONT_STACK)
-    f.setPointSize(int(size))
+    f.setPixelSize(aligned_font_px(size))
     if isinstance(weight, QFont.Weight):
         w = weight.value
     else:
         w = int(weight or 400)
     f.setWeight(QFont.Weight.Bold if w >= 600 else QFont.Weight.Normal)
-    f.setStyleStrategy(QFont.StyleStrategy.PreferAntialias | QFont.StyleStrategy.NoSubpixelAntialias)
+    strategy = QFont.StyleStrategy.PreferAntialias
+    if not sys.platform.startswith("win"):
+        strategy |= QFont.StyleStrategy.NoSubpixelAntialias
+    f.setStyleStrategy(strategy)
     f.setHintingPreference(QFont.HintingPreference.PreferFullHinting)
     return f
 
@@ -426,6 +485,16 @@ _DASH_ICON = (_UI_ASSETS / "dash_white.png").as_posix()
 
 
 def build_stylesheet() -> str:
+    css = _build_stylesheet_raw()
+    # 把所有 pt 字号统一换成设备像素对齐的 px，避免 QSS 绕过 theme.font()。
+    return re.sub(
+        r"font-size:\s*([0-9]+(?:\.[0-9]+)?)\s*pt",
+        lambda m: f"font-size: {aligned_font_px(float(m.group(1)))}px",
+        css,
+    )
+
+
+def _build_stylesheet_raw() -> str:
     return f"""
 * {{
     color: {TEXT};
@@ -910,7 +979,7 @@ QMenu::item {{
 QMenu::item:selected {{ background: {ACCENT_SOFT}; color: {TEXT}; }}
 QFrame#lyricsPanel, QFrame#queuePanel {{
     background: #ffffff;
-    border: 1px solid {BORDER};
+    border: 1px solid {BORDER_STRONG};
     border-radius: 16px;
 }}
 QLabel#panelTitle {{
@@ -1073,7 +1142,7 @@ QPushButton#navPill:checked {{
 QLabel#navSection {{
     color: {TEXT_SECONDARY};
     font-size: 10pt;
-    font-weight: 400;
+    font-weight: 700;
 }}
 QFrame#navIndicator {{
     background: {ACCENT_SOFT};
@@ -1081,7 +1150,7 @@ QFrame#navIndicator {{
     border-radius: 10px;
 }}
 QFrame#playerBar {{
-    background: rgba(255,255,255,0.96);
+    background: #ffffff;
     border-top: 1px solid {BORDER};
 }}
 QTreeWidget::indicator, QTreeView::indicator {{

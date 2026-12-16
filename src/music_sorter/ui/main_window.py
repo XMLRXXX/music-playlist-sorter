@@ -111,9 +111,12 @@ class MainWindow(QMainWindow):
         logo.setFixedSize(38, 38)
         brand.addWidget(logo)
         btext = QVBoxLayout()
-        btext.setSpacing(1)
+        btext.setSpacing(2)
         btext.addWidget(make_label("MusicSorter", "brandTitle"))
-        btext.addWidget(make_label("歌单整理工作台", "brandSub"))
+        brand_sub = make_label("歌单整理工作台", "brandSub")
+        # 固定偶数高度：150% 缩放下逻辑像素×1.5 才能落在整数设备像素上。
+        brand_sub.setFixedHeight(18)
+        btext.addWidget(brand_sub)
         brand.addLayout(btext, 1)
         layout.addLayout(brand)
         layout.addSpacing(20)
@@ -126,7 +129,7 @@ class MainWindow(QMainWindow):
         self._nav_wrap = nav_wrap
         nav_layout = QVBoxLayout(nav_wrap)
         nav_layout.setContentsMargins(0, 0, 0, 0)
-        nav_layout.setSpacing(3)
+        nav_layout.setSpacing(4)
         self._nav_indicator = QFrame(nav_wrap)
         self._nav_indicator.setObjectName("navIndicator")
         self._nav_indicator.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
@@ -134,7 +137,7 @@ class MainWindow(QMainWindow):
 
         def add_section(title: str):
             lbl = make_label(title, "navSection")
-            lbl.setContentsMargins(12, 8, 0, 3)
+            lbl.setContentsMargins(12, 8, 0, 4)
             nav_layout.addWidget(lbl)
 
         def add_nav(key: str, text: str, glyph: str):
@@ -185,7 +188,7 @@ class MainWindow(QMainWindow):
         self.account_pill.setTextFormat(Qt.TextFormat.RichText)
         self.account_pill.setStyleSheet(
             f"background: {theme.SURFACE}; border: 1px solid {theme.BORDER}; border-radius: 15px; "
-            f"padding: 6px 13px; font-size: 9pt; color: {theme.TEXT_SECONDARY};"
+            f"padding: 6px 13px; font-size: {theme.fs(9)}; color: {theme.TEXT_SECONDARY};"
         )
         l.addWidget(self.account_pill)
         self.platform_seg = SegmentedControl([("qq", "QQ 音乐"), ("netease", "网易云音乐")])

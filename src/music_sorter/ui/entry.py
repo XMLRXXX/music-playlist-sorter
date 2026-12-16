@@ -56,6 +56,21 @@ def _configure_high_dpi() -> None:
         pass
 
 
+def _windows_font_smoothing_text() -> str:
+    if not sys.platform.startswith("win"):
+        return ""
+    try:
+        import ctypes
+        smoothing = ctypes.c_int(0)
+        smoothing_type = ctypes.c_int(0)
+        ctypes.windll.user32.SystemParametersInfoW(0x0042, 0, ctypes.byref(smoothing), 0)
+        ctypes.windll.user32.SystemParametersInfoW(0x200B, 0, ctypes.byref(smoothing_type), 0)
+        kind = {0: "none", 1: "standard", 2: "cleartype"}.get(int(smoothing_type.value), str(smoothing_type.value))
+        return f"windows_font_smoothing={'on' if smoothing.value else 'off'} type={kind}"
+    except Exception as e:
+        return f"windows_font_smoothing_diag_error={e}"
+
+
 def _ui_diag_text(app) -> str:
     from PySide6.QtGui import QFontInfo, QGuiApplication
     from . import theme
@@ -64,12 +79,23 @@ def _ui_diag_text(app) -> str:
         f"QT_SCALE_FACTOR={os.environ.get('QT_SCALE_FACTOR', '') or '(unset)'}",
         f"QT_QPA_PLATFORM={os.environ.get('QT_QPA_PLATFORM', '') or '(default)'}",
         f"requested_families={theme.FONT_STACK}",
+        f"typography_dpr={theme._FONT_DPR:.4f}",
+        f"font_px_map=" + ", ".join(
+            f"{pt}pt->{theme.aligned_font_px(pt)}px({theme.aligned_font_px(pt) * theme._FONT_DPR:g}dpx)"
+            for pt in (8, 9, 10, 11, 12, 14, 16, 20, 30)
+        ),
     ]
+    smoothing = _windows_font_smoothing_text()
+    if smoothing:
+        lines.append(smoothing)
     try:
         f = theme.font(10)
         fi = QFontInfo(f)
         w_theme = getattr(fi.weight(), "value", fi.weight())
-        lines.append(f"theme.font(10)->family={fi.family()} pointSize={fi.pointSize()} weight={int(w_theme)} pixelSize={fi.pixelSize()}")
+        lines.append(
+            f"theme.font(10)->family={fi.family()} pointSize={fi.pointSize()} weight={int(w_theme)} "
+            f"pixelSize={fi.pixelSize()} hinting={f.hintingPreference()} strategy={f.styleStrategy()}"
+        )
         af = app.font()
         afi = QFontInfo(af)
         w_app = getattr(afi.weight(), "value", afi.weight())
@@ -96,6 +122,7 @@ def _prepare_app():
     app.setApplicationName("MusicSorter")
     app.setOrganizationName("MusicSorter")
     app.setStyle("Fusion")
+    theme.configure_typography()
     app.setFont(theme.font(10))
     app.setStyleSheet(theme.build_stylesheet())
     app.setWindowIcon(theme.app_icon())
