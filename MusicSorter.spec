@@ -1,0 +1,77 @@
+# -*- mode: python ; coding: utf-8 -*-
+import os
+import sys
+
+from PyInstaller.utils.hooks import collect_all
+
+ROOT = SPECPATH
+SRC = os.path.join(ROOT, "src")
+if SRC not in sys.path:
+    sys.path.insert(0, SRC)
+
+
+def _collect(package: str):
+    try:
+        return collect_all(package)
+    except Exception as exc:  # 某些依赖在不同平台结构不同，缺省时仍允许继续分析
+        print(f"[MusicSorter.spec] collect_all({package}) skipped: {exc}")
+        return ([], [], [])
+
+
+datas = []
+binaries = []
+hiddenimports = []
+
+for pkg in ("music_sorter", "qqmusic_api", "niquests"):
+    d, b, h = _collect(pkg)
+    datas += d
+    binaries += b
+    hiddenimports += h
+
+hiddenimports += [
+    "cryptography",
+    "segno",
+    "pydantic",
+    "pydantic_core",
+    "requests",
+    "urllib3",
+    "certifi",
+    "charset_normalizer",
+    "idna",
+]
+
+a = Analysis(
+    [os.path.join("packaging", "entry.py")],
+    pathex=[SRC, ROOT],
+    binaries=binaries,
+    datas=datas,
+    hiddenimports=sorted(set(hiddenimports)),
+    hookspath=[],
+    hooksconfig={},
+    runtime_hooks=[],
+    excludes=["tkinter", "matplotlib", "numpy", "pandas", "pytest"],
+    noarchive=False,
+    optimize=0,
+)
+pyz = PYZ(a.pure)
+
+exe = EXE(
+    pyz,
+    a.scripts,
+    a.binaries,
+    a.datas,
+    [],
+    name="MusicSorter",
+    debug=False,
+    bootloader_ignore_signals=False,
+    strip=False,
+    upx=False,
+    upx_exclude=[],
+    runtime_tmpdir=None,
+    console=(sys.platform != "win32"),
+    disable_windowed_traceback=False,
+    argv_emulation=False,
+    target_arch=None,
+    codesign_identity=None,
+    entitlements_file=None,
+)
