@@ -15,11 +15,10 @@
 
 > **TinyTools 系列**：[MusicSorter 歌单整理](https://github.com/XMLRXXX/music-playlist-sorter) · [FrameToolbox 本地工具箱](https://github.com/XMLRXXX/frame-toolbox) · [FrameGrab 视频抽帧](https://github.com/XMLRXXX/frame-grab) · [ChatClean 对话清洗](https://github.com/XMLRXXX/chat-clean) · [PhoneRemote 手机遥控](https://github.com/XMLRXXX/phone-remote) · [旧版存档](https://github.com/XMLRXXX/XMLRXXX)
 
-| 分类与筛选：实时预览命中歌曲，点一下就能试听 | 音质小窗：只列这首歌真实拥有的档位和大小 |
-| :---: | :---: |
-| <img src="docs/screenshot-main.png" width="560" alt="MusicSorter 第 3 步分类与筛选：左侧筛选条件，右侧实时预览命中歌曲"> | <img src="docs/screenshot-quality.png" width="190" alt="MusicSorter 音质小窗：SQ 无损品质、HQ 高品质、标准品质及文件大小"> |
-
-浅色 Apple 风格界面，不打开浏览器、不依赖网页组件。下载一个 `MusicSorter.exe` 双击就能用，数据只保存在你自己的电脑上。
+<p align="center">
+  <img src="docs/screenshot-main.png" width="560" alt="MusicSorter 界面">
+  <img src="docs/screenshot-quality.png" width="190" alt="MusicSorter 音质选择">
+</p>
 
 ## 能做什么
 
