@@ -92,17 +92,20 @@ class JobManager:
             def runner() -> None:
                 try:
                     result = fn(log, cancel)
+                    result_cancelled = bool(isinstance(result, dict) and result.get("cancelled"))
                     risk_blocked = bool(isinstance(result, dict) and (
                         result.get("risk_blocked")
                         or any(isinstance(v, dict) and v.get("risk_blocked") for v in result.values())
                     ))
                     with self._lock:
                         if job["status"] == "running":
-                            job["status"] = "done"
+                            job["status"] = "cancelled" if result_cancelled else "done"
                             job["result"] = result
                             if risk_blocked:
                                 job["risk_blocked"] = True
                                 job["message"] = "任务因网易云风控中止，已进入 24 小时冷却"
+                            elif result_cancelled:
+                                job["message"] = "任务已停止"
                             else:
                                 job["message"] = "任务完成"
                     if risk_blocked:
@@ -615,7 +618,10 @@ class AppState:
             report_path=paths["schemes_report"], batch=batch, sleep=sleep,
             progress=log, cancel_check=cancel.is_set,
         )
-        log(f"同步完成：成功 {result.get('total_ok', 0)} / 提交 {result.get('total_submitted', 0)} 首。")
+        if result.get("cancelled"):
+            log(f"任务已停止：成功 {result.get('total_ok', 0)} / 提交 {result.get('total_submitted', 0)} 首。")
+        else:
+            log(f"同步完成：成功 {result.get('total_ok', 0)} / 提交 {result.get('total_submitted', 0)} 首。")
         return result
 
     def _job_verify_schemes(self, platform: str, log, cancel) -> dict:

@@ -482,6 +482,8 @@ _ICON_DIR = Path(__file__).resolve().parent.parent / "resources" / "icons" / "ta
 _TABLER_CACHE: dict[tuple[str, str, int], QIcon] = {}
 _CHECK_ICON = (_UI_ASSETS / "check_white.png").as_posix()
 _DASH_ICON = (_UI_ASSETS / "dash_white.png").as_posix()
+_SPIN_UP_ICON = (_ICON_DIR / "spin-up.svg").as_posix()
+_SPIN_DOWN_ICON = (_ICON_DIR / "spin-down.svg").as_posix()
 
 
 def build_stylesheet() -> str:
@@ -703,6 +705,51 @@ QLineEdit:disabled, QComboBox:disabled, QSpinBox:disabled, QDoubleSpinBox:disabl
     background: #f4f4f6;
     color: #9a9aa0;
     border-color: {BORDER};
+}}
+QSpinBox, QDoubleSpinBox {{
+    padding: 4px 30px 4px 9px;
+}}
+QSpinBox::up-button, QDoubleSpinBox::up-button {{
+    subcontrol-origin: border;
+    subcontrol-position: top right;
+    width: 20px;
+    height: 14px;
+    margin: 3px 3px 0px 0px;
+    border: none;
+    border-radius: 4px;
+    background: transparent;
+}}
+QSpinBox::down-button, QDoubleSpinBox::down-button {{
+    subcontrol-origin: border;
+    subcontrol-position: bottom right;
+    width: 20px;
+    height: 14px;
+    margin: 0px 3px 3px 0px;
+    border: none;
+    border-radius: 4px;
+    background: transparent;
+}}
+QSpinBox::up-button:hover, QDoubleSpinBox::up-button:hover,
+QSpinBox::down-button:hover, QDoubleSpinBox::down-button:hover {{
+    background: rgba(10, 132, 255, 0.12);
+}}
+QSpinBox::up-button:pressed, QDoubleSpinBox::up-button:pressed,
+QSpinBox::down-button:pressed, QDoubleSpinBox::down-button:pressed {{
+    background: rgba(10, 132, 255, 0.24);
+}}
+QSpinBox::up-button:disabled, QDoubleSpinBox::up-button:disabled,
+QSpinBox::down-button:disabled, QDoubleSpinBox::down-button:disabled {{
+    background: transparent;
+}}
+QSpinBox::up-arrow, QDoubleSpinBox::up-arrow {{
+    image: url("{_SPIN_UP_ICON}");
+    width: 8px;
+    height: 8px;
+}}
+QSpinBox::down-arrow, QDoubleSpinBox::down-arrow {{
+    image: url("{_SPIN_DOWN_ICON}");
+    width: 8px;
+    height: 8px;
 }}
 QComboBox::drop-down {{
     border: none;

@@ -412,6 +412,21 @@ def cross_playlist_stats(previews: list[dict]) -> dict:
     }
 
 
+def _rollback_created_playlist(provider, entry: dict, name: str, log) -> bool:
+    """停止任务时撤回刚建好、还没有写入任何歌曲的空歌单。"""
+    delete_playlist = getattr(provider, "delete_playlist", None)
+    pid = str((entry or {}).get("id") or "")
+    if delete_playlist is None or not pid:
+        return False
+    try:
+        delete_playlist(pid)
+    except Exception as e:  # noqa: BLE001
+        log(f"新建的空歌单「{name}」未能自动撤回（{e}），可在「歌单管理」里手动删除")
+        return False
+    log(f"任务已停止，已撤回刚新建的空歌单「{name}」")
+    return True
+
+
 def make_scheme_apply_report(platform: str) -> dict:
     return {"platform": platform, "updated_at": now_text(), "schemes": {}}
 
@@ -469,6 +484,7 @@ def run_schemes(provider, rows: list[dict], schemes: list[dict], taxonomy: list[
         pause_before_next = False
 
         entry = None
+        created_new = False
         if s["target"] == "existing":
             entry = next((p for p in playlists if str(p.get("id")) == str(s["playlist_id"])), None)
             if entry is None:
@@ -493,6 +509,7 @@ def run_schemes(provider, rows: list[dict], schemes: list[dict], taxonomy: list[
                     entry = provider.create_playlist(s["name"])
                     entry["track_count"] = 0
                     playlists.append(entry)
+                    created_new = True
                 except (RiskControlError, RiskCooldownError) as e:
                     risk_blocked = True
                     risk_error = str(e)
@@ -518,12 +535,33 @@ def run_schemes(provider, rows: list[dict], schemes: list[dict], taxonomy: list[
                         write_json(report_path, report)
                     continue
 
+        if is_cancelled():
+            if created_new:
+                _rollback_created_playlist(provider, entry, s["name"], log)
+            report["schemes"][s["id"]] = {
+                "id": s["id"], "name": s["name"], "target": len(matched), "submitted": 0,
+                "ok": 0, "failed": [], "status": "cancelled", "updated_at": now_text(),
+            }
+            if report_path:
+                write_json(report_path, report)
+            break
+
         existing_rows: list[dict] = []
         try:
             existing_rows = provider.list_tracks(entry["id"])
         except Exception as e:
             log(f"「{s['name']}」读取已有曲目失败（将不去重直接尝试添加）：{e}")
             existing_rows = []
+        if is_cancelled():
+            if created_new:
+                _rollback_created_playlist(provider, entry, s["name"], log)
+            report["schemes"][s["id"]] = {
+                "id": s["id"], "name": s["name"], "target": len(matched), "submitted": 0,
+                "ok": 0, "failed": [], "status": "cancelled", "updated_at": now_text(),
+            }
+            if report_path:
+                write_json(report_path, report)
+            break
         keys = playlist_key_set(existing_rows)
         to_add = [r for r in matched if song_key(r) not in keys]
         already = len(matched) - len(to_add)
@@ -582,7 +620,12 @@ def run_schemes(provider, rows: list[dict], schemes: list[dict], taxonomy: list[
             log(f"网易云风控中止：{risk_error}；后续方案未执行，已进入 24 小时冷却。")
             break
         if res.get("cancelled"):
-            log("任务已停止，可稍后重新执行续传。")
+            if created_new and ok_n == 0:
+                _rollback_created_playlist(provider, entry, s["name"], log)
+            elif created_new and ok_n > 0:
+                log(f"任务已停止；歌单「{s['name']}」已保留，可稍后再次同步续传。")
+            else:
+                log("任务已停止，可稍后重新执行续传。")
             break
         pause_before_next = True
     if risk_blocked:

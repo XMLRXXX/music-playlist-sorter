@@ -629,7 +629,9 @@ class StatCard(QFrame):
             self.value_label.setStyleSheet(f"color: {color}; font-size: {theme.fs(16)}; font-weight: 700; background: transparent;")
         elif accent:
             self.value_label.setStyleSheet(f"color: {theme.ACCENT};")
-        self.caption_label = make_label(caption, "statCaption", wrap=False)
+        self.caption_label = ElidedLabel(caption)
+        self.caption_label.setObjectName("statCaption")
+        self.caption_label.setMinimumHeight(16)
         layout.addWidget(self.title_label)
         layout.addWidget(self.value_label)
         layout.addWidget(self.caption_label)

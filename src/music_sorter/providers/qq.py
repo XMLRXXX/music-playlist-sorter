@@ -386,16 +386,22 @@ class QQProvider(BaseProvider):
 
         async def run():
             from qqmusic_api import RatelimitedError
+            if cancel_check and cancel_check():
+                for _, _, r in items:
+                    failed.append({"歌名": r.get("歌名", ""), "歌手": r.get("歌手", ""), "原因": "已停止"})
+                return {"submitted": 0, "ok": 0, "failed": failed, "cancelled": True}
             cred, client = await self._authed()
             ok_count = 0
+            submitted = 0
             cancelled = False
-            for i in range(0, len(items), max(1, batch)):
+            step = max(1, batch)
+            for i in range(0, len(items), step):
                 if cancel_check and cancel_check():
                     cancelled = True
                     for _, _, r in items[i:]:
                         failed.append({"歌名": r.get("歌名", ""), "歌手": r.get("歌手", ""), "原因": "已停止"})
                     break
-                chunk = items[i:i + max(1, batch)]
+                chunk = items[i:i + step]
                 ok = None
                 for attempt in range(3):
                     try:
@@ -409,21 +415,40 @@ class QQProvider(BaseProvider):
                         wait = 10 * (attempt + 1)
                         if progress:
                             progress(f"触发限流，等待 {wait} 秒后重试…")
-                        await asyncio.sleep(wait)
+                        # 限流等待期间也响应“停止任务”，最多等 1 秒就检查一次。
+                        slept = 0.0
+                        while slept < wait:
+                            if cancel_check and cancel_check():
+                                cancelled = True
+                                break
+                            await asyncio.sleep(min(1.0, wait - slept))
+                            slept += 1.0
+                        if cancelled:
+                            break
                     except Exception as e:
                         if progress:
                             progress(f"添加第 {i + 1}-{i + len(chunk)} 首出错：{e}")
                         ok = False
                         break
+                if cancelled:
+                    for _, _, r in items[i:]:
+                        failed.append({"歌名": r.get("歌名", ""), "歌手": r.get("歌手", ""), "原因": "已停止"})
+                    break
+                submitted += len(chunk)
                 if ok:
                     ok_count += len(chunk)
                 else:
                     for _, _, r in chunk:
                         failed.append({"歌名": r.get("歌名", ""), "歌手": r.get("歌手", ""), "原因": "接口返回失败或被风控拦截"})
                 if progress:
-                    progress(f"已提交 {min(i + len(chunk), len(items))}/{len(items)} 首，成功 {ok_count} 首")
+                    progress(f"已提交 {submitted}/{len(items)} 首，成功 {ok_count} 首")
+                if cancel_check and cancel_check():
+                    cancelled = True
+                    for _, _, r in items[i + len(chunk):]:
+                        failed.append({"歌名": r.get("歌名", ""), "歌手": r.get("歌手", ""), "原因": "已停止"})
+                    break
                 await asyncio.sleep(sleep)
-            return {"submitted": len(items), "ok": ok_count, "failed": failed, "cancelled": cancelled}
+            return {"submitted": submitted, "ok": ok_count, "failed": failed, "cancelled": cancelled}
 
         try:
             return asyncio.run(run())

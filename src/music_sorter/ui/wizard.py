@@ -47,6 +47,36 @@ def _make_banner_frame(obj: str = "banner") -> QFrame:
     return f
 
 
+class _AutoSizeScrollArea(QScrollArea):
+    """内容高度取“视口高度”和“布局最小高度”的较大值：窗口够高时铺满，变矮时滚动，绝不压扁子控件。"""
+
+    def setWidget(self, widget) -> None:  # noqa: N802
+        super().setWidget(widget)
+        self._sync_widget_size()
+
+    def resizeEvent(self, event):  # noqa: N802
+        super().resizeEvent(event)
+        self._sync_widget_size()
+
+    def _sync_widget_size(self) -> None:
+        widget = self.widget()
+        if widget is None:
+            return
+        width = max(1, self.viewport().width())
+        viewport_h = max(1, self.viewport().height())
+        layout = widget.layout()
+        if layout is not None:
+            min_h = layout.minimumSize().height()
+            if layout.hasHeightForWidth():
+                try:
+                    min_h = max(min_h, layout.heightForWidth(width))
+                except Exception:
+                    pass
+        else:
+            min_h = widget.minimumSizeHint().height()
+        widget.resize(width, max(viewport_h, min_h))
+
+
 class PreviewSongRow(QFrame):
     """第 3 步右侧预览行：单击行空白处试听，按钮点击不冒泡"""
 
@@ -1710,10 +1740,22 @@ class WizardPage(QWidget):
         page = QWidget()
         outer = QVBoxLayout(page)
         outer.setContentsMargins(0, 0, 0, 0)
-        outer.setSpacing(10)
+        outer.setSpacing(0)
+        scroll = _AutoSizeScrollArea()
+        install_auto_hide_scrollbar(scroll)
+        scroll.setWidgetResizable(False)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        outer.addWidget(scroll)
+        holder = QWidget()
+        holder.setObjectName("pageRoot")
+        hl = QVBoxLayout(holder)
+        hl.setContentsMargins(0, 0, 8, 4)
+        hl.setSpacing(10)
+
         top_card = make_card()
         top_card.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
-        tl = vbox(top_card, (20, 14, 20, 14), 10)
+        tl = vbox(top_card, (20, 12, 20, 12), 8)
         row = hbox()
         left = QVBoxLayout()
         left.setSpacing(2)
@@ -1739,41 +1781,57 @@ class WizardPage(QWidget):
         stats_row.addWidget(self.preview_dup_card, 1)
         tl.addLayout(stats_row)
         self.preview_caption = make_label("", "muted", wrap=True)
+        self.preview_caption.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
         tl.addWidget(self.preview_caption)
         self.advanced_frame = QFrame()
         self.advanced_frame.setObjectName("softCard")
-        al = hbox(self.advanced_frame, (14, 10, 14, 10), 10)
+        self.advanced_frame.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+        al = hbox(self.advanced_frame, (12, 5, 12, 5), 8)
         al.addWidget(make_label("每批", "muted"))
         self.batch_spin = QSpinBox()
         self.batch_spin.setRange(1, 500)
         self.batch_spin.setValue(50)
-        self.batch_spin.setFixedWidth(82)
+        self.batch_spin.setFixedWidth(88)
+        self.batch_spin.setFixedHeight(30)
+        self.batch_spin.setToolTip("每次提交给平台的歌曲数量，过大或过小都不推荐")
         al.addWidget(self.batch_spin)
         al.addWidget(make_label("首", "muted"))
-        al.addSpacing(12)
+        al.addSpacing(8)
         al.addWidget(make_label("批间隔", "muted"))
         self.sleep_spin = QDoubleSpinBox()
         self.sleep_spin.setRange(0.0, 10.0)
         self.sleep_spin.setSingleStep(0.1)
         self.sleep_spin.setDecimals(1)
         self.sleep_spin.setValue(0.6)
-        self.sleep_spin.setFixedWidth(82)
+        self.sleep_spin.setFixedWidth(88)
+        self.sleep_spin.setFixedHeight(30)
+        self.sleep_spin.setToolTip("每一批提交完成后等待的秒数，过小容易触发平台风控")
         al.addWidget(self.sleep_spin)
         al.addWidget(make_label("秒", "muted"))
-        al.addSpacing(12)
-        al.addWidget(make_label("平台有频率限制，间隔过小容易触发风控；建议保持默认。", "tinyMuted"))
+        al.addSpacing(10)
+        al.addWidget(make_label("间隔过小易触发风控，建议保持默认。", "tinyMuted"))
         al.addStretch(1)
+
+        self.advanced_placeholder = QWidget()
+        pl = hbox(self.advanced_placeholder, (12, 0, 12, 0), 8)
+        self.advanced_summary_label = make_label("", "tinyMuted")
+        pl.addWidget(self.advanced_summary_label)
+        pl.addStretch(1)
+
         # 固定高度占位：展开/收起只切页，不增删布局高度，避免统计卡被压扁或整页重排。
         self.advanced_stack = QStackedWidget()
         self.advanced_stack.setObjectName("advancedStack")
-        self.advanced_stack.setFixedHeight(56)
+        self.advanced_stack.setFixedHeight(44)
         self.advanced_stack.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-        self.advanced_placeholder = QWidget()
         self.advanced_stack.addWidget(self.advanced_placeholder)
         self.advanced_stack.addWidget(self.advanced_frame)
         self.advanced_stack.setCurrentIndex(0)
         tl.addWidget(self.advanced_stack)
-        outer.addWidget(top_card)
+        hl.addWidget(top_card)
+
+        self.batch_spin.valueChanged.connect(self._update_advanced_summary)
+        self.sleep_spin.valueChanged.connect(self._update_advanced_summary)
+        self._update_advanced_summary()
 
         table_card = make_card()
         tcl = vbox(table_card, (12, 8, 12, 8), 4)
@@ -1785,14 +1843,14 @@ class WizardPage(QWidget):
             self.preview_table.setColumnWidth(col, w)
         self.preview_table.horizontalHeader().setSectionResizeMode(3, QHeaderView.ResizeMode.Stretch)
         self.preview_table.verticalHeader().setDefaultSectionSize(42)
-        self.preview_table.setMinimumHeight(210)
+        self.preview_table.setMinimumHeight(120)
         self.preview_table.itemChanged.connect(self._on_preview_item_changed)
         self.preview_table.cellDoubleClicked.connect(self._on_preview_double_click)
         tcl.addWidget(self.preview_table)
-        outer.addWidget(table_card, 1)
+        hl.addWidget(table_card, 1)
 
         bottom_card = make_card()
-        bcl = vbox(bottom_card, (16, 10, 16, 10), 6)
+        bcl = vbox(bottom_card, (16, 8, 16, 8), 4)
         log_head = hbox()
         log_head.setSpacing(8)
         log_head.addWidget(make_label("同步日志", "cardTitle"))
@@ -1810,11 +1868,23 @@ class WizardPage(QWidget):
         bcl.addLayout(log_head)
         self.preview_log = QPlainTextEdit()
         self.preview_log.setReadOnly(True)
-        self.preview_log.setFixedHeight(56)
+        self.preview_log.setFixedHeight(48)
         self.preview_log.setPlaceholderText("确认预览并点击「开始同步」后，执行日志会显示在这里。")
         bcl.addWidget(self.preview_log)
-        outer.addWidget(bottom_card)
+        hl.addWidget(bottom_card)
+
+        self.preview_scroll = scroll
+        self.preview_holder = holder
+        scroll.setWidget(holder)
         return page
+
+    def _update_advanced_summary(self, *_args) -> None:
+        if not hasattr(self, "advanced_summary_label") or not hasattr(self, "batch_spin"):
+            return
+        self.advanced_summary_label.setText(
+            f"每批 {self.batch_spin.value()} 首 · 批间隔 {self.sleep_spin.value():.1f} 秒"
+            " · 平台有频率限制，间隔过小容易触发风控"
+        )
 
     def _toggle_advanced(self) -> None:
         if not hasattr(self, "advanced_stack"):
@@ -1822,6 +1892,7 @@ class WizardPage(QWidget):
         visible = self.advanced_stack.currentIndex() != 1
         self.advanced_stack.setCurrentIndex(1 if visible else 0)
         self.advanced_btn.setText("高级设置（收起）" if visible else "高级设置")
+        self._update_advanced_summary()
 
     def _enter_preview_step(self) -> None:
         self._apply_done = False
@@ -2111,9 +2182,15 @@ class WizardPage(QWidget):
             self._update_preview_summary()
             return
         if job.get("status") == "cancelled":
+            self._apply_done = False
+            result = job.get("result") or {}
             self.preview_status_label.setText("任务已停止")
-            self.preview_log.appendPlainText("任务已停止；可再次点击「开始同步」续传。")
-            self._update_preview_summary()
+            self.preview_log.appendPlainText(
+                f"任务已停止：成功 {result.get('total_ok', 0)} 首；可再次点击「开始同步」续传。"
+            )
+            # 停止后刷新一次歌单数量，避免界面仍停留在旧预览数字。
+            self._preview_loading = False
+            self._generate_preview()
             return
         result = job.get("result") or {}
         if job.get("risk_blocked") or result.get("risk_blocked"):
@@ -2155,6 +2232,12 @@ class WizardPage(QWidget):
         tl.addLayout(left, 1)
         right_col = QVBoxLayout()
         right_col.setSpacing(8)
+        self.fix_btn = primary_button("补齐差异")
+        theme.apply_button_icon(self.fix_btn, "check", "#ffffff", 16)
+        self.fix_btn.setToolTip("按原方案重新读取歌单，只补上缺少的曲目，不会删除已有歌曲")
+        self.fix_btn.clicked.connect(self._repair_verify_diffs)
+        self.fix_btn.setVisible(False)
+        right_col.addWidget(self.fix_btn)
         self.verify_btn = secondary_button("重新核对")
         theme.apply_button_icon(self.verify_btn, "refresh", theme.TEXT, 16)
         self.verify_btn.clicked.connect(self._enter_verify_step)
@@ -2207,6 +2290,9 @@ class WizardPage(QWidget):
         self._verify_result = None
         if hasattr(self, "finish_btn"):
             self.finish_btn.setEnabled(False)
+        if hasattr(self, "fix_btn"):
+            self.fix_btn.setVisible(False)
+            self.fix_btn.setEnabled(False)
         self.verify_summary_label.setText("正在核对…")
         self.verify_caption.setText("正在读取账号歌单的最新曲目数量。")
         self._clear_verify_table()
@@ -2234,11 +2320,35 @@ class WizardPage(QWidget):
             self.finish_btn.setEnabled(True)
         rows = result.get("rows") or []
         all_ok = bool(result.get("all_ok")) and bool(rows)
+        fixable = [
+            r for r in rows
+            if r.get("status") == "missing_playlist"
+            or (isinstance(r.get("diff"), int) and r.get("diff") < 0)
+        ]
         self.verify_summary_label.setText("全部一致" if all_ok else ("没有可核对项" if not rows else "发现差异"))
         self.verify_summary_label.setStyleSheet(f"color: {theme.SUCCESS if all_ok else (theme.WARNING if rows else theme.TEXT_SECONDARY)};")
-        self.verify_caption.setText(
-            f"共 {len(rows)} 个歌单 · 已按本次同步记录与账号当前数量逐项核对；有差异可在「歌单管理」里继续调整。"
-        )
+        if all_ok:
+            caption = f"共 {len(rows)} 个歌单 · 已按本次同步记录与账号当前数量逐项核对，数量一致。"
+        elif fixable:
+            missing = 0
+            for r in fixable:
+                diff = r.get("diff")
+                if isinstance(diff, int) and diff < 0:
+                    missing += -diff
+                else:
+                    missing += max(0, int(r.get("target", 0) or 0) - int(r.get("actual", 0) or 0))
+            caption = (
+                f"共 {len(rows)} 个歌单 · 有 {len(fixable)} 个歌单缺少约 {missing} 首；"
+                "点击「补齐差异」会按原方案只添加缺少的曲目，不会删除已有歌曲。"
+            )
+        elif rows:
+            caption = f"共 {len(rows)} 个歌单 · 当前数量与同步记录有差异，请到「歌单管理」里核对（软件不会自动删除歌曲）。"
+        else:
+            caption = "没有可核对的歌单记录。"
+        self.verify_caption.setText(caption)
+        if hasattr(self, "fix_btn"):
+            self.fix_btn.setVisible(bool(fixable))
+            self.fix_btn.setEnabled(bool(fixable))
         self._filling_verify = True
         self.verify_table.setRowCount(len(rows))
         for i, r in enumerate(rows):
@@ -2265,6 +2375,112 @@ class WizardPage(QWidget):
             self.verify_table.setRowHeight(i, 40)
         self._filling_verify = False
         self._update_footer()
+
+    def _repair_verify_diffs(self) -> None:
+        if self.job_active or self._verify_done is False:
+            return
+        rows = (self._verify_result or {}).get("rows") or []
+        fixable = [
+            r for r in rows
+            if r.get("status") == "missing_playlist"
+            or (isinstance(r.get("diff"), int) and r.get("diff") < 0)
+        ]
+        if not fixable:
+            return
+        try:
+            saved = {str(s.get("id")): s for s in self.state.get_schemes(self.platform)}
+        except Exception:
+            saved = {}
+        repair_schemes = []
+        missing_total = 0
+        for r in fixable:
+            src = saved.get(str(r.get("id")))
+            if not src:
+                continue
+            cs = normalize_scheme(copy.deepcopy(src))
+            cs["enabled"] = True
+            pid = str(r.get("playlist_id") or "")
+            if r.get("status") == "missing_playlist" or not pid:
+                cs["target"] = "new"
+                cs["playlist_id"] = ""
+            else:
+                cs["target"] = "existing"
+                cs["playlist_id"] = pid
+            repair_schemes.append(cs)
+            diff = r.get("diff")
+            if isinstance(diff, int) and diff < 0:
+                missing_total += -diff
+            else:
+                missing_total += max(0, int(r.get("target", 0) or 0) - int(r.get("actual", 0) or 0))
+        if not repair_schemes:
+            QMessageBox.information(self, "无法补齐", "原歌单方案已不存在或已被修改，请到「歌单管理」里手动处理差异。")
+            return
+        if self.platform == "netease":
+            try:
+                if self.state.platform("netease").in_cooldown():
+                    self._show_netease_cooldown()
+                    return
+            except Exception:
+                pass
+        text = (
+            f"检测到 {len(repair_schemes)} 个歌单有差异，预计缺少 {missing_total} 首。\n\n"
+            "将按原方案重新读取歌单，只补齐缺少的曲目；已有歌曲不会重复添加，也不会删除任何歌曲。\n确认开始补齐？"
+        )
+        if QMessageBox.question(
+            self, "补齐差异", text,
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.Yes,
+        ) != QMessageBox.StandardButton.Yes:
+            return
+        batch = int(self.batch_spin.value()) if hasattr(self, "batch_spin") else (50 if self.platform == "qq" else 20)
+        sleep = float(self.sleep_spin.value()) if hasattr(self, "sleep_spin") else (0.6 if self.platform == "qq" else 2.5)
+        options = {
+            "schemes": repair_schemes,
+            "batch": batch,
+            "sleep": sleep,
+            "planned_songs": missing_total,
+            "budget_confirmed": self.platform == "netease" and missing_total > 100,
+        }
+        if not self._start_state_job("apply_schemes", options, self.verify_log, self._on_verify_fix_done, self.footer_hint):
+            return
+        self._verify_done = False
+        for btn_name in ("verify_btn", "finish_btn", "restart_btn", "fix_btn"):
+            btn = getattr(self, btn_name, None)
+            if btn is not None:
+                btn.setEnabled(False)
+        self.verify_summary_label.setText("正在补齐差异…")
+        self.verify_summary_label.setStyleSheet(f"color: {theme.TEXT};")
+        self.verify_caption.setText("正在按原方案补齐缺少的曲目，请稍候；可随时点击底部「停止任务」。")
+        self._update_footer()
+
+    def _on_verify_fix_done(self, job: dict) -> None:
+        if hasattr(self, "verify_btn"):
+            self.verify_btn.setEnabled(True)
+        if hasattr(self, "restart_btn"):
+            self.restart_btn.setEnabled(True)
+        if job.get("status") == "error":
+            self.verify_summary_label.setText("补齐失败")
+            self.verify_caption.setText(job.get("error") or job.get("message") or "")
+            self.verify_log.appendPlainText("补齐失败：" + (job.get("error") or job.get("message") or ""))
+            if hasattr(self, "finish_btn"):
+                self.finish_btn.setEnabled(True)
+            QMessageBox.warning(self, "补齐失败", job.get("error") or job.get("message") or "未知错误")
+            self._update_footer()
+            return
+        result = job.get("result") or {}
+        if job.get("status") == "cancelled":
+            self.verify_log.appendPlainText("补齐任务已停止，正在重新核对当前歌单数量…")
+            Toast.show_message(self, "补齐任务已停止", "warning")
+        elif job.get("risk_blocked") or result.get("risk_blocked"):
+            Toast.show_message(self, "平台风控已中止补齐，已进入冷却", "warning")
+        else:
+            self.verify_log.appendPlainText(
+                f"补齐任务完成：成功 {result.get('total_ok', 0)} 首 / 提交 {result.get('total_submitted', 0)} 首，正在重新核对…"
+            )
+            Toast.show_message(self, "补齐任务完成，正在重新核对", "success")
+        self._verify_done = False
+        self._verify_result = None
+        self._enter_verify_step()
 
     # =====================================================================
     # 第 6 步：完成入口
