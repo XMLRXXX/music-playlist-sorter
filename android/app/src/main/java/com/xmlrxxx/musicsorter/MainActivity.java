@@ -1767,6 +1767,34 @@ public class MainActivity extends Activity {
         }
 
         @JavascriptInterface
+        public void lookupOriginalArtist(final String payloadJson) {
+            new Thread(() -> {
+                JSONObject out = new JSONObject();
+                String requestId = "";
+                try {
+                    JSONObject req = new JSONObject(payloadJson == null ? "{}" : payloadJson);
+                    requestId = req.optString("requestId", "");
+                    String query = req.optString("query", "").trim();
+                    if (query.isEmpty()) throw new Exception("缺少歌名");
+                    if (qqClient == null) throw new QqClient.QqException("QQ 音乐客户端尚未就绪");
+                    JSONArray candidates = qqClient.searchSongCandidates(query, 10);
+                    out.put("requestId", requestId);
+                    out.put("ok", true);
+                    out.put("candidates", candidates);
+                } catch (Exception e) {
+                    try {
+                        out = new JSONObject();
+                        out.put("requestId", requestId);
+                        out.put("ok", false);
+                        out.put("message", e.getMessage() == null ? "搜索原唱失败" : e.getMessage());
+                        out.put("candidates", new JSONArray());
+                    } catch (Exception ignored) {}
+                }
+                callJs("window.__onOriginalArtist && window.__onOriginalArtist(" + JSONObject.quote(out.toString()) + ")");
+            }, "MusicSorter-original-artist").start();
+        }
+
+        @JavascriptInterface
         public void getCoverPalette(final String payloadJson) {
             new Thread(() -> {
                 JSONObject out = new JSONObject();

@@ -1773,4 +1773,57 @@ public class QqClient {
             throw new QqException("写入 QQ 音乐歌单出错：" + (e.getMessage() == null ? "未知错误" : e.getMessage()));
         }
     }
+
+    // ---------------- 原唱歌手检索（公开搜索接口，不要求登录） ----------------
+    public JSONArray searchSongCandidates(String query, int limit) throws QqException {
+        String keyword = query == null ? "" : query.trim();
+        if (keyword.isEmpty()) return new JSONArray();
+        try {
+            int n = limit <= 0 ? 10 : Math.min(limit, 20);
+            Map<String, String> params = new LinkedHashMap<>();
+            params.put("format", "json");
+            params.put("p", "1");
+            params.put("n", String.valueOf(n));
+            params.put("w", keyword);
+            String url = buildUrl("https://c.y.qq.com/soso/fcgi-bin/client_search_cp", params);
+            Map<String, String> h = headers("User-Agent", UA_WEB, "Referer", "https://y.qq.com/");
+            HttpResult r = request("GET", url, h, null, true);
+            if (r.status != 200) throw new QqException("搜索原唱失败（HTTP " + r.status + "）");
+            JSONObject root = new JSONObject(r.text());
+            JSONObject data = root.optJSONObject("data");
+            JSONObject song = data == null ? null : data.optJSONObject("song");
+            JSONArray list = song == null ? null : song.optJSONArray("list");
+            JSONArray out = new JSONArray();
+            if (list != null) {
+                for (int i = 0; i < list.length(); i++) {
+                    JSONObject row = list.optJSONObject(i);
+                    if (row == null) continue;
+                    JSONArray singers = row.optJSONArray("singer");
+                    StringBuilder names = new StringBuilder();
+                    if (singers != null) {
+                        for (int j = 0; j < singers.length(); j++) {
+                            JSONObject sg = singers.optJSONObject(j);
+                            if (sg == null) continue;
+                            String nm = sg.optString("name", "").trim();
+                            if (nm.isEmpty()) continue;
+                            if (names.length() > 0) names.append(" / ");
+                            names.append(nm);
+                        }
+                    }
+                    if (names.length() == 0) continue;
+                    JSONObject o = new JSONObject();
+                    o.put("title", row.optString("songname", row.optString("title", "")));
+                    o.put("artist", names.toString());
+                    o.put("album", row.optString("albumname", ""));
+                    o.put("pubtime", row.optLong("pubtime", 0L));
+                    out.put(o);
+                }
+            }
+            return out;
+        } catch (QqException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new QqException("搜索原唱失败：" + (e.getMessage() == null ? "未知错误" : e.getMessage()));
+        }
+    }
 }

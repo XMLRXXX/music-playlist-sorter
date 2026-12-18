@@ -2,9 +2,9 @@
 (function () {
   'use strict';
 
-  const APP_VERSION = '0.5.14';
+  const APP_VERSION = '0.5.16';
   const STORAGE_KEY = 'musicsorter_android_v1';
-  const AUTO_CLASSIFY_VERSION = 6;
+  const AUTO_CLASSIFY_VERSION = 8;
   const UNCLS_BIG = '其他 / 未分类';
   const UNCLS_SMALL = '待定';
   const SKIP = '__skip__';
@@ -360,6 +360,7 @@
       snapshots: [],
       unlikedHistory: [],
       autoClassifyVersion: AUTO_CLASSIFY_VERSION,
+      artistLookup: {},
       profiles: {}
     };
     base.profiles = {
@@ -437,26 +438,59 @@
   // v0.3.0 迁移：旧版里已不是“未分类”的标签视为手动分类，其余按桌面 v3 规则自动分类
   (function migrateV3() {
     let changed = false;
-    state.likes.forEach(function (r) {
-      if (typeof r.manual !== 'boolean') {
-        r.manual = !isUnclassified(r);
-        r.source = r.manual ? 'manual' : 'rule';
-        changed = true;
-      }
-    });
-    if (state.autoClassifyVersion !== AUTO_CLASSIFY_VERSION) {
-      // v0.5.14：旧规则/旧数据把日文名套进国风时，一次性放开这类旧标签并按新规则重算
-      if (window.MSClassifier && window.MSClassifier.isJapaneseArtist) {
-        state.likes.forEach(function (r) {
-          if (!r || !r.manual) return;
-          let jp = false;
-          try { jp = window.MSClassifier.isJapaneseArtist(r.artist); } catch (e) {}
-          const p = primaryLabel(r);
-          // 旧版把日文名/泛化中文标题套进国风流行（且可能被迁移成 manual），一次性放开重算
-          if ((jp && p && p.big === '国风与民族') || (p && p.small === '国风流行')) r.manual = false;
-        });
-      }
-      startupAutoRan = runAutoClassify(state.likes);
+    function ensureManualFlags(rows) {
+      (rows || []).forEach(function (r) {
+        if (typeof r.manual !== 'boolean') {
+          r.manual = !isUnclassified(r);
+          r.source = r.manual ? 'manual' : 'rule';
+          changed = true;
+        }
+      });
+    }
+    function resetLegacyLabels(rows) {
+      if (!window.MSClassifier || !window.MSClassifier.isJapaneseArtist) return;
+      // 先让分类器建好艺人规则索引，下面才能判断歌手的自有类目
+      try { window.MSClassifier.classify({ title: '', artist: '' }, state.taxonomy); } catch (e) {}
+      const legacyPopRnb = /林俊杰|陈奕迅|李荣浩|单依纯|张靓颖/;
+      const titleOverrideSmall = /^(古风|国风流行|民族与传统|戏曲)$/;
+      (rows || []).forEach(function (r) {
+        if (!r || !r.manual) return;
+        let jp = false;
+        try { jp = window.MSClassifier.isJapaneseArtist(r.artist); } catch (e) {}
+        const p = primaryLabel(r);
+        const wrongRnb = legacyPopRnb.test(String(r.artist || '')) && p && p.small === 'R&B 与 Soul';
+        // v0.5.16：已收录歌手被旧歌名规则带进古风/国风等非歌手类目的标签，一次性放开按歌手重算
+        let titleOverrodeArtist = false;
+        if (p && titleOverrideSmall.test(String(p.small || ''))) {
+          let prof = null;
+          try { prof = window.MSClassifier.getArtistProfile(r.artist); } catch (e) {}
+          if (prof && prof.categoryKeys && prof.categoryKeys.length) {
+            const own = prof.categoryKeys.indexOf(p.big + '\u0001' + p.small) >= 0;
+            if (!own) titleOverrodeArtist = true;
+          }
+        }
+        // 只放开旧版误标的标签：日本艺人进国风、华语流行歌手进 R&B、歌手自有类目被歌名规则覆盖；
+        // 其他手动分类保持锁定。
+        if ((jp && p && p.big === '国风与民族') || wrongRnb || titleOverrodeArtist) r.manual = false;
+      });
+    }
+    const needVersionReset = state.autoClassifyVersion !== AUTO_CLASSIFY_VERSION;
+    if (state.profiles && typeof state.profiles === 'object') {
+      Object.keys(state.profiles).forEach(function (k) {
+        const slice = state.profiles[k];
+        const rows = slice && Array.isArray(slice.likes) ? slice.likes : [];
+        ensureManualFlags(rows);
+        if (needVersionReset) {
+          // v0.5.15：所有平台/账号配置一起按新分类规则重算，不只当前激活的配置
+          resetLegacyLabels(rows);
+          startupAutoRan += runAutoClassify(rows);
+        }
+      });
+    }
+    ensureManualFlags(state.likes);
+    if (needVersionReset) {
+      resetLegacyLabels(state.likes);
+      startupAutoRan += runAutoClassify(state.likes);
       state.autoClassifyVersion = AUTO_CLASSIFY_VERSION;
       changed = true;
     }
@@ -569,6 +603,7 @@
         wizard: state.wizard,
         snapshots: state.snapshots || [],
         unlikedHistory: state.unlikedHistory || [],
+        artistLookup: state.artistLookup && typeof state.artistLookup === 'object' ? state.artistLookup : {},
         autoClassifyVersion: state.autoClassifyVersion || AUTO_CLASSIFY_VERSION
       }));
     } catch (e) {}
@@ -774,6 +809,7 @@
             wizard: chosen.wizard,
             snapshots: chosen.snapshots,
             unlikedHistory: chosen.unlikedHistory,
+            artistLookup: data.artistLookup && typeof data.artistLookup === 'object' ? data.artistLookup : {},
             autoClassifyVersion: Number(data.autoClassifyVersion) || 0
           };
         }
@@ -809,6 +845,9 @@
     let count = 0;
     rows.forEach(function (row) {
       if (!row || row.manual === true) return;
+      const cached = originalLookupForRow(row);
+      if (cached && cached.a) row.originalArtist = cached.a;
+      else delete row.originalArtist;
       let res;
       try { res = window.MSClassifier.classify(row, state.taxonomy); } catch (e) { return; }
       if (!res || !Array.isArray(res.labels) || !res.labels.length) return;
@@ -820,10 +859,149 @@
       row.pending = !!res.pending || !!res.review;
       row.source = 'rule';
       row.manual = false;
+      row.matchedArtist = res.matchedArtist || '';
+      row.needOriginalLookup = !!res.needsOriginalLookup && !(cached && cached.done);
       count++;
     });
     return count;
   }
+
+  // ── v0.5.16：未知歌手 / 二创 DJ 的原唱歌手反查 ─────────────
+  const ORIGINAL_LOOKUP_TTL = 7 * 24 * 60 * 60 * 1000;
+  function lookupKeyFor(row) {
+    return String(row && row.title || '').trim().toLowerCase() + '\u0001' + String(row && row.artist || '').trim().toLowerCase();
+  }
+  function originalLookupForRow(row) {
+    if (!state.artistLookup || typeof state.artistLookup !== 'object') state.artistLookup = {};
+    const key = lookupKeyFor(row);
+    const hit = state.artistLookup[key];
+    if (!hit) return null;
+    const age = Date.now() - Number(hit.t || 0);
+    if (!hit.a && age > ORIGINAL_LOOKUP_TTL) return null;
+    return { a: String(hit.a || ''), done: true, hit: hit };
+  }
+  const originalLookupQueue = [];
+  const originalLookupState = { active: false, pending: {}, current: null, timer: null, renderTimer: null, seq: 0, updated: 0, processed: 0 };
+
+  function scheduleOriginalArtistLookup() {
+    if (!bridge || typeof bridge.lookupOriginalArtist !== 'function' || !window.MSClassifier) return;
+    if (!state.artistLookup || typeof state.artistLookup !== 'object') state.artistLookup = {};
+    const seen = {};
+    function addRows(rows) {
+      (rows || []).forEach(function (r) {
+        if (!r || r.manual === true || !String(r.title || '').trim() || !String(r.artist || '').trim()) return;
+        if (r.originalArtist) return;
+        const key = lookupKeyFor(r);
+        if (!key || seen[key] || originalLookupState.pending[key]) return;
+        const cached = state.artistLookup[key];
+        if (cached) {
+          const age = Date.now() - Number(cached.t || 0);
+          if (cached.a || age <= ORIGINAL_LOOKUP_TTL) return; // 已有有效缓存（含 7 天内的失败缓存）
+        }
+        let need = false;
+        try { need = window.MSClassifier.needsOriginalLookup(r); } catch (e) {}
+        if (!need) return;
+        seen[key] = true;
+        setLookupInFlight(r, key);
+      });
+    }
+    function setLookupInFlight(r, key) {
+      const query = window.MSClassifier.cleanTitleForLookup(r.title) || String(r.title || '').trim();
+      if (!query) return;
+      originalLookupQueue.push({ key: key, title: String(r.title || ''), artist: String(r.artist || ''), query: query });
+    }
+    if (state.profiles && typeof state.profiles === 'object') {
+      Object.keys(state.profiles).forEach(function (k) {
+        const slice = state.profiles[k];
+        addRows(slice && slice.likes);
+      });
+    }
+    addRows(state.likes);
+    if (!originalLookupQueue.length || originalLookupState.active) return;
+    pumpOriginalLookupQueue();
+  }
+
+  function pumpOriginalLookupQueue() {
+    if (originalLookupState.active) return;
+    if (!originalLookupQueue.length) {
+      if (originalLookupState.updated > 0) {
+        if (originalLookupState.renderTimer) { clearTimeout(originalLookupState.renderTimer); originalLookupState.renderTimer = null; }
+        try { render(); saveState(); } catch (e) {}
+        try { showToast('已按原唱歌手补全 ' + originalLookupState.updated + ' 首分类'); } catch (e) {}
+      }
+      originalLookupState.updated = 0;
+      return;
+    }
+    if (!bridge || typeof bridge.lookupOriginalArtist !== 'function') return;
+    const item = originalLookupQueue.shift();
+    if (!item) return;
+    originalLookupState.active = true;
+    originalLookupState.pending[item.key] = true;
+    const rid = 'orig_' + (++originalLookupState.seq);
+    originalLookupState.current = { rid: rid, item: item };
+    try {
+      bridge.lookupOriginalArtist(JSON.stringify({ requestId: rid, query: item.query, title: item.title, artist: item.artist }));
+    } catch (e) {
+      originalLookupState.active = false;
+      originalLookupState.current = null;
+      delete originalLookupState.pending[item.key];
+      setTimeout(pumpOriginalLookupQueue, 1500);
+      return;
+    }
+    clearTimeout(originalLookupState.timer);
+    originalLookupState.timer = setTimeout(function () {
+      if (originalLookupState.current && originalLookupState.current.rid === rid) finishOriginalLookup(rid, null);
+    }, 15000);
+  }
+
+  function finishOriginalLookup(requestId, payload) {
+    const cur = originalLookupState.current;
+    if (!cur || cur.rid !== requestId) return;
+    clearTimeout(originalLookupState.timer);
+    originalLookupState.current = null;
+    originalLookupState.active = false;
+    delete originalLookupState.pending[cur.item.key];
+    let hit = null;
+    if (payload && payload.ok && Array.isArray(payload.candidates)) {
+      try { hit = window.MSClassifier.pickOriginalArtist(payload.candidates, cur.item.title, cur.item.artist); } catch (e) {}
+    }
+    if (!state.artistLookup || typeof state.artistLookup !== 'object') state.artistLookup = {};
+    state.artistLookup[cur.item.key] = {
+      a: hit ? hit.originalArtist : '',
+      title: hit ? hit.title : '',
+      source: hit ? hit.source : 'none',
+      t: Date.now()
+    };
+    let changed = 0;
+    if (state.profiles && typeof state.profiles === 'object') {
+      Object.keys(state.profiles).forEach(function (k) {
+        const slice = state.profiles[k];
+        const rows = slice && Array.isArray(slice.likes) ? slice.likes : [];
+        rows.forEach(function (r) {
+          if (r && r.manual !== true && lookupKeyFor(r) === cur.item.key) changed += runAutoClassify([r]);
+        });
+      });
+    }
+    originalLookupState.processed++;
+    originalLookupState.updated += changed;
+    if (changed) {
+      try { saveState(); } catch (e) {}
+      // 连续补全时合并界面刷新，避免后台逐个重绘打断当前滚动/播放
+      if (!originalLookupState.renderTimer) {
+        originalLookupState.renderTimer = setTimeout(function () {
+          originalLookupState.renderTimer = null;
+          try { if (ui && (ui.tab === 'likes' || ui.tab === 'classify' || ui.tab === 'wizard')) render(); } catch (e) {}
+        }, 700);
+      }
+    }
+    setTimeout(pumpOriginalLookupQueue, 260);
+  }
+  window.__onOriginalArtist = function (raw) {
+    let payload;
+    try { payload = typeof raw === 'string' ? JSON.parse(raw) : raw; } catch (e) { return; }
+    if (!payload || !payload.requestId) return;
+    finishOriginalLookup(payload.requestId, payload);
+  };
   function isEditablePlaylist(pl) {
     if (!pl) return false;
     if (Number(pl.specialType || 0) !== 0 || pl.subscribed) return false;
@@ -4624,6 +4802,7 @@
       render();
       showToast('已按规则重新分类 ' + rows.length + ' 首');
       haptic();
+      setTimeout(scheduleOriginalArtistLookup, 600);
     });
   }
   function confirmSelectedPending() {
@@ -6517,7 +6696,7 @@
       state.lastPlan = imp.lastPlan || null;
       state.themePref = pref;
       state.dynamicColor = dyn;
-      if (imp._fromCsv) runAutoClassify(state.likes);
+      if (imp._fromCsv) { runAutoClassify(state.likes); setTimeout(scheduleOriginalArtistLookup, 600); }
       state.autoClassifyVersion = AUTO_CLASSIFY_VERSION;
       saveState();
       ui.selected.clear();
@@ -6902,6 +7081,7 @@
       });
     });
     runAutoClassify(likes);
+    setTimeout(scheduleOriginalArtistLookup, 800);
     const playlists = (Array.isArray(res.playlists) ? res.playlists : []).map(function (p, i) {
       const id = String(p.id || ('pl_' + i));
       // v0.5.1：同步接口现在会带回歌单曲目（对象 {title, artist} 或旧字符串 "title|artist"），统一转成 "title|artist" 缓存
@@ -8069,6 +8249,7 @@
       requestAnimationFrame(function () {
         if (bridge) { try { bridge.ready(); } catch (e) {} }
         requestVipRefresh();
+        setTimeout(scheduleOriginalArtistLookup, 1600);
       });
     });
   }
