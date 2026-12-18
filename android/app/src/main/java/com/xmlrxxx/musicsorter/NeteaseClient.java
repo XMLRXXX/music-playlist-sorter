@@ -174,7 +174,7 @@ public class NeteaseClient {
 
     public void logout() {
         cookies.clear();
-        prefs.edit().remove("cookie").remove("nickname").remove("userId").apply();
+        prefs.edit().remove("cookie").remove("nickname").remove("userId").remove("vip").apply();
     }
 
     public String getAccountJson() {
@@ -184,12 +184,52 @@ public class NeteaseClient {
             out.put("loggedIn", logged);
             out.put("nickname", logged ? prefs.getString("nickname", "网易云用户") : "");
             out.put("userId", logged ? prefs.getString("userId", "") : "");
+            out.put("vip", isVip());
         } catch (Exception ignored) {}
         return out.toString();
     }
 
     public void saveAccount(String nickname, String userId) {
-        prefs.edit().putString("nickname", nickname == null ? "" : nickname).putString("userId", userId == null ? "" : userId).apply();
+        saveAccount(nickname, userId, isVip());
+    }
+
+    public void saveAccount(String nickname, String userId, boolean vip) {
+        prefs.edit().putString("nickname", nickname == null ? "" : nickname)
+                .putString("userId", userId == null ? "" : userId)
+                .putBoolean("vip", vip).apply();
+    }
+
+    public boolean isVip() {
+        return hasSession() && prefs.getBoolean("vip", false);
+    }
+
+    private static boolean isVipObject(JSONObject o) {
+        if (o == null) return false;
+        try {
+            if (o.optInt("vipType", 0) > 0 || o.optInt("redVipLevel", 0) > 0 || o.optInt("vipLevel", 0) > 0) return true;
+            String[] keys = {"vip", "isVip", "is_vip", "isVIP"};
+            for (String k : keys) {
+                Object v = o.opt(k);
+                if (v instanceof Boolean && ((Boolean) v).booleanValue()) return true;
+                if (v instanceof Number && ((Number) v).intValue() > 0) return true;
+                if (v instanceof String) {
+                    String sv = ((String) v).trim().toLowerCase();
+                    if ("true".equals(sv) || "1".equals(sv)) return true;
+                }
+            }
+        } catch (Exception ignored) {}
+        return false;
+    }
+
+    /** 后台刷新账号会员状态：返回 true/false 为已知状态，null 表示本次未拿到。 */
+    public Boolean refreshVip() {
+        if (!hasSession()) return Boolean.FALSE;
+        try {
+            JSONObject a = account();
+            return Boolean.valueOf(a.optBoolean("vip", false));
+        } catch (Exception e) {
+            return null;
+        }
     }
 
     // ---------------- weapi 加密 ----------------
@@ -423,14 +463,17 @@ public class NeteaseClient {
                 String nick = str(prof, "nickname");
                 if (nick.isEmpty()) nick = str(acc, "userName");
                 if (nick.isEmpty()) nick = "网易云用户";
-                saveAccount(nick, uid);
+                boolean vip = isVipObject(prof) || isVipObject(acc);
+                saveAccount(nick, uid, vip);
                 out.put("loggedIn", true);
                 out.put("userId", uid);
                 out.put("nickname", nick);
+                out.put("vip", vip);
             } else {
                 out.put("loggedIn", false);
                 out.put("userId", "");
                 out.put("nickname", "");
+                out.put("vip", false);
             }
         } catch (NeteaseException e) {
             throw e;
@@ -757,14 +800,17 @@ public class NeteaseClient {
                 String nick = str(prof, "nickname");
                 if (nick.isEmpty()) nick = str(acc, "userName");
                 if (nick.isEmpty()) nick = "网易云用户";
-                saveAccount(nick, uid);
+                boolean vip = isVipObject(prof) || isVipObject(acc);
+                saveAccount(nick, uid, vip);
                 out.put("loggedIn", true);
                 out.put("userId", uid);
                 out.put("nickname", nick);
+                out.put("vip", vip);
             } else {
                 out.put("loggedIn", hasSession());
                 out.put("userId", "");
                 out.put("nickname", hasSession() ? "网易云用户" : "");
+                out.put("vip", isVip());
             }
         } catch (Exception e) {
             try {
@@ -1028,6 +1074,7 @@ public class NeteaseClient {
             JSONObject accountObj = new JSONObject();
             accountObj.put("userId", uid);
             accountObj.put("nickname", nickname);
+            accountObj.put("vip", isVip());
             JSONObject result = new JSONObject();
             result.put("ok", true);
             result.put("account", accountObj);

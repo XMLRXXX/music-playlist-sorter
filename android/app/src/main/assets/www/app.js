@@ -92,7 +92,7 @@
 
   // ── 平台辅助（v0.4.0：网易云 / QQ 音乐双平台）────────────
   function defaultQqMeta() {
-    return { loggedIn: false, nickname: '', userId: '', lastSyncAt: 0 };
+    return { loggedIn: false, nickname: '', userId: '', lastSyncAt: 0, vip: false };
   }
   function normalizeQqMeta(raw) {
     const q = raw && typeof raw === 'object' ? raw : {};
@@ -100,7 +100,8 @@
       loggedIn: !!q.loggedIn,
       nickname: q.loggedIn ? String(q.nickname || 'QQ 音乐账号') : '',
       userId: q.loggedIn ? String(q.userId || '') : '',
-      lastSyncAt: Number(q.lastSyncAt) || 0
+      lastSyncAt: Number(q.lastSyncAt) || 0,
+      vip: !!(q.loggedIn && q.vip)
     };
   }
   function emptyProfileSlice() {
@@ -116,12 +117,49 @@
   }
   function currentAccount() {
     if (state.activePlatform === 'qq') return state.qq || defaultQqMeta();
-    return state.netease || { loggedIn: false, nickname: '', userId: '', lastSyncAt: 0 };
+    return state.netease || { loggedIn: false, nickname: '', userId: '', lastSyncAt: 0, vip: false };
   }
   function isLoggedIn() {
     const a = currentAccount();
     return !!(a && a.loggedIn);
   }
+  // v0.5.12：VIP 说明行按当前账号会员状态切换灰/彩色
+  function accountHasVip() {
+    const a = currentAccount();
+    return !!(a && a.loggedIn && a.vip);
+  }
+  function updateVipRule() {
+    const el = qs('#vip-rule');
+    if (!el) return;
+    const vip = accountHasVip();
+    el.classList.toggle('is-vip', vip);
+    el.dataset.vip = vip ? '1' : '0';
+    el.setAttribute('aria-label', vip ? 'VIP 会员说明' : 'VIP 说明');
+  }
+  function refreshVipRule() {
+    updateVipRule();
+  }
+  function setAccountVip(platform, vip, persist) {
+    const key = platform === 'qq' ? 'qq' : 'netease';
+    const cur = state[key] || (key === 'qq' ? defaultQqMeta() : normalizeNeteaseMeta({}));
+    const val = !!(cur.loggedIn && vip);
+    if (!!cur.vip !== val) {
+      state[key] = Object.assign({}, cur, { vip: val });
+      if (persist !== false) saveState();
+    }
+    updateVipRule();
+  }
+  function requestVipRefresh() {
+    if (!bridge || typeof bridge.refreshVipStatus !== 'function') return;
+    try { bridge.refreshVipStatus(); } catch (e) {}
+  }
+  window.__onVipStatus = function (raw) {
+    let res = null;
+    try { res = typeof raw === 'string' ? JSON.parse(raw) : raw; } catch (e) {}
+    if (!res || typeof res !== 'object') return;
+    if (typeof res.netease === 'boolean') setAccountVip('netease', res.netease, true);
+    if (typeof res.qq === 'boolean') setAccountVip('qq', res.qq, true);
+  };
   function setCurrentAccount(meta) {
     if (state.activePlatform === 'qq') state.qq = normalizeQqMeta(meta);
     else state.netease = normalizeNeteaseMeta(meta);
@@ -316,7 +354,7 @@
       themePref: 'system',
       dynamicColor: false,
       lastPlan: null,
-      netease: { loggedIn: false, nickname: '', userId: '', lastSyncAt: 0 },
+      netease: { loggedIn: false, nickname: '', userId: '', lastSyncAt: 0, vip: false },
       qq: defaultQqMeta(),
       wizard: defaultWizard(),
       snapshots: [],
@@ -515,7 +553,7 @@
         themePref: state.themePref,
         dynamicColor: state.dynamicColor,
         lastPlan: state.lastPlan,
-        netease: state.netease || { loggedIn: false, nickname: '', userId: '', lastSyncAt: 0 },
+        netease: state.netease || { loggedIn: false, nickname: '', userId: '', lastSyncAt: 0, vip: false },
         qq: state.qq || defaultQqMeta(),
         wizard: state.wizard,
         snapshots: state.snapshots || [],
@@ -616,7 +654,8 @@
       loggedIn: !!n.loggedIn,
       nickname: n.loggedIn ? String(n.nickname || '网易云用户') : '',
       userId: n.loggedIn ? String(n.userId || '') : '',
-      lastSyncAt: Number(n.lastSyncAt) || 0
+      lastSyncAt: Number(n.lastSyncAt) || 0,
+      vip: !!(n.loggedIn && n.vip)
     };
   }
   function pruneInvalidMappings(playlists, mapping) {
@@ -1245,7 +1284,7 @@
       (rows.length ? '<button class="text-btn" type="button" data-action="select-all-visible">' + (allSel ? '取消全选' : '全选当前') + '</button>' : '') +
       '</div>' +
       (rows.length ? likesListCardHtml(rows) : emptyStateHtml()) +
-      (rows.length ? '<div class="settings-footer">点歌曲直接播放；点右侧图标加入播放列表，点三个点多选后可改分类或加入歌单。</div>' : '');
+      (rows.length ? '<div class="settings-footer">点歌曲直接播放，右侧图标加入播放列表。</div>' : '');
   }
   function renderLikesHtml() {
     const c = counts();
@@ -1257,7 +1296,7 @@
     const invNote = c.invalid ? '（有效 ' + c.valid + ' · 失效 ' + c.invalid + '）' : '';
     return '<div class="page">' +
       '<h1 class="page-title">喜欢管理</h1>' +
-      '<p class="page-sub">共 ' + c.all + ' 首歌曲' + invNote + ' · 未分类 ' + c.unclassified + ' 首 · 待复核 ' + c.pending + ' 首</p>' +
+      '<p class="page-sub">共 ' + c.all + ' 首' + (c.invalid ? '（有效 ' + c.valid + ' · 失效 ' + c.invalid + '）' : '') + ' · 未分类 ' + c.unclassified + ' · 待复核 ' + c.pending + '</p>' +
       '<div class="search-box">' + icon('search') +
         '<input id="search-input" type="text" inputmode="search" enterkeyhint="search" placeholder="搜索歌名、歌手、专辑或标签" value="' + attr(ui.query) + '" autocomplete="off" autocapitalize="off" spellcheck="false">' +
         '<button class="search-clear ' + (ui.query ? '' : 'hidden') + '" id="search-clear" type="button" data-action="clear-search" aria-label="清空搜索">' + icon('x') + '</button>' +
@@ -1341,13 +1380,13 @@
     }
     let body;
     if (!groups.length) {
-      body = '<div class="list-card" style="margin-top:12px"><div class="empty-state"><div class="empty-icon">' + icon('sparkles') + '</div><div class="empty-title">还没有已分类歌曲</div><div class="empty-sub">先去「喜欢管理」给未分类歌曲补上分类，再回来按小类加入已有歌单。</div><button class="btn btn-primary" type="button" data-action="go-unclassified" style="margin-top:14px">去补分类</button></div></div>';
+      body = '<div class="list-card" style="margin-top:12px"><div class="empty-state"><div class="empty-icon">' + icon('sparkles') + '</div><div class="empty-title">还没有已分类歌曲</div><div class="empty-sub">先去「喜欢」补分类。</div><button class="btn btn-primary" type="button" data-action="go-unclassified" style="margin-top:14px">去补分类</button></div></div>';
     } else {
       body = '<div class="join-list">' + groups.map(groupCardHtml).join('') + '</div>';
     }
     return '<div class="page">' +
       '<h1 class="page-title">加入已有歌单</h1>' +
-      '<p class="page-sub">按主分类（小类）追加到账号里的已有歌单，只追加不删除，并按小类记住映射。</p>' +
+      '<p class="page-sub">按小类加入已有歌单，只追加不删除。</p>' +
       banner + last + body +
     '</div>';
   }
@@ -1487,9 +1526,7 @@
     const pname = pn();
     return '<div class="page">' +
       '<h1 class="page-title">歌单管理</h1>' +
-      '<p class="page-sub">' + (selMode
-        ? '勾选要处理的歌单：可以批量删除，也可以把多个歌单合并成一个。点顶部「完成」结束选择。'
-        : '新建、重命名、删除自建歌单，查看和整理歌单里的歌曲；长按自建歌单可进入多选，批量删除或合并。') + '</p>' +
+      '<p class="page-sub">' + (selMode ? '勾选要处理的歌单。' : '新建、重命名或删除自建歌单。') + '</p>' +
       '<div class="search-box pl-search">' + icon('search') +
         '<input id="pl-search-input" type="text" inputmode="search" enterkeyhint="search" placeholder="搜索歌单名、歌名或歌手" value="' + attr(ui.plQuery) + '" autocomplete="off" autocapitalize="off" spellcheck="false">' +
         '<button class="search-clear ' + (ui.plQuery ? '' : 'hidden') + '" id="pl-search-clear" type="button" data-action="pl-clear-search" aria-label="清空搜索">' + icon('x') + '</button>' +
@@ -1598,7 +1635,7 @@
         (editable ? '<button class="text-btn" type="button" data-action="playlist-select-all">' + (allVisSel ? '取消全选' : '全选当前') + '</button>' : '') +
         '</div>' +
         '<div id="pl-detail-tracks">' + playlistDetailTracksHtml() + '</div>' +
-        '<div class="settings-footer">点歌曲直接播放；点右侧图标加入播放列表' + (editable ? '，点三个点可多选' : '') + '。</div>';
+        '<div class="settings-footer">点歌曲直接播放，右侧图标加入播放列表' + (editable ? '，三个点多选' : '') + '。</div>';
     }
     return '<div class="page pl-detail-page">' +
       '<div class="pl-detail-top"><button class="icon-btn" type="button" data-action="playlist-back" aria-label="返回歌单列表">' + icon('chevron-left') + '</button><div class="pl-detail-crumb">歌单管理</div></div>' +
@@ -2629,7 +2666,9 @@
     try { res = typeof raw === 'string' ? JSON.parse(raw) : raw; } catch (e) {}
     if (!res || typeof res !== 'object') return;
     if (String(res.requestId || '') !== String(player.requestSeq)) return;
+    const vipPlat = res.platform === 'qq' ? 'qq' : 'netease';
     if (!res.ok) {
+      if (res.reason === 'vip') setAccountVip(vipPlat, false, true);
       player.loading = false;
       player.playing = false;
       player.hasUrl = false;
@@ -2643,6 +2682,8 @@
     player.loading = false;
     player.error = '';
     player.trial = !!res.trial;
+    if (player.trial) setAccountVip(vipPlat, false, true);
+    else if (res.vipRequired === true) setAccountVip(vipPlat, true, true);
     const a = getAudio();
     if (!a) return;
     player.hasUrl = true;
@@ -3635,7 +3676,7 @@
     }).join('');
     return '<div class="page tax-page">' +
       '<h1 class="page-title">分类与命名</h1>' +
-      '<p class="page-sub">编辑分类大类与小类，保存后会重新映射现有歌曲；未手动分类的歌曲会按 v3 规则重新自动分类。当前 ' + draft.length + ' 个大类、' + totalSmall + ' 个小类。</p>' +
+      '<p class="page-sub">' + draft.length + ' 个大类 · ' + totalSmall + ' 个小类</p>' +
       '<div class="pl-top-actions"><button class="btn btn-primary" type="button" data-action="tax-add-big">' + icon('plus') + '新增大类</button><button class="btn btn-secondary" type="button" data-action="tax-reset-default">' + icon('refresh') + '恢复默认词库</button></div>' +
       (ui.taxDirty ? '<div class="tax-unsaved">' + icon('info') + '有未保存的词库修改，点底部「保存并应用」后生效。</div>' : '') +
       cards +
@@ -3841,7 +3882,7 @@
       card('netease', '网易云音乐', '网页扫码登录', 'heart') +
       card('qq', 'QQ 音乐', '手机 QQ 免扫码确认', 'note') +
     '</div>' +
-    '<div class="account-note" style="padding:0 2px 4px">每个平台按账号分别保存独立的喜欢歌曲、歌单、分类映射和写入方案；切换平台或换号不会混用数据。</div>';
+    '<div class="account-note" style="padding:0 2px 4px">各平台数据独立保存。</div>';
   }
   function neteaseAccountHtml() {
     const isQq = state.activePlatform === 'qq';
@@ -3852,11 +3893,11 @@
       const initial = nick.trim().slice(0, 1) || (isQq ? 'Q' : '网');
       const uidText = n.userId ? (isQq ? '账号 ' + n.userId : 'UID ' + n.userId) : '资料待刷新';
       const syncText = n.lastSyncAt ? '上次同步 ' + dateText(n.lastSyncAt) : '尚未同步数据';
-      const syncSub = isQq ? '读取「我喜欢的音乐」和自建歌单，刷新本机分类与映射' : '读取真实的「我喜欢的音乐」和已有歌单';
-      const logoutSub = '只清除登录会话，本机歌曲、分类和映射会保留';
+      const syncSub = '刷新喜欢和歌单';
+      const logoutSub = '保留本机数据';
       const featureNote = isQq
-        ? 'QQ 音乐支持同步、新建/删除歌单、添加/移除歌曲、重新喜欢/取消喜欢；暂不支持第三方重命名歌单和清空整个歌单。'
-        : '支持同步、歌单增删改、喜欢/取消喜欢；取消喜欢遇到网易云风控提示时，请稍后再试。';
+        ? '暂不支持重命名和清空歌单。'
+        : '取消喜欢触发风控时，请稍后再试。';
       return '<div class="account-card">' +
           '<div class="account-avatar">' + esc(initial) + '</div>' +
           '<div class="account-main"><div class="account-name">' + esc(nick) + '</div><div class="account-sub">' + esc(uidText) + ' · ' + esc(syncText) + '</div></div>' +
@@ -3868,12 +3909,8 @@
     }
     const loginIcon = isQq ? 'note' : 'heart';
     const loginTitle = isQq ? '登录 QQ 音乐' : '登录网易云音乐';
-    const loginSub = isQq ? '自动把登录请求发送到手机 QQ，在 QQ 里点「确认登录」即可，无需扫码；也可切换到二维码' : '可选手机号验证码（App 内完成）或扫码登录（App 内官方登录页，不跳外部浏览器）；会话只保存在本机';
-    const loginNote = isQq
-      ? '登录后可读取 QQ 音乐的「我喜欢的音乐」和自建歌单，并把新增歌曲追加到已映射或新建的歌单。'
-      : '登录后可读取真实的「我喜欢的音乐」和已有歌单，并把新增歌曲追加到已映射的歌单。';
-    return '<button class="setting-row" type="button" data-action="netease-login"><span class="setting-icon">' + icon(loginIcon) + '</span><span class="setting-main"><span class="setting-title">' + loginTitle + '</span><span class="setting-sub">' + loginSub + '</span></span>' + icon('chevron-right') + '</button>' +
-      '<div class="account-note">' + loginNote + '</div>';
+    const loginSub = isQq ? '用手机 QQ 确认，无需扫码' : '手机号或扫码登录';
+    return '<button class="setting-row" type="button" data-action="netease-login"><span class="setting-icon">' + icon(loginIcon) + '</span><span class="setting-main"><span class="setting-title">' + loginTitle + '</span><span class="setting-sub">' + loginSub + '</span></span>' + icon('chevron-right') + '</button>';
   }
   function renderSettingsHtml() {
     const dynSupported = isDynamicSupported();
@@ -3881,7 +3918,7 @@
     const badge = (isLoggedIn() ? (state.activePlatform === 'qq' ? 'QQ 音乐已登录' : '网易云已登录') : '本地数据');
     return '<div class="page">' +
       '<h1 class="page-title">设置</h1>' +
-      '<p class="page-sub">音乐平台账号、外观、数据与关于</p>' +
+      '<p class="page-sub">账号、外观与数据</p>' +
 
       '<div class="section-label">音乐平台账号</div>' +
       platformSwitchHtml() +
@@ -3890,33 +3927,33 @@
       '<div class="section-label">外观</div>' +
       '<div class="settings-card">' +
         '<div class="setting-block">' +
-          '<div class="setting-block-head"><div><div class="setting-title">主题模式</div><div class="setting-sub">浅色蓝白 / 深色 OLED / 跟随系统</div></div></div>' +
+          '<div class="setting-block-head"><div><div class="setting-title">主题模式</div></div></div>' +
           '<div class="segmented compact" role="tablist">' + prefs.map(function (p) {
             return '<button type="button" role="tab" aria-selected="' + (state.themePref === p[0] ? 'true' : 'false') + '" class="' + (state.themePref === p[0] ? 'active' : '') + '" data-action="set-theme" data-pref="' + p[0] + '">' + p[1] + '</button>';
           }).join('') + '</div>' +
         '</div>' +
-        '<div class="switch-row"><div class="setting-main"><div class="setting-title">跟随壁纸取色</div><div class="setting-sub">' + (dynSupported ? '使用 Android 12+ 壁纸主题色替换品牌蓝' : '需要 Android 12 及以上，当前不可用') + '</div></div><button type="button" class="switch" role="switch" aria-checked="' + (state.dynamicColor && dynSupported ? 'true' : 'false') + '" aria-disabled="' + (dynSupported ? 'false' : 'true') + '" aria-label="跟随壁纸取色" data-action="toggle-dynamic"></button></div>' +
-        '<div class="palette-row"><div class="setting-main"><div class="setting-title">品牌调色板</div><div class="setting-sub">默认蓝白，深浅色自动适配对比度</div></div><div class="swatches"><span class="swatch" style="background:#0A84FF"></span><span class="swatch" style="background:#34C759"></span><span class="swatch" style="background:#FF9F0A"></span><span class="swatch" style="background:#FF3B30"></span><span class="swatch" style="background:#AF52DE"></span></div></div>' +
+        '<div class="switch-row"><div class="setting-main"><div class="setting-title">跟随壁纸取色</div>' + (dynSupported ? '' : '<div class="setting-sub">需 Android 12</div>') + '</div><button type="button" class="switch" role="switch" aria-checked="' + (state.dynamicColor && dynSupported ? 'true' : 'false') + '" aria-disabled="' + (dynSupported ? 'false' : 'true') + '" aria-label="跟随壁纸取色" data-action="toggle-dynamic"></button></div>' +
+        '<div class="palette-row"><div class="setting-main"><div class="setting-title">品牌调色板</div></div><div class="swatches"><span class="swatch" style="background:#0A84FF"></span><span class="swatch" style="background:#34C759"></span><span class="swatch" style="background:#FF9F0A"></span><span class="swatch" style="background:#FF3B30"></span><span class="swatch" style="background:#AF52DE"></span></div></div>' +
       '</div>' +
 
       '<div class="section-label">数据</div>' +
       '<div class="settings-card">' +
-        '<button class="setting-row" type="button" data-action="import-data"><span class="setting-icon">' + icon('upload') + '</span><span class="setting-main"><span class="setting-title">导入桌面端数据</span><span class="setting-sub">支持 .msync.json 备份或桌面端分类 CSV</span></span>' + icon('chevron-right') + '</button>' +
-        '<button class="setting-row" type="button" data-action="export-data"><span class="setting-icon green">' + icon('download') + '</span><span class="setting-main"><span class="setting-title">导出当前数据</span><span class="setting-sub">.msync.json 备份：当前平台的喜欢歌曲、分类、映射和方案</span></span>' + icon('chevron-right') + '</button>' +
-        '<button class="setting-row" type="button" data-action="export-desktop-csv"><span class="setting-icon green">' + icon('download') + '</span><span class="setting-main"><span class="setting-title">导出桌面端 CSV</span><span class="setting-sub">UTF-8 表格，可在桌面端「导入 CSV」直接读取</span></span>' + icon('chevron-right') + '</button>' +
-        '<button class="setting-row" type="button" data-action="open-snapshots"><span class="setting-icon">' + icon('clock') + '</span><span class="setting-main"><span class="setting-title">本地快照</span><span class="setting-sub">共 ' + ((state.snapshots || []).length) + ' 个 · 恢复当前平台的分类、歌单缓存与映射</span></span>' + icon('chevron-right') + '</button>' +
+        '<button class="setting-row" type="button" data-action="import-data"><span class="setting-icon">' + icon('upload') + '</span><span class="setting-main"><span class="setting-title">导入桌面端数据</span><span class="setting-sub">备份或分类 CSV</span></span>' + icon('chevron-right') + '</button>' +
+        '<button class="setting-row" type="button" data-action="export-data"><span class="setting-icon green">' + icon('download') + '</span><span class="setting-main"><span class="setting-title">导出当前数据</span><span class="setting-sub">.msync.json 备份</span></span>' + icon('chevron-right') + '</button>' +
+        '<button class="setting-row" type="button" data-action="export-desktop-csv"><span class="setting-icon green">' + icon('download') + '</span><span class="setting-main"><span class="setting-title">导出桌面端 CSV</span><span class="setting-sub">桌面端可直接导入</span></span>' + icon('chevron-right') + '</button>' +
+        '<button class="setting-row" type="button" data-action="open-snapshots"><span class="setting-icon">' + icon('clock') + '</span><span class="setting-main"><span class="setting-title">本地快照</span><span class="setting-sub">共 ' + ((state.snapshots || []).length) + ' 个</span></span>' + icon('chevron-right') + '</button>' +
         (state.activePlatform === 'qq'
-          ? '<button class="setting-row" type="button" data-action="reset-demo"><span class="setting-icon red">' + icon('refresh') + '</span><span class="setting-main"><span class="setting-title">清空当前账号数据</span><span class="setting-sub">清空当前 QQ 账号的喜欢歌曲、分类、映射和保存的方案（登录状态保留）</span></span>' + icon('chevron-right') + '</button>'
-          : '<button class="setting-row" type="button" data-action="reset-demo"><span class="setting-icon red">' + icon('refresh') + '</span><span class="setting-main"><span class="setting-title">恢复示例数据</span><span class="setting-sub">重置当前账号为 ' + demoLikes().length + ' 首内置演示歌曲（登录状态保留）</span></span>' + icon('chevron-right') + '</button>') +
+          ? '<button class="setting-row" type="button" data-action="reset-demo"><span class="setting-icon red">' + icon('refresh') + '</span><span class="setting-main"><span class="setting-title">清空当前账号数据</span><span class="setting-sub">保留登录状态</span></span>' + icon('chevron-right') + '</button>'
+          : '<button class="setting-row" type="button" data-action="reset-demo"><span class="setting-icon red">' + icon('refresh') + '</span><span class="setting-main"><span class="setting-title">恢复示例数据</span><span class="setting-sub">重置为 ' + demoLikes().length + ' 首演示歌曲</span></span>' + icon('chevron-right') + '</button>') +
       '</div>' +
 
       '<div class="section-label">关于</div>' +
       '<div class="settings-card about-card">' +
         '<div class="about-head"><img class="about-icon" src="icon.png" alt=""><div><div class="about-name">MusicSorter</div><div class="about-ver">安卓版 v' + APP_VERSION + ' · 双平台</div></div><span class="about-badge">' + badge + '</span></div>' +
-        '<div class="about-desc">支持网易云音乐官方网页扫码登录，以及 QQ 音乐手机 QQ 免扫码确认登录（支持二维码兜底）；两个平台分别读取「我喜欢的音乐」和已有歌单，把分类按映射追加到已有歌单或新建歌单（只追加不删除）；歌曲分类、映射和写入结果保存在本机。</div>' +
+        '<div class="about-desc">网易云与 QQ 音乐双平台整理工具，数据保存在本机。</div>' +
         '<div class="about-stats"><div class="about-stat"><b>' + state.likes.length + '</b><span>喜欢歌曲</span></div><div class="about-stat"><b>' + state.playlists.length + '</b><span>已有歌单</span></div><div class="about-stat"><b>' + state.likes.filter(isUnclassified).length + '</b><span>未分类</span></div></div>' +
       '</div>' +
-      '<div class="settings-footer">桌面端 v2.4.3 · Android ' + APP_VERSION + '<br>对齐桌面端主流程：网易云 / QQ 音乐双平台、六步向导、v3 自动分类、歌单管理与喜欢完整化</div>' +
+      '<div class="settings-footer">桌面端 v2.4.3 · Android ' + APP_VERSION + '</div>' +
     '</div>';
   }
 
@@ -3931,6 +3968,7 @@
   }
   function render() {
     applyTheme();
+    updateVipRule();
     document.body.classList.toggle('is-tax-page', ui.tab === 'taxonomy');
     const main = qs('#main');
     if (ui.tab === 'wizard') main.innerHTML = renderWizardHtml();
@@ -5394,10 +5432,8 @@
       card = '<div class="account-card"><div class="account-avatar">' + esc(initial) + '</div><div class="account-main"><div class="account-name">' + esc(nick) + '</div><div class="account-sub">' + (idText ? esc(idText) + esc(n.userId) + ' · ' : '') + esc(syncText) + '</div></div><span class="account-badge">已登录</span></div>' +
         '<div class="wizard-actions-row"><button class="btn btn-secondary btn-sm" type="button" data-action="netease-login">切换账号</button><button class="btn btn-ghost btn-sm" type="button" data-action="wz-goto" data-step="1">去同步喜欢歌曲</button></div>';
     } else {
-      const loginSub = isQq
-        ? '自动把登录请求发送到手机 QQ，点「确认登录」即可，无需扫码；也可在登录页右上角切换到二维码。登录后才能同步「我喜欢的音乐」并写入歌单。'
-        : '支持手机号验证码（App 内完成）或扫码登录（App 内官方登录页，不跳外部浏览器）；会话只保存在本机。登录后才能同步「我喜欢的音乐」并写入歌单。';
-      card = '<div class="wizard-hero-card"><div class="wizard-hero-icon">' + icon(isQq ? 'note' : 'heart') + '</div><div class="wizard-hero-title">先登录' + esc(pname) + '</div><div class="wizard-hero-sub">' + loginSub + '</div><button class="btn btn-primary btn-block" type="button" data-action="netease-login">' + (isQq ? '手机 QQ 确认登录' : ('登录' + esc(pname))) + '</button></div>';
+      const loginSub = '登录后同步喜欢和歌单。';
+      card = '<div class="wizard-hero-card"><div class="wizard-hero-icon">' + icon(isQq ? 'note' : 'heart') + '</div><div class="wizard-hero-title">登录' + esc(pname) + '</div><div class="wizard-hero-sub">' + loginSub + '</div><button class="btn btn-primary btn-block" type="button" data-action="netease-login">登录' + esc(pname) + '</button></div>';
     }
     const platformCard = function (id, name, iconName, desc) {
       const on = (state.activePlatform === 'qq' ? 'qq' : 'netease') === id;
@@ -5426,18 +5462,18 @@
       dashHtml = '<div class="home-dash" id="home-dash">' +
         '<div class="home-dash-head"><span>账号概览</span><span class="home-dash-tag">' + esc(pname) + '</span></div>' +
         '<div class="home-dash-grid">' +
-          '<div class="hd-cell"><b>' + c.all + '</b><span>喜欢歌曲</span><em>' + (c.invalid ? '有效 ' + c.valid + ' · 失效 ' + c.invalid : '全部有效') + '</em></div>' +
-          '<div class="hd-cell"><b>' + editableCount + '</b><span>自建歌单</span><em>可编辑整理</em></div>' +
-          '<div class="hd-cell"><b>' + classified + '</b><span>已分类</span><em' + (c.unclassified ? ' class="warn"' : '') + '>未分类 ' + c.unclassified + '</em></div>' +
-          '<div class="hd-cell"><b class="hd-date">' + esc(syncMain) + '</b><span>上次同步</span><em>' + esc(syncSub) + '</em></div>' +
+          '<div class="hd-cell"><b>' + c.all + '</b><span>喜欢歌曲</span></div>' +
+          '<div class="hd-cell"><b>' + editableCount + '</b><span>自建歌单</span></div>' +
+          '<div class="hd-cell"><b>' + classified + '</b><span>已分类</span>' + (c.unclassified ? '<em class="warn">未分类 ' + c.unclassified + '</em>' : '') + '</div>' +
+          '<div class="hd-cell"><b class="hd-date">' + esc(syncMain) + '</b><span>上次同步</span>' + (n.lastSyncAt ? '<em>' + esc(syncSub) + '</em>' : '') + '</div>' +
         '</div></div>';
     }
     return '<div class="wizard-step-body">' +
-      '<div class="wizard-step-head"><div class="wizard-step-kicker">第 1 步 / 共 6 步</div><div class="wizard-step-title">登录音乐账号</div><div class="wizard-step-desc">与桌面端一致：先选平台并登录，再同步我喜欢的音乐；后续所有分类与写入都围绕当前账号进行。</div></div>' +
+      '<div class="wizard-step-head"><div class="wizard-step-kicker">第 1 步 / 共 6 步</div><div class="wizard-step-title">登录音乐账号</div><div class="wizard-step-desc">选平台登录，同步喜欢和歌单。</div></div>' +
       dashHtml +
       '<div class="settings-card">' + card + '</div>' +
-      platformCard('netease', '网易云音乐', 'heart', '官方网页扫码登录，支持同步喜欢与歌单、歌单管理、喜欢管理。') +
-      platformCard('qq', 'QQ 音乐', 'note', '手机 QQ 免扫码确认登录（可用二维码兜底），支持同步「我喜欢的音乐」与自建歌单、歌单管理和喜欢管理。') +
+      platformCard('netease', '网易云音乐', 'heart', '扫码或手机号登录') +
+      platformCard('qq', 'QQ 音乐', 'note', '手机 QQ 确认登录') +
     '</div>';
   }
 
@@ -5449,11 +5485,10 @@
     const acc = currentAccount();
     const syncAt = acc && acc.lastSyncAt ? dateText(acc.lastSyncAt) : '尚未同步';
     return '<div class="wizard-step-body">' +
-      '<div class="wizard-step-head"><div class="wizard-step-kicker">第 2 步 / 共 6 步</div><div class="wizard-step-title">同步我喜欢的音乐</div><div class="wizard-step-desc">从' + esc(pn()) + '读取「我喜欢的音乐」和已有歌单；新歌会按桌面端 v3 规则自动分类，手动改过的分类不会被覆盖。</div></div>' +
+      '<div class="wizard-step-head"><div class="wizard-step-kicker">第 2 步 / 共 6 步</div><div class="wizard-step-title">同步我喜欢的音乐</div><div class="wizard-step-desc">同步喜欢和歌单，自动分类，不覆盖手动分类。</div></div>' +
       '<div class="wizard-stat-grid"><div class="wizard-stat"><b>' + total + '</b><span>喜欢歌曲</span></div><div class="wizard-stat"><b>' + (total - uncls) + '</b><span>已分类</span></div><div class="wizard-stat"><b>' + uncls + '</b><span>未分类</span></div></div>' +
       '<div class="settings-card"><div class="setting-block"><div class="setting-block-head"><div><div class="setting-title">' + esc(pname) + '账号数据</div><div class="setting-sub">上次同步：' + esc(syncAt) + ' · 手动分类 ' + manual + ' 首</div></div></div>' +
-        '<button class="btn btn-primary btn-block" type="button" data-action="netease-sync">' + (total ? '重新同步我喜欢与歌单' : '从' + esc(pn()) + '拉取我喜欢的音乐') + '</button>' +
-        '<div class="sheet-hint" style="margin:10px 2px 0">同步只读取账号数据，不会修改' + esc(pn()) + '里的歌单；写入需要你在预览页确认后才会执行。</div></div></div>' +
+        '<button class="btn btn-primary btn-block" type="button" data-action="netease-sync">' + (total ? '重新同步喜欢与歌单' : '同步喜欢与歌单') + '</button></div></div>' +
     '</div>';
   }
 
@@ -5464,7 +5499,7 @@
     const invalidCount = rows.length - validCount;
     const preview = rows.slice(0, 80).map(wizardSongRowHtml).join('');
     return '<div class="wizard-step-body">' +
-      '<div class="wizard-step-head"><div class="wizard-step-kicker">第 3 步 / 共 6 步</div><div class="wizard-step-title">分类与筛选</div><div class="wizard-step-desc">按流派、歌手、上线时间组合筛选（三个条件之间为“同时满足”）。不选任何条件就是全部喜欢歌曲。</div></div>' +
+      '<div class="wizard-step-head"><div class="wizard-step-kicker">第 3 步 / 共 6 步</div><div class="wizard-step-title">分类与筛选</div><div class="wizard-step-desc">按流派、歌手、时间筛选，不选即全部。</div></div>' +
       '<div class="settings-card wizard-filter-card">' +
         '<button class="setting-row" type="button" data-action="open-wizard-genre"><span class="setting-icon">' + icon('tag') + '</span><span class="setting-main"><span class="setting-title">流派（大类 / 小类）</span><span class="setting-sub">' + esc(wizardGenreSummary(f)) + '</span></span>' + icon('chevron-right') + '</button>' +
         '<button class="setting-row" type="button" data-action="open-wizard-artist"><span class="setting-icon">' + icon('note') + '</span><span class="setting-main"><span class="setting-title">歌手</span><span class="setting-sub">' + esc(wizardArtistSummary(f)) + '</span></span>' + icon('chevron-right') + '</button>' +
@@ -5478,7 +5513,7 @@
       '</div>' +
       '<div class="wizard-result-head"><div class="wizard-result-title">命中 <b>' + rows.length + '</b> 首歌曲</div><button class="text-btn" type="button" data-action="wz-clear-filter">清空条件</button></div>' +
       '<div class="wizard-result-sub">' + esc(wizardFilterSummary(f)) + (invalidCount ? ' · 有效 ' + validCount + ' 首 · 失效 ' + invalidCount + ' 首（仅本地归类，不写入歌单）' : '') + '</div>' +
-      (rows.length ? '<div class="list-card wz-song-box wz-scroll-box"><div class="wz-step-scroll wz-song-scroll" id="wz-song-scroll">' + preview + '</div><div class="wz-step-scrollbar" id="wz-song-scrollbar" aria-hidden="true"><span id="wz-song-scroll-thumb"></span></div></div>' + (rows.length > 80 ? '<div class="settings-footer">仅预览前 80 首，其余 ' + (rows.length - 80) + ' 首也包含在命中结果中。</div>' : '') : '<div class="list-card"><div class="empty-state"><div class="empty-icon">' + icon('search') + '</div><div class="empty-title">当前筛选没有命中歌曲</div><div class="empty-sub">放宽流派、歌手或时间条件后再试。</div></div></div>') +
+      (rows.length ? '<div class="list-card wz-song-box wz-scroll-box"><div class="wz-step-scroll wz-song-scroll" id="wz-song-scroll">' + preview + '</div><div class="wz-step-scrollbar" id="wz-song-scrollbar" aria-hidden="true"><span id="wz-song-scroll-thumb"></span></div></div>' + (rows.length > 80 ? '<div class="settings-footer">仅显示前 80 首</div>' : '') : '<div class="list-card"><div class="empty-state"><div class="empty-icon">' + icon('search') + '</div><div class="empty-title">当前筛选没有命中歌曲</div><div class="empty-sub">放宽流派、歌手或时间条件后再试。</div></div></div>') +
     '</div>';
   }
   function updateWizardScrollbar() {
@@ -5555,24 +5590,24 @@
     const selectableCount = w.schemes.filter(schemeCanMerge).length;
     const rowsHtml = w.schemes.length
       ? '<div class="wz-scroll-box wz-scheme-box"><div class="wz-step-scroll wz-scheme-scroll" id="wz-scheme-scroll"><div class="scheme-list">' + w.schemes.map(function (sc, i) { return mergeMode ? wizardMergeCardHtml(sc, i) : wizardSchemeCardHtml(sc, i); }).join('') + '</div></div><div class="wz-step-scrollbar" aria-hidden="true"><span></span></div></div>'
-      : '<div class="list-card"><div class="empty-state"><div class="empty-icon">' + icon('playlist') + '</div><div class="empty-title">还没有歌单方案</div><div class="empty-sub">按当前筛选添加一个方案，或用快捷模板按大类 / 小类 / 歌手 / 时间段自动拆分。</div></div></div>';
+      : '<div class="list-card"><div class="empty-state"><div class="empty-icon">' + icon('playlist') + '</div><div class="empty-title">还没有歌单方案</div><div class="empty-sub">添加方案或使用快捷模板。</div></div></div>';
     const headActions = (mergeMode ? '' : (emptyCount ? '<button class="text-btn" type="button" data-action="wz-clean-empty">清理空方案（' + emptyCount + '）</button>' : '')) +
       (!mergeMode && selectableCount >= 2 ? '<button class="text-btn wz-merge-entry" type="button" data-action="wz-merge-start">合并分类</button>' : '') +
       (mergeMode ? '<button class="text-btn wz-merge-entry active" type="button" data-action="wz-merge-cancel">退出合并</button>' : '');
-    const templateCard = mergeMode ? '' : '<div class="settings-card wizard-template-card"><div class="setting-block"><div class="setting-block-head"><div><div class="setting-title">快捷模板</div><div class="setting-sub">基于第 3 步当前筛选条件拆分</div></div></div>' +
+    const templateCard = mergeMode ? '' : '<div class="settings-card wizard-template-card"><div class="setting-block"><div class="setting-block-head"><div><div class="setting-title">快捷模板</div></div></div>' +
         '<div class="wizard-template-grid">' +
-          '<button class="wizard-template" type="button" data-action="wz-template" data-kind="big"><span class="wz-tpl-icon">' + icon('playlist') + '</span><span class="wz-tpl-name">按大类拆分</span><span class="wz-tpl-sub">按流派大类生成歌单</span></button>' +
-          '<button class="wizard-template" type="button" data-action="wz-template" data-kind="small"><span class="wz-tpl-icon">' + icon('tag') + '</span><span class="wz-tpl-name">按小类拆分</span><span class="wz-tpl-sub">每个流派小类一张歌单</span></button>' +
-          '<button class="wizard-template" type="button" data-action="wz-template" data-kind="artist"><span class="wz-tpl-icon">' + icon('note') + '</span><span class="wz-tpl-name">按歌手拆分</span><span class="wz-tpl-sub">每位已选歌手一张歌单</span></button>' +
-          '<button class="wizard-template" type="button" data-action="wz-template" data-kind="period"><span class="wz-tpl-icon">' + icon('clock') + '</span><span class="wz-tpl-name">按时间段拆分</span><span class="wz-tpl-sub">每个已选时段一张歌单</span></button>' +
+          '<button class="wizard-template" type="button" data-action="wz-template" data-kind="big"><span class="wz-tpl-icon">' + icon('playlist') + '</span><span class="wz-tpl-name">按大类拆分</span></button>' +
+          '<button class="wizard-template" type="button" data-action="wz-template" data-kind="small"><span class="wz-tpl-icon">' + icon('tag') + '</span><span class="wz-tpl-name">按小类拆分</span></button>' +
+          '<button class="wizard-template" type="button" data-action="wz-template" data-kind="artist"><span class="wz-tpl-icon">' + icon('note') + '</span><span class="wz-tpl-name">按歌手拆分</span></button>' +
+          '<button class="wizard-template" type="button" data-action="wz-template" data-kind="period"><span class="wz-tpl-icon">' + icon('clock') + '</span><span class="wz-tpl-name">按时间段拆分</span></button>' +
         '</div>' +
         '<button class="btn btn-secondary btn-block" type="button" data-action="wz-add-scheme">' + icon('plus') + ' 按当前筛选添加方案</button>' +
       '</div></div>';
     const mergeHint = mergeMode
-      ? '<div class="wz-merge-hint">' + icon('check-circle') + '<span>勾选 2 个及以上方案，合并成一个歌单；空方案和“跳过写入”方案不可选。</span></div>'
+      ? '<div class="wz-merge-hint">' + icon('check-circle') + '<span>勾选 2 个及以上方案合并。</span></div>'
       : '';
     return '<div class="wizard-step-body">' +
-      '<div class="wizard-step-head"><div class="wizard-step-kicker">第 4 步 / 共 6 步</div><div class="wizard-step-title">歌单方案与命名</div><div class="wizard-step-desc">' + (mergeMode ? '选择要合并的分类方案，确认后会合成一个新方案；实际歌单此时不会变动。' : '每个方案可以选择「新建歌单」或追加到已有歌单，点方案名称可以改名。方案会自动保存在本机，重启后仍在。') + '</div></div>' +
+      '<div class="wizard-step-head"><div class="wizard-step-kicker">第 4 步 / 共 6 步</div><div class="wizard-step-title">歌单方案与命名</div><div class="wizard-step-desc">' + (mergeMode ? '选择要合并的方案。' : '选目标歌单或新建，点名称改名。') + '</div></div>' +
       templateCard + mergeHint +
       '<div class="wizard-result-head"><div class="wizard-result-title">我的方案 <b>' + w.schemes.length + '</b> 个</div>' + (headActions ? '<div class="wizard-head-actions">' + headActions + '</div>' : '') + '</div>' +
       rowsHtml +
@@ -5619,7 +5654,7 @@
       body = '<div class="wz-scroll-box wz-preview-box"><div class="wz-step-scroll wz-preview-scroll" id="wz-preview-scroll"><div class="preview-cards">' + w.schemes.map(wizardPreviewCardHtml).join('') + '</div></div><div class="wz-step-scrollbar" aria-hidden="true"><span></span></div></div>';
     }
     return '<div class="wizard-step-body">' +
-      '<div class="wizard-step-head"><div class="wizard-step-kicker">第 5 步 / 共 6 步</div><div class="wizard-step-title">预览与同步</div><div class="wizard-step-desc">确认每个方案的目标歌单和新增数量，再开始写入。写入只追加不删除，' + (state.activePlatform === 'qq' ? '每批最多 50 首、间隔约 1 秒。' : '每批最多 20 首、间隔约 2–3 秒。') + '</div></div>' +
+      '<div class="wizard-step-head"><div class="wizard-step-kicker">第 5 步 / 共 6 步</div><div class="wizard-step-title">预览与同步</div><div class="wizard-step-desc">确认后写入，只追加不删除。</div></div>' +
       '<div class="preview-hero"><div class="preview-hero-top"><span class="preview-hero-label">同步方案摘要</span><span class="offline-pill">' + esc(pn()) + '写入</span></div><div class="preview-stats four"><div class="pstat will"><b>' + st.willAdd + '</b><span>将新增</span></div><div class="pstat already"><b>' + st.already + '</b><span>已在歌单</span></div><div class="pstat skip"><b>' + st.invalidSkipped + '</b><span>失效跳过</span></div><div class="pstat skip muted"><b>' + st.skipped + '</b><span>其他跳过</span></div></div></div>' +
       body +
     '</div>';
@@ -5691,7 +5726,7 @@
       groupsHtml += '</div>';
     });
     return '<div class="wizard-step-body">' +
-      '<div class="wizard-step-head"><div class="wizard-step-kicker">第 6 步 / 共 6 步</div><div class="wizard-step-title">核对与维护</div><div class="wizard-step-desc">写入完成后从' + esc(pn()) + '重新读取歌单，核对每首歌是否真的已经进入目标歌单。</div></div>' +
+      '<div class="wizard-step-head"><div class="wizard-step-kicker">第 6 步 / 共 6 步</div><div class="wizard-step-title">核对与维护</div><div class="wizard-step-desc">核对是否写入成功。</div></div>' +
       '<div class="settings-card"><div class="write-result compact"><div class="write-result-icon ' + statusCls + '">' + icon(statusIcon) + '</div><div class="write-result-title">' + esc(statusTitle) + '</div><div class="write-result-sub">' + esc(dateText(res.at || Date.now())) + ' · 点击下方按钮可重新从' + esc(pn()) + '核对</div>' +
         '<div class="write-result-stats four"><div class="rstat"><b>' + (res.totalOk || 0) + '</b><span>成功新增</span></div><div class="rstat"><b>' + (res.totalSkippedInvalid || 0) + '</b><span>跳过失效</span></div><div class="rstat"><b>' + (res.totalFailed || 0) + '</b><span>失败</span></div><div class="rstat"><b>' + (res.totalSubmitted || 0) + '</b><span>已提交</span></div></div></div>' +
         (ver ? '<div class="verify-summary">最近核对：' + dateText(ver.at) + ' · ' + (ver.totalPresent || 0) + ' / ' + (ver.totalSongs || 0) + ' 首已确认在歌单中</div>' : '') +
@@ -5727,7 +5762,6 @@
     }
     return '<div class="page wizard-page">' +
       '<h1 class="page-title">开始整理</h1>' +
-      '<p class="page-sub">按桌面端流程整理歌单：登录 → 同步 → 筛选 → 方案 → 写入 → 核对</p>' +
       wizardStepsHtml() +
       body + footer +
     '</div>';
@@ -6050,7 +6084,7 @@
         '<div class="preview-list-title">分类明细 · ' + p.groups.length + ' 个小类</div>' +
         '<div class="preview-cards">' + p.groups.map(previewGroupCard).join('') + '</div>' +
       '</div></div>' +
-      '<div class="preview-footer"><div class="preview-footer-inner"><div class="preview-hint">' + (state.activePlatform === 'qq' ? '只追加不删除 · 每批最多 50 首约 1 秒 · 触发风控会立即停止' : '只追加不删除 · 每批 20 首约 2–3 秒 · 触发风控会立即停止') + '</div><div class="preview-actions"><button class="btn btn-secondary" type="button" data-action="save-plan">保存方案</button><button class="btn btn-primary" type="button" data-action="write-plan" ' + (s.willAdd > 0 ? '' : 'disabled') + '>' + (s.willAdd > 0 ? '写入歌单' : '无需写入') + '</button></div></div></div>' +
+      '<div class="preview-footer"><div class="preview-footer-inner"><div class="preview-hint">只追加不删除</div><div class="preview-actions"><button class="btn btn-secondary" type="button" data-action="save-plan">保存方案</button><button class="btn btn-primary" type="button" data-action="write-plan" ' + (s.willAdd > 0 ? '' : 'disabled') + '>' + (s.willAdd > 0 ? '写入歌单' : '无需写入') + '</button></div></div></div>' +
     '</div>';
     syncBodyLock();
     requestAnimationFrame(function () {
@@ -6262,7 +6296,7 @@
       if (!state.profiles || typeof state.profiles !== 'object') state.profiles = {};
       state.profiles[activeProfileKey()] = slice;
       applyProfileToState(slice);
-      state.netease = oldN || { loggedIn: false, nickname: '', userId: '', lastSyncAt: 0 };
+      state.netease = oldN || { loggedIn: false, nickname: '', userId: '', lastSyncAt: 0, vip: false };
       state.qq = oldQ || defaultQqMeta();
       state.themePref = pref;
       state.dynamicColor = dyn;
@@ -6288,14 +6322,15 @@
       if (typeof bridge.getNeteaseAccount === 'function') {
         const a = JSON.parse(bridge.getNeteaseAccount() || '{}');
         if (a && typeof a === 'object') {
-          const cur = state.netease || { loggedIn: false, nickname: '', userId: '', lastSyncAt: 0 };
+          const cur = state.netease || { loggedIn: false, nickname: '', userId: '', lastSyncAt: 0, vip: false };
           const logged = !!a.loggedIn;
           const nick = logged ? String(a.nickname || '网易云用户') : '';
           const uid = logged ? String(a.userId || '') : '';
+          const vip = !!(logged && a.vip);
           if (logged && uid) ensureAccountProfile('netease', uid);
-          if (!!cur.loggedIn !== logged || (logged && (cur.nickname !== nick || cur.userId !== uid))) {
+          if (!!cur.loggedIn !== logged || (logged && (cur.nickname !== nick || cur.userId !== uid || !!cur.vip !== vip))) {
             const sameAcc = logged && cur.loggedIn && String(cur.userId || '') === uid;
-            state.netease = { loggedIn: logged, nickname: nick, userId: uid, lastSyncAt: sameAcc ? (cur.lastSyncAt || 0) : 0 };
+            state.netease = { loggedIn: logged, nickname: nick, userId: uid, lastSyncAt: sameAcc ? (cur.lastSyncAt || 0) : 0, vip: vip };
             changed = true;
           }
         }
@@ -6309,10 +6344,11 @@
           const logged = !!a.loggedIn;
           const nick = logged ? String(a.nickname || 'QQ 音乐账号') : '';
           const uid = logged ? String(a.userId || '') : '';
+          const vip = !!(logged && a.vip);
           if (logged && uid) ensureAccountProfile('qq', uid);
-          if (!!cur.loggedIn !== logged || (logged && (cur.nickname !== nick || cur.userId !== uid))) {
+          if (!!cur.loggedIn !== logged || (logged && (cur.nickname !== nick || cur.userId !== uid || !!cur.vip !== vip))) {
             const sameAcc = logged && cur.loggedIn && String(cur.userId || '') === uid;
-            state.qq = { loggedIn: logged, nickname: nick, userId: uid, lastSyncAt: sameAcc ? (cur.lastSyncAt || 0) : 0 };
+            state.qq = { loggedIn: logged, nickname: nick, userId: uid, lastSyncAt: sameAcc ? (cur.lastSyncAt || 0) : 0, vip: vip };
             changed = true;
           }
         }
@@ -6642,12 +6678,13 @@
     state.mapping = mapping;
     state.lastPlan = null;
     const acc = res.account && typeof res.account === 'object' ? res.account : {};
-    const prevMeta = syncPlatform === 'qq' ? (state.qq || defaultQqMeta()) : (state.netease || { loggedIn: false, nickname: '', userId: '', lastSyncAt: 0 });
+    const prevMeta = syncPlatform === 'qq' ? (state.qq || defaultQqMeta()) : (state.netease || { loggedIn: false, nickname: '', userId: '', lastSyncAt: 0, vip: false });
     const nextMeta = {
       loggedIn: true,
       nickname: String(acc.nickname || prevMeta.nickname || (syncPlatform === 'qq' ? 'QQ 音乐账号' : '网易云用户')),
       userId: String(acc.userId || prevMeta.userId || ''),
-      lastSyncAt: Date.now()
+      lastSyncAt: Date.now(),
+      vip: acc.vip != null ? !!acc.vip : !!prevMeta.vip
     };
     if (syncPlatform === 'qq') state.qq = normalizeQqMeta(nextMeta);
     else state.netease = normalizeNeteaseMeta(nextMeta);
@@ -6702,7 +6739,7 @@
         if (bridge && typeof bridge.logoutNetease === 'function') {
           try { bridge.logoutNetease(); return; } catch (e) {}
         }
-        state.netease = { loggedIn: false, nickname: '', userId: '', lastSyncAt: 0 };
+        state.netease = { loggedIn: false, nickname: '', userId: '', lastSyncAt: 0, vip: false };
       }
       saveState();
       render();
@@ -6743,7 +6780,8 @@
       loggedIn: true,
       nickname: String(res.nickname || '网易云用户'),
       userId: uid,
-      lastSyncAt: sameAcc ? ((state.netease && state.netease.lastSyncAt) || 0) : 0
+      lastSyncAt: sameAcc ? ((state.netease && state.netease.lastSyncAt) || 0) : 0,
+      vip: !!res.vip
     };
     saveState();
     if (ui.tab !== 'wizard') ui.tab = 'settings';
@@ -6751,12 +6789,13 @@
     window.scrollTo(0, 0);
     showToast('已登录：' + state.netease.nickname);
     haptic();
+    requestVipRefresh();
     setTimeout(function () {
       if (state.activePlatform === 'netease' && state.netease && state.netease.loggedIn && !ui.syncing) startNeteaseSync();
     }, 420);
   };
   window.__onNeteaseLogout = function () {
-    state.netease = { loggedIn: false, nickname: '', userId: '', lastSyncAt: 0 };
+    state.netease = { loggedIn: false, nickname: '', userId: '', lastSyncAt: 0, vip: false };
     stopPlayer(true);
     saveState();
     render();
@@ -6773,13 +6812,15 @@
       loggedIn: true,
       nickname: String(res.nickname || 'QQ 音乐账号'),
       userId: uid,
-      lastSyncAt: sameAcc ? ((state.qq && state.qq.lastSyncAt) || 0) : 0
+      lastSyncAt: sameAcc ? ((state.qq && state.qq.lastSyncAt) || 0) : 0,
+      vip: !!res.vip
     });
     saveState();
     render();
     window.scrollTo(0, 0);
     showToast('已登录：' + state.qq.nickname);
     haptic();
+    requestVipRefresh();
     setTimeout(function () {
       if (state.activePlatform === 'qq' && state.qq && state.qq.loggedIn && !ui.syncing) startNeteaseSync();
     }, 420);
@@ -7690,6 +7731,7 @@
     requestAnimationFrame(function () {
       requestAnimationFrame(function () {
         if (bridge) { try { bridge.ready(); } catch (e) {} }
+        requestVipRefresh();
       });
     });
   }

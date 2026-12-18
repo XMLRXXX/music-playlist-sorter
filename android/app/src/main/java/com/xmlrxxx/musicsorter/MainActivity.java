@@ -611,10 +611,12 @@ public class MainActivity extends Activity {
             if (logged) {
                 result.put("nickname", acct.optString("nickname", "网易云用户"));
                 result.put("userId", acct.optString("userId", ""));
+                result.put("vip", acct.optBoolean("vip", false));
                 result.put("pending", false);
             } else {
                 result.put("nickname", "网易云用户");
                 result.put("userId", "");
+                result.put("vip", false);
                 result.put("pending", true);
             }
         } catch (Exception e) {
@@ -624,6 +626,7 @@ public class MainActivity extends Activity {
                 result.put("ok", true);
                 result.put("nickname", "网易云用户");
                 result.put("userId", "");
+                result.put("vip", neteaseClient.isVip());
                 result.put("pending", true);
             } catch (Exception ignored) {}
         }
@@ -915,6 +918,7 @@ public class MainActivity extends Activity {
                 result.put("ok", true);
                 result.put("nickname", acct.optString("nickname", "网易云用户"));
                 result.put("userId", acct.optString("userId", ""));
+                result.put("vip", acct.optBoolean("vip", false));
                 result.put("pending", !logged);
                 ok = true;
             }
@@ -925,6 +929,7 @@ public class MainActivity extends Activity {
                     result.put("ok", true);
                     result.put("nickname", "网易云用户");
                     result.put("userId", "");
+                    result.put("vip", neteaseClient.isVip());
                     result.put("pending", true);
                     ok = true;
                 } else {
@@ -1439,6 +1444,27 @@ public class MainActivity extends Activity {
         }
 
         @JavascriptInterface
+        public void refreshVipStatus() {
+            new Thread(() -> {
+                JSONObject status = new JSONObject();
+                boolean any = false;
+                try {
+                    if (neteaseClient != null) {
+                        Boolean v = neteaseClient.refreshVip();
+                        if (v != null) { status.put("netease", v.booleanValue()); any = true; }
+                    }
+                } catch (Exception ignored) {}
+                try {
+                    if (qqClient != null) {
+                        Boolean v = qqClient.refreshVip();
+                        if (v != null) { status.put("qq", v.booleanValue()); any = true; }
+                    }
+                } catch (Exception ignored) {}
+                if (any) callJs("window.__onVipStatus && window.__onVipStatus(" + status.toString() + ")");
+            }, "MusicSorter-vip-status").start();
+        }
+
+        @JavascriptInterface
         public void openQqLogin() {
             runOnUiThread(() -> showQqConfirmLogin());
         }
@@ -1649,10 +1675,11 @@ public class MainActivity extends Activity {
             new Thread(() -> {
                 JSONObject out = new JSONObject();
                 String requestId = "";
+                String platform = "netease";
                 try {
                     JSONObject req = new JSONObject(payloadJson == null ? "{}" : payloadJson);
                     requestId = req.optString("requestId", "");
-                    String platform = req.optString("platform", "netease");
+                    platform = req.optString("platform", "netease");
                     if ("qq".equals(platform)) {
                         if (qqClient == null) throw new QqClient.QqException("QQ 音乐客户端尚未就绪");
                         out = qqClient.getPlaybackUrl(req.optString("songId", ""), req.optString("mid", ""), req.optInt("songType", 0));
@@ -1691,6 +1718,7 @@ public class MainActivity extends Activity {
                         out.put("message", e.getMessage() == null ? "获取播放地址失败" : e.getMessage());
                     } catch (Exception ignored) {}
                 }
+                try { out.put("platform", platform); } catch (Exception ignored) {}
                 callJs("window.__onPlayUrl && window.__onPlayUrl(" + out.toString() + ")");
             }, "MusicSorter-play-url").start();
         }
@@ -1984,9 +2012,20 @@ public class MainActivity extends Activity {
                 res.put("ok", true);
                 res.put("nickname", account == null ? "QQ 音乐账号" : account.optString("nickname", "QQ 音乐账号"));
                 res.put("userId", account == null ? "" : account.optString("userId", ""));
+                res.put("vip", account != null && account.optBoolean("vip", false));
             } catch (Exception ignored) {}
             callJs("window.__onQqLogin && window.__onQqLogin(" + res.toString() + ")");
         });
+        new Thread(() -> {
+            if (qqClient == null) return;
+            Boolean v = qqClient.refreshVip();
+            if (v == null) return;
+            try {
+                JSONObject status = new JSONObject();
+                status.put("qq", v.booleanValue());
+                mainHandler.post(() -> callJs("window.__onVipStatus && window.__onVipStatus(" + status.toString() + ")"));
+            } catch (Exception ignored) {}
+        }, "MusicSorter-qq-vip").start();
     }
 
     private void finishQqLoginError(final String message, final boolean cancelled) {

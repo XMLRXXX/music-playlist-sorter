@@ -148,11 +148,13 @@ public class QqClient {
         try {
             if (c == null) {
                 out.put("loggedIn", false);
+                out.put("vip", false);
             } else {
                 out.put("loggedIn", true);
                 String uid = s(c, "musicid");
                 out.put("userId", uid);
                 out.put("nickname", "QQ 音乐账号 " + uid);
+                out.put("vip", isVipCredential(c));
             }
         } catch (Exception ignored) {}
         return out;
@@ -169,6 +171,80 @@ public class QqClient {
 
     public void clearCredential() {
         try { if (credFile.exists()) credFile.delete(); } catch (Exception ignored) {}
+    }
+
+    private static Boolean vipBoolValue(Object v) {
+        if (v == null || v == JSONObject.NULL) return null;
+        if (v instanceof Boolean) return (Boolean) v;
+        if (v instanceof Number) return Boolean.valueOf(((Number) v).intValue() > 0);
+        if (v instanceof String) {
+            String sv = ((String) v).trim().toLowerCase();
+            if ("true".equals(sv) || "1".equals(sv)) return Boolean.TRUE;
+            if ("false".equals(sv) || "0".equals(sv)) return Boolean.FALSE;
+        }
+        return null;
+    }
+
+    private static boolean scanVipTrue(JSONObject o, int depth, boolean[] saw) {
+        if (o == null || depth > 2) return false;
+        String[] keys = {"vip", "isVip", "is_vip", "isVIP", "vipFlag", "vip_flag",
+                "green_vip_flag", "greenVipFlag", "isGreenVip", "is_green_vip",
+                "superVip", "isSuperVip", "super_vip_flag", "svip", "isSvip",
+                "huge_vip_flag", "hugeVipFlag", "vipType", "vip_type", "vipLevel", "redVipLevel"};
+        for (String k : keys) {
+            if (!o.has(k)) continue;
+            Object raw = o.opt(k);
+            if (raw instanceof JSONObject) {
+                if (scanVipTrue((JSONObject) raw, depth + 1, saw)) return true;
+                continue;
+            }
+            Boolean b = vipBoolValue(raw);
+            if (b != null) {
+                saw[0] = true;
+                if (b.booleanValue()) return true;
+            }
+        }
+        String[] nested = {"userInfo", "userinfo", "user_info", "vipInfo", "vipinfo", "vip_info", "account", "profile", "data"};
+        for (String k : nested) {
+            Object raw = o.opt(k);
+            if (raw instanceof JSONObject && scanVipTrue((JSONObject) raw, depth + 1, saw)) return true;
+        }
+        return false;
+    }
+
+    private static Boolean detectVipFlag(JSONObject o) {
+        if (o == null) return null;
+        boolean[] saw = {false};
+        if (scanVipTrue(o, 0, saw)) return Boolean.TRUE;
+        return saw[0] ? Boolean.FALSE : null;
+    }
+
+    private static boolean isVipCredential(JSONObject c) {
+        if (c == null) return false;
+        Boolean direct = vipBoolValue(c.opt("vip"));
+        if (direct != null) return direct.booleanValue();
+        Boolean detected = detectVipFlag(c);
+        return detected != null && detected.booleanValue();
+    }
+
+    public boolean isVip() {
+        return isVipCredential(loadCredential());
+    }
+
+    /** 后台刷新 QQ 音乐会员状态：true/false 为已知状态，null 表示本次未拿到。 */
+    public Boolean refreshVip() {
+        JSONObject cred = loadCredential();
+        if (cred == null) return Boolean.FALSE;
+        try {
+            CgiResp resp = cgi("music.UserInfo.userInfoServer", "GetUserInfo", new JSONObject(), null, cred, false);
+            Boolean v = detectVipFlag(resp.data);
+            if (v != null) {
+                cred.put("vip", v.booleanValue());
+                try { saveCredential(cred); } catch (IOException ignored) {}
+                return v;
+            }
+        } catch (Exception ignored) {}
+        return null;
     }
 
     private void saveCredential(JSONObject credential) throws IOException {
@@ -590,6 +666,8 @@ public class QqClient {
             saved.put("encryptUin", s(resp.data, "encryptUin"));
             saved.put("loginType", toInt(resp.data.opt("loginType"), 2));
             saved.put("savedAt", System.currentTimeMillis());
+            Boolean loginVip = detectVipFlag(resp.data);
+            saved.put("vip", loginVip != null && loginVip.booleanValue());
             saveCredential(saved);
             return getAccountJsonObject();
         } catch (QqException e) {
@@ -976,6 +1054,7 @@ public class QqClient {
                 out.put("ok", true);
                 out.put("url", httpsify(url));
                 out.put("trial", trial);
+                out.put("vipRequired", paid);
                 out.put("quality", "标准");
                 out.put("message", trial ? "当前账号无会员，仅播放试听片段" : "");
                 return out;

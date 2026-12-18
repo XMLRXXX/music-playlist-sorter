@@ -1525,18 +1525,19 @@ html[data-theme="dark"] .help-step-no { color: #06121F; }
 .help-figure figcaption { margin-top: 5px; font-size: 10.5px; color: var(--text-2); text-align: center; line-height: 1.4; }
 .help-note { margin-top: 12px; padding: 2px 2px 0; font-size: 11px; color: var(--text-3); line-height: 1.6; }
 
-/* ── v0.5.10：VIP 说明行 ───────────────────────────── */
+/* ── v0.5.10：VIP 说明行（v0.5.12：非会员灰色 / 会员彩色，左对齐） */
 .vip-rule {
   max-width: 560px;
   margin: 5px auto 0;
   padding: 0 16px;
   display: flex;
   align-items: center;
-  justify-content: center;
+  justify-content: flex-start;
   gap: 6px;
   font-size: 11px;
   line-height: 1.4;
-  color: var(--text-2);
+  color: var(--text-3);
+  text-align: left;
   white-space: nowrap;
   overflow: hidden;
 }
@@ -1548,15 +1549,24 @@ html[data-theme="dark"] .help-step-no { color: #06121F; }
   height: 17px;
   padding: 0 6px;
   border-radius: 999px;
-  background: linear-gradient(135deg, #FFB340, #FF7A1A);
+  background: linear-gradient(135deg, #BCC2CE, #8F97A6);
   color: #FFFFFF;
   font-size: 9.5px;
   font-weight: 800;
   letter-spacing: 0.04em;
-  box-shadow: 0 2px 6px rgba(255, 138, 0, 0.28);
+  box-shadow: none;
+  transition: background 0.18s ease, box-shadow 0.18s ease, color 0.18s ease;
 }
 .vip-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-html[data-theme="dark"] .vip-rule { color: var(--text-2); }
+.vip-rule.is-vip { color: #B4530A; }
+.vip-rule.is-vip .vip-chip {
+  background: linear-gradient(135deg, #FFB340, #FF7A1A);
+  box-shadow: 0 2px 6px rgba(255, 138, 0, 0.28);
+}
+.vip-rule.is-vip .vip-text { color: #B4530A; font-weight: 600; }
+html[data-theme="dark"] .vip-rule { color: var(--text-3); }
+html[data-theme="dark"] .vip-rule.is-vip { color: #FFC46B; }
+html[data-theme="dark"] .vip-rule.is-vip .vip-text { color: #FFC46B; }
 
 /* ── v0.5.10：播放加载环与新增按钮 ─────────────────── */
 .sync-spinner.small.on-brand {
