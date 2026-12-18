@@ -407,6 +407,9 @@ public class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        if (webView != null) {
+            webView.evaluateJavascript("window.__systemThemeChanged && window.__systemThemeChanged()", null);
+        }
         if (qqLoginOverlay != null && qqOneTapMode && qqOneTapWentToQq && !qqLoginFinished) {
             qqOneTapWentToQq = false;
             final int seq = ++qqOneTapWaitSeq;
@@ -1606,6 +1609,39 @@ public class MainActivity extends Activity {
                     try { likeWebView.evaluateJavascript("window.__msLikeCancel = true; void 0;", null); } catch (Exception ignored) {}
                 }
             });
+        }
+
+        @JavascriptInterface
+        public void getTrackMeta(final String payloadJson) {
+            new Thread(() -> {
+                JSONObject out = new JSONObject();
+                String requestId = "";
+                try {
+                    JSONObject req = new JSONObject(payloadJson == null ? "{}" : payloadJson);
+                    requestId = req.optString("requestId", "");
+                    String platform = req.optString("platform", "netease");
+                    if ("qq".equals(platform)) {
+                        if (qqClient == null) throw new QqClient.QqException("QQ 音乐客户端尚未就绪");
+                        out = qqClient.getTrackMeta(req.optString("songId", ""), req.optString("mid", ""), req.optInt("songType", 0));
+                    } else {
+                        if (neteaseClient == null) throw new NeteaseClient.NeteaseException("网易云客户端尚未就绪");
+                        out = neteaseClient.getTrackMeta(req.optString("songId", ""));
+                    }
+                    if (out == null) out = new JSONObject();
+                    out.put("requestId", requestId);
+                } catch (Exception e) {
+                    try {
+                        out = new JSONObject();
+                        out.put("requestId", requestId);
+                        out.put("ok", false);
+                        out.put("cover", "");
+                        out.put("lyric", "");
+                        out.put("album", "");
+                        out.put("message", e.getMessage() == null ? "加载歌曲信息失败" : e.getMessage());
+                    } catch (Exception ignored) {}
+                }
+                callJs("window.__onTrackMeta && window.__onTrackMeta(" + JSONObject.quote(out.toString()) + ")");
+            }, "MusicSorter-track-meta").start();
         }
 
         @JavascriptInterface

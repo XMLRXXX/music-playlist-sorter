@@ -1760,6 +1760,59 @@ public class NeteaseClient {
         return out;
     }
 
+    /** 全屏播放器：按歌曲 ID 获取封面、专辑与 LRC 歌词（任一字段失败不影响播放）。 */
+    public JSONObject getTrackMeta(String songId) throws NeteaseException {
+        JSONObject out = new JSONObject();
+        try {
+            out.put("ok", false);
+            out.put("cover", "");
+            out.put("lyric", "");
+            out.put("album", "");
+            String sid = songId == null ? "" : songId.trim();
+            if (!isDigits(sid)) return out;
+            out.put("ok", true);
+            long id = Long.parseLong(sid);
+
+            try {
+                JSONObject entry = new JSONObject();
+                entry.put("id", id);
+                JSONArray cArr = new JSONArray();
+                cArr.put(entry);
+                JSONObject dp = new JSONObject();
+                dp.put("c", cArr.toString());
+                JSONObject detail = post("/api/v3/song/detail", dp);
+                JSONArray songs = detail.optJSONArray("songs");
+                if (songs != null && songs.length() > 0) {
+                    JSONObject song = songs.optJSONObject(0);
+                    JSONObject al = song == null ? null : song.optJSONObject("al");
+                    if (al != null) {
+                        String album = str(al, "name").trim();
+                        String pic = str(al, "picUrl").trim();
+                        if (pic.startsWith("http://")) pic = "https://" + pic.substring(7);
+                        if (!pic.isEmpty() && pic.indexOf('?') < 0) pic = pic + "?param=500y500";
+                        if (!album.isEmpty()) out.put("album", album);
+                        if (!pic.isEmpty()) out.put("cover", pic);
+                    }
+                }
+            } catch (Exception ignored) {}
+
+            try {
+                JSONObject lp = new JSONObject();
+                lp.put("id", id);
+                lp.put("lv", 1);
+                lp.put("kv", 1);
+                lp.put("tv", -1);
+                JSONObject ld = post("/api/song/lyric", lp);
+                JSONObject lrc = ld == null ? null : ld.optJSONObject("lrc");
+                String lyric = lrc == null ? "" : str(lrc, "lyric");
+                if (!lyric.trim().isEmpty()) out.put("lyric", lyric);
+            } catch (Exception ignored) {}
+            return out;
+        } catch (Exception e) {
+            throw new NeteaseException("加载网易云歌曲信息失败：" + (e.getMessage() == null ? "请检查网络后重试" : e.getMessage()));
+        }
+    }
+
     public JSONObject getPlaybackUrl(String songId) throws NeteaseException {
         try {
             if (!hasSession()) throw new NeteaseException("还没有登录网易云音乐，请先扫码登录", true);

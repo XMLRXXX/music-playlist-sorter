@@ -4,6 +4,7 @@ import android.content.Context;
 import android.net.Uri;
 import android.os.Build;
 import android.provider.Settings;
+import android.util.Base64;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -803,6 +804,90 @@ public class QqClient {
             }
         } catch (Exception ignored) {}
         return "https://isure.stream.qqmusic.qq.com/";
+    }
+
+    /** 全屏播放器：获取 QQ 音乐封面、专辑名与 LRC 歌词（Base64 解码；字段失败不影响播放）。 */
+    public JSONObject getTrackMeta(String songId, String mid, int songType) throws QqException {
+        JSONObject out = new JSONObject();
+        try {
+            out.put("ok", false);
+            out.put("cover", "");
+            out.put("lyric", "");
+            out.put("album", "");
+            JSONObject cred = requireCredential();
+            String sid = songId == null ? "" : songId.trim();
+            String rowMid = mid == null ? "" : mid.trim();
+            JSONObject track = null;
+            try {
+                JSONObject param = new JSONObject();
+                param.put("ctx", 0);
+                param.put("client", 1);
+                param.put("types", new JSONArray().put(songType > 0 ? songType : 0));
+                param.put("modify_stamp", new JSONArray().put(0));
+                if (sid.matches("\\d+")) param.put("ids", new JSONArray().put(Long.parseLong(sid)));
+                else if (!rowMid.isEmpty()) param.put("mids", new JSONArray().put(rowMid));
+                else return out;
+                CgiResp tr = cgi("music.trackInfo.UniformRuleCtrl", "CgiGetTrackInfo", param, null, cred, false);
+                if (tr.data != null) {
+                    JSONArray tracks = tr.data.optJSONArray("tracks");
+                    if (tracks != null && tracks.length() > 0) track = tracks.optJSONObject(0);
+                }
+            } catch (QqException e) {
+                if (e.expired) throw e;
+            }
+            out.put("ok", true);
+            if (track == null) return out;
+
+            JSONObject album = track.optJSONObject("album");
+            if (album != null) {
+                String albumName = s(album, "name").trim();
+                String albumMid = s(album, "mid").trim();
+                if (albumMid.isEmpty()) albumMid = s(album, "pmid").trim();
+                if (!albumName.isEmpty()) out.put("album", albumName);
+                if (!albumMid.isEmpty()) {
+                    out.put("cover", "https://y.gtimg.cn/music/photo_new/T002R500x500M000" + albumMid + ".jpg");
+                }
+            }
+
+            String trackMid = s(track, "mid").trim();
+            if (trackMid.isEmpty()) trackMid = rowMid;
+            if (trackMid.isEmpty()) return out;
+            long songNum = track.optLong("id", 0L);
+            if (songNum <= 0 && sid.matches("\\d+")) songNum = Long.parseLong(sid);
+            int stype = songType;
+            int tt = toInt(track.opt("type"), stype);
+            if (tt > 0) stype = tt;
+            try {
+                JSONObject lp = new JSONObject();
+                lp.put("songMID", trackMid);
+                lp.put("songID", songNum);
+                lp.put("songType", stype);
+                lp.put("format", 1);
+                lp.put("inCharset", "utf8");
+                lp.put("outCharset", "utf-8");
+                CgiResp lr = cgi("music.musichallSong.PlayLyricInfo", "GetPlayLyricInfo", lp, null, cred, false);
+                if (lr.data != null) {
+                    String lyric = s(lr.data, "lyric").trim();
+                    if (!lyric.isEmpty()) {
+                        String decoded = lyric;
+                        if (lyric.indexOf('[') < 0) {
+                            try {
+                                byte[] raw = Base64.decode(lyric, Base64.DEFAULT);
+                                decoded = new String(raw, StandardCharsets.UTF_8);
+                            } catch (Exception ignored) {}
+                        }
+                        if (decoded != null && !decoded.trim().isEmpty()) out.put("lyric", decoded);
+                    }
+                }
+            } catch (QqException e) {
+                if (e.expired) throw e;
+            }
+            return out;
+        } catch (QqException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new QqException("加载 QQ 音乐歌曲信息失败：" + (e.getMessage() == null ? "请检查网络后重试" : e.getMessage()));
+        }
     }
 
     public JSONObject getPlaybackUrl(String songId, String mid, int songType) throws QqException {
