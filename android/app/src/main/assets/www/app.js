@@ -2,7 +2,7 @@
 (function () {
   'use strict';
 
-  const APP_VERSION = '0.5.10';
+  const APP_VERSION = '0.5.11';
   const STORAGE_KEY = 'musicsorter_android_v1';
   const AUTO_CLASSIFY_VERSION = 5;
   const UNCLS_BIG = '其他 / 未分类';
@@ -57,6 +57,8 @@
     list: '<path d="M8 6h12M8 12h12M8 18h12"/><circle cx="4" cy="6" r="1"/><circle cx="4" cy="12" r="1"/><circle cx="4" cy="18" r="1"/>',
     clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7.5V12l3 2"/>',
     more: '<circle cx="5" cy="12" r="1.5"/><circle cx="12" cy="12" r="1.5"/><circle cx="19" cy="12" r="1.5"/>',
+    'more-vertical': '<circle cx="12" cy="5" r="1.4"/><circle cx="12" cy="12" r="1.4"/><circle cx="12" cy="19" r="1.4"/>',
+    'playlist-plus': '<path d="M4 6h9M4 11.5h7M4 17h6"/><path d="M17.5 10.5v7M14 14h7"/>',
     filter: '<path d="M4 5h16l-6.2 7.4v5.3l-3.6 1.8v-7.1L4 5Z"/>',
     phone: '<rect x="7" y="2.5" width="10" height="19" rx="2.2"/><path d="M11 18.5h2"/>',
     scan: '<path d="M4 8V5.5A1.5 1.5 0 0 1 5.5 4H8M16 4h2.5A1.5 1.5 0 0 1 20 5.5V8M20 16v2.5a1.5 1.5 0 0 1-1.5 1.5H16M8 20H5.5A1.5 1.5 0 0 1 4 18.5V16"/><path d="M4 12h16"/>'
@@ -1137,13 +1139,17 @@
     const tags = tagNames(row);
     const more = tags.length - 1;
     const tagTone = unclass ? 'warn' : 'primary ' + toneClassForBig(primaryLabel(row).big);
-    return '<div class="song-row ' + (checked ? 'selected' : '') + (invalid ? ' is-invalid' : '') + '" data-row-key="' + attr(row.key) + '">' +
-      '<div class="row-check-wrap"><button class="check" type="button" role="checkbox" aria-checked="' + (checked ? 'true' : 'false') + '" aria-label="选择 ' + attr(row.title) + '" data-action="toggle-select" data-key="' + attr(row.key) + '">' + icon('check') + '</button></div>' +
-      '<button class="song-main" type="button" data-action="edit-row" data-key="' + attr(row.key) + '">' +
+    const sid = String(row.songId || '');
+    const active = !!player.current && player.playlistId === 'likes' && !!sid && String(player.current.songId || '') === sid;
+    return '<div class="song-row ' + (checked ? 'selected ' : '') + (active ? 'current ' : '') + (active && player.playing && !player.loading ? 'playing ' : '') + (invalid ? 'is-invalid ' : '') + '" data-row-key="' + attr(row.key) + '" data-song-id="' + attr(sid) + '">' +
+      '<button class="song-main" type="button" data-action="likes-track-play" data-key="' + attr(row.key) + '" aria-label="播放 ' + attr(row.title) + '">' +
         '<span class="song-info"><span class="song-title">' + esc(row.title) + '</span><span class="song-sub">' + esc(row.artist) + (row.album ? ' · ' + esc(row.album) : '') + '</span></span>' +
         '<span class="song-tags"><span class="tag-line"><span class="tag ' + tagTone + '">' + esc(tags[0]) + '</span>' + (more > 0 ? '<span class="tag more">+' + more + '</span>' : '') + '</span>' + (invalid ? '<span class="pending-label invalid-label">QQ已失效</span>' : (row.pending ? '<span class="pending-label">待复核</span>' : '')) + '</span>' +
-        icon('chevron-right', 'chevron-mini') +
       '</button>' +
+      '<div class="row-actions">' +
+        '<button class="row-act row-queue-add" type="button" data-action="likes-queue-add" data-key="' + attr(row.key) + '" aria-label="加入播放列表：' + attr(row.title) + '"' + (/^\d+$/.test(sid) ? '' : ' disabled') + '>' + icon('playlist-plus') + '</button>' +
+        '<button class="row-act row-more ' + (checked ? 'active' : '') + '" type="button" data-action="toggle-select" data-key="' + attr(row.key) + '" aria-label="' + (checked ? '取消选择' : '更多与多选') + '：' + attr(row.title) + '" aria-pressed="' + (checked ? 'true' : 'false') + '">' + icon('more-vertical') + '</button>' +
+      '</div>' +
     '</div>';
   }
   // v0.5.1：喜欢页虚拟滚动（≥120 首时只挂载可见窗口，避免一次渲染几百行导致滑动卡顿）
@@ -1227,18 +1233,19 @@
     const c = counts();
     let meta = '';
     const cfNote = ui.categoryFilter ? categoryFilterText() + ' · ' : '';
-    if (ui.query.trim()) meta = cfNote + '找到 ' + rows.length + ' 首歌曲';
-    else if (ui.filter === 'unclassified') meta = cfNote + '未分类 ' + rows.length + ' 首 · 点击歌曲可单独改分类';
-    else if (ui.filter === 'pending') meta = cfNote + '待复核 ' + rows.length + ' 首';
+    const selNote = ui.selected.size ? ' · 已选 ' + ui.selected.size + ' 首' : '';
+    if (ui.query.trim()) meta = cfNote + '找到 ' + rows.length + ' 首歌曲' + selNote;
+    else if (ui.filter === 'unclassified') meta = cfNote + '未分类 ' + rows.length + ' 首 · 点右侧三个点多选后可改分类';
+    else if (ui.filter === 'pending') meta = cfNote + '待复核 ' + rows.length + ' 首' + selNote;
     else {
       const invalidShown = rows.filter(playlistAddBlockedSong).length;
-      meta = cfNote + '全部 ' + rows.length + ' 首' + (invalidShown ? '（含失效 ' + invalidShown + ' 首）' : '') + ' · 已选 ' + ui.selected.size + ' 首';
+      meta = cfNote + '全部 ' + rows.length + ' 首' + (invalidShown ? '（含失效 ' + invalidShown + ' 首）' : '') + selNote;
     }
     return '<div class="list-meta"><span class="list-meta-text">' + esc(meta) + '</span>' +
       (rows.length ? '<button class="text-btn" type="button" data-action="select-all-visible">' + (allSel ? '取消全选' : '全选当前') + '</button>' : '') +
       '</div>' +
       (rows.length ? likesListCardHtml(rows) : emptyStateHtml()) +
-      (rows.length && ui.filter === 'all' && !ui.query.trim() && c.unclassified > 0 ? '<div class="settings-footer">点击左侧圆圈可多选；点击歌曲可单独改分类。</div>' : '');
+      (rows.length ? '<div class="settings-footer">点歌曲直接播放；点右侧图标加入播放列表，点三个点多选后可改分类或加入歌单。</div>' : '');
   }
   function renderLikesHtml() {
     const c = counts();
@@ -1497,17 +1504,26 @@
       '<div id="pl-list-results">' + playlistListBodyHtml() + '</div>' +
     '</div>';
   }
+  function trackLiveInnerHtml() {
+    if (player.loading) return spinnerHTML('tiny');
+    if (player.playing) return '<span class="eq-bars" aria-hidden="true"><i></i><i></i><i></i></span>';
+    return icon('play');
+  }
   function playlistTrackRowHtml(t, editable) {
     const sid = String(t.songId || '');
-    const selected = sid && ui.playlistTrackSel && ui.playlistTrackSel.has(sid);
+    const selected = !!sid && !!ui.playlistTrackSel && ui.playlistTrackSel.has(sid);
     const sub = [t.artist || '未知歌手', t.year ? String(t.year) : '', t.album || ''].filter(Boolean).join(' · ');
     const active = !!player.current && !!sid && String(player.current.songId) === sid && String(player.playlistId) === String(ui.playlistSel || '');
     const canPlay = /^\d+$/.test(sid);
-    const playIcon = active && player.loading ? '<span class="player-spin small"></span>' : icon(active && player.playing ? 'pause' : 'play');
-    return '<div class="pl-track-row ' + (selected ? 'selected' : '') + ' ' + (active ? 'playing' : '') + '" data-pl-track-id="' + attr(sid) + '" data-song-id="' + attr(sid) + '">' +
-      (editable ? '<button class="check ' + (selected ? 'checked' : '') + '" type="button" role="checkbox" aria-checked="' + (selected ? 'true' : 'false') + '" aria-label="选择歌曲" data-action="toggle-pl-track" data-id="' + attr(sid) + '">' + icon('check') + '</button>' : '') +
-      '<div class="pl-track-main"><div class="pl-track-title">' + esc(t.title || '未知歌曲') + '</div><div class="pl-track-sub">' + esc(sub) + '</div></div>' +
-      '<button class="pl-track-play ' + (active ? 'active' : '') + '" type="button" data-action="playlist-track-play" data-song-id="' + attr(sid) + '" aria-label="' + (active && player.playing ? '暂停' : '播放') + '" ' + (canPlay ? '' : 'disabled') + '>' + playIcon + '</button>' +
+    return '<div class="pl-track-row ' + (selected ? 'selected ' : '') + (active ? 'current ' : '') + (active && player.playing && !player.loading ? 'playing ' : '') + (active && player.loading ? 'loading ' : '') + '" role="button" tabindex="0" data-action="playlist-track-play" data-song-id="' + attr(sid) + '" data-pl-track-id="' + attr(sid) + '" aria-label="' + (active && player.playing ? '暂停 ' : '播放 ') + attr(t.title || '未知歌曲') + '">' +
+      '<div class="pl-track-main">' +
+        '<div class="pl-track-title-line">' + (active ? '<span class="pl-track-live">' + trackLiveInnerHtml() + '</span>' : '') + '<span class="pl-track-title">' + esc(t.title || '未知歌曲') + '</span></div>' +
+        '<div class="pl-track-sub">' + esc(sub) + '</div>' +
+      '</div>' +
+      '<div class="row-actions">' +
+        '<button class="row-act row-queue-add" type="button" data-action="playlist-queue-add" data-song-id="' + attr(sid) + '" aria-label="加入播放列表：' + attr(t.title || '未知歌曲') + '"' + (canPlay ? '' : ' disabled') + '>' + icon('playlist-plus') + '</button>' +
+        (editable ? '<button class="row-act row-more ' + (selected ? 'active' : '') + '" type="button" data-action="toggle-pl-track" data-id="' + attr(sid) + '" aria-label="' + (selected ? '取消选择' : '更多与多选') + '：' + attr(t.title || '未知歌曲') + '" aria-pressed="' + (selected ? 'true' : 'false') + '">' + icon('more-vertical') + '</button>' : '') +
+      '</div>' +
     '</div>';
   }
   function playlistDetailFilteredTracks() {
@@ -1529,7 +1545,7 @@
     const q = String(ui.playlistDetailQuery || '').trim();
     const selCount = (ui.playlistTrackSel || new Set()).size;
     const shown = playlistDetailFilteredTracks().length;
-    return (q ? '找到 ' + shown + ' 首（共 ' + count + ' 首）' : '共 ' + count + ' 首') + (editable ? ' · 已选 ' + selCount + ' 首' : '');
+    return (q ? '找到 ' + shown + ' 首（共 ' + count + ' 首）' : '共 ' + count + ' 首') + (editable && selCount ? ' · 已选 ' + selCount + ' 首' : '');
   }
   function playlistDetailTracksHtml() {
     const pl = currentPlaylist();
@@ -1581,7 +1597,8 @@
         '<div class="list-meta"><span class="list-meta-text">' + esc(playlistDetailMetaText()) + '</span>' +
         (editable ? '<button class="text-btn" type="button" data-action="playlist-select-all">' + (allVisSel ? '取消全选' : '全选当前') + '</button>' : '') +
         '</div>' +
-        '<div id="pl-detail-tracks">' + playlistDetailTracksHtml() + '</div>';
+        '<div id="pl-detail-tracks">' + playlistDetailTracksHtml() + '</div>' +
+        '<div class="settings-footer">点歌曲直接播放；点右侧图标加入播放列表' + (editable ? '，点三个点可多选' : '') + '。</div>';
     }
     return '<div class="page pl-detail-page">' +
       '<div class="pl-detail-top"><button class="icon-btn" type="button" data-action="playlist-back" aria-label="返回歌单列表">' + icon('chevron-left') + '</button><div class="pl-detail-crumb">歌单管理</div></div>' +
@@ -1673,8 +1690,12 @@
     document.querySelectorAll('.pl-track-row').forEach(function (rowEl) {
       if (rowEl.dataset.plTrackId === songId) {
         rowEl.classList.toggle('selected', checked);
-        const cb = rowEl.querySelector('.check');
-        if (cb) { cb.classList.toggle('checked', checked); cb.setAttribute('aria-checked', checked ? 'true' : 'false'); }
+        const btn = rowEl.querySelector('.row-more');
+        if (btn) {
+          btn.classList.toggle('active', checked);
+          btn.setAttribute('aria-pressed', checked ? 'true' : 'false');
+          btn.setAttribute('aria-label', (checked ? '取消选择' : '更多与多选') + '：' + ((rowEl.querySelector('.pl-track-title') || {}).textContent || '歌曲'));
+        }
       }
     });
     const meta = document.querySelector('.pl-detail-page .list-meta-text');
@@ -1933,12 +1954,19 @@
     return state.likes.some(function (r) { return String(r.songId || '') === sid; });
   }
   function updateFullPlayerHeart() {
-    const btn = qs('#fp-heart-btn');
-    if (!btn) return;
     const liked = isCurrentSongLiked();
-    btn.classList.toggle('liked', liked);
-    btn.setAttribute('aria-pressed', liked ? 'true' : 'false');
-    btn.setAttribute('aria-label', liked ? '取消喜欢' : '喜欢');
+    const fp = qs('#fp-heart-btn');
+    if (fp) {
+      fp.classList.toggle('liked', liked);
+      fp.setAttribute('aria-pressed', liked ? 'true' : 'false');
+      fp.setAttribute('aria-label', liked ? '取消喜欢' : '喜欢');
+    }
+    const mini = qs('#player-mini-like');
+    if (mini) {
+      mini.classList.toggle('liked', liked);
+      mini.setAttribute('aria-pressed', liked ? 'true' : 'false');
+      mini.setAttribute('aria-label', liked ? '取消喜欢' : '喜欢');
+    }
   }
   function syncFullPlayerState() {
     const el = qs('#fp-full');
@@ -2069,6 +2097,51 @@
     if (player.dirtyAfterClose) { player.dirtyAfterClose = false; render(); }
     haptic();
   }
+  let miniSwipeGuardUntil = 0;
+  function bindMiniPlayerSwipe(root) {
+    const info = root.querySelector('.player-info.player-open-btn');
+    if (!info) return;
+    let sx = 0, sy = 0, startT = 0, tracking = false;
+    info.addEventListener('touchstart', function (e) {
+      if (!e.touches || e.touches.length !== 1) { tracking = false; return; }
+      const t = e.touches[0];
+      sx = t.clientX; sy = t.clientY; startT = Date.now(); tracking = true;
+      info.style.transition = 'none';
+    }, { passive: true });
+    info.addEventListener('touchmove', function (e) {
+      if (!tracking || !e.touches || !e.touches.length) return;
+      const t = e.touches[0];
+      const dx = t.clientX - sx;
+      const dy = t.clientY - sy;
+      if (Math.abs(dx) > Math.abs(dy) && Math.abs(dx) > 8) {
+        if (e.cancelable) e.preventDefault();
+        const x = Math.max(-46, Math.min(46, dx * 0.42));
+        info.style.transform = 'translateX(' + x.toFixed(1) + 'px)';
+        info.style.opacity = '0.55';
+      }
+    }, { passive: false });
+    function finishSwipe(e) {
+      if (!tracking) return;
+      tracking = false;
+      const t = (e.changedTouches && e.changedTouches[0]) || (e.touches && e.touches[0]) || null;
+      const dx = t ? t.clientX - sx : 0;
+      const dy = t ? t.clientY - sy : 0;
+      const dt = Date.now() - startT;
+      info.style.transition = '';
+      info.style.transform = '';
+      info.style.opacity = '';
+      if (Math.abs(dx) >= 36 && Math.abs(dx) > Math.abs(dy) * 1.2 && dt < 1200) {
+        miniSwipeGuardUntil = Date.now() + 520;
+        if (e.cancelable) e.preventDefault();
+        if (dx < 0) playerNext(true); else playerPrev(true);
+      }
+    }
+    info.addEventListener('touchend', finishSwipe, { passive: false });
+    info.addEventListener('touchcancel', function () {
+      tracking = false;
+      info.style.transition = ''; info.style.transform = ''; info.style.opacity = '';
+    }, { passive: true });
+  }
   function renderPlayer() {
     const root = qs('#player-root');
     if (!root) return;
@@ -2076,6 +2149,7 @@
     document.body.classList.toggle('has-player', has);
     if (!has) { root.innerHTML = ''; return; }
     const cur = player.current;
+    const liked = isCurrentSongLiked();
     let subText;
     if (player.error) subText = player.error;
     else if (player.loading) subText = '正在获取播放地址…';
@@ -2087,11 +2161,11 @@
     root.innerHTML = '<div class="player-bar" role="region" aria-label="播放控制">' +
       '<div class="player-top">' +
         '<button class="player-mini-art" id="player-mini-art" type="button" data-action="player-expand" aria-label="展开播放器">' + coverArtHtml(cur, 'player-mini-cover') + '</button>' +
-        '<button class="player-info player-open-btn" type="button" data-action="player-expand" aria-label="展开播放器：' + attr(cur.title || '未知歌曲') + '"><span class="player-title">' + esc(cur.title || '未知歌曲') + '</span><span class="' + subCls + '" title="' + attr(subText) + '">' + esc(subText) + '</span></button>' +
+        '<button class="player-info player-open-btn" type="button" data-action="player-expand" aria-label="展开播放器：' + attr(cur.title || '未知歌曲') + '，左右滑动切歌"><span class="player-title">' + esc(cur.title || '未知歌曲') + '</span><span class="' + subCls + '" title="' + attr(subText) + '">' + esc(subText) + '</span></button>' +
         '<div class="player-controls">' +
-          '<button class="player-btn" type="button" data-action="player-prev" aria-label="上一首">' + icon('skip-prev') + '</button>' +
+          '<button class="player-btn player-like-btn' + (liked ? ' liked' : '') + '" id="player-mini-like" type="button" data-action="player-like" aria-label="' + (liked ? '取消喜欢' : '喜欢') + '" aria-pressed="' + (liked ? 'true' : 'false') + '">' + icon('heart') + '</button>' +
           '<button class="player-btn primary" type="button" data-action="player-toggle" aria-label="' + (player.playing ? '暂停' : '播放') + '" ' + (player.loading ? 'disabled' : '') + '>' + playIcon + '</button>' +
-          '<button class="player-btn" type="button" data-action="player-next" aria-label="下一首">' + icon('skip-next') + '</button>' +
+          '<button class="player-btn" id="player-mini-queue" type="button" data-action="player-queue" aria-label="播放列表">' + icon('queue') + '</button>' +
         '</div>' +
       '</div>' +
       '<div class="player-progress">' +
@@ -2101,6 +2175,7 @@
       '</div>' +
     '</div>';
     bindCoverImages(root);
+    bindMiniPlayerSwipe(root);
   }
   function updatePlayerProgressDom() {
     const a = getAudio();
@@ -2135,15 +2210,31 @@
   function updateTrackPlayButtons() {
     const sel = String(ui.playlistSel || '');
     const curSid = player.current ? String(player.current.songId || '') : '';
-    document.querySelectorAll('[data-action="playlist-track-play"]').forEach(function (btn) {
-      const sid = btn.dataset.songId || '';
-      const active = !!player.current && sid === curSid && String(player.playlistId) === sel;
-      const row = btn.closest ? btn.closest('.pl-track-row') : null;
-      if (row) row.classList.toggle('playing', active);
-      btn.classList.toggle('active', active);
-      if (active && player.loading) btn.innerHTML = spinnerHTML('small on-brand');
-      else btn.innerHTML = icon(active && player.playing ? 'pause' : 'play');
-      btn.setAttribute('aria-label', active && player.playing ? '暂停' : '播放');
+    document.querySelectorAll('.pl-track-row').forEach(function (row) {
+      const sid = String(row.dataset.songId || '');
+      const active = !!player.current && !!sid && sid === curSid && String(player.playlistId) === sel && sel !== 'likes';
+      row.classList.toggle('current', active);
+      row.classList.toggle('playing', active && !!player.playing && !player.loading);
+      row.classList.toggle('loading', active && !!player.loading);
+      row.setAttribute('aria-label', (active && player.playing ? '暂停 ' : '播放 ') + ((row.querySelector('.pl-track-title') || {}).textContent || '未知歌曲'));
+      let live = row.querySelector('.pl-track-live');
+      if (active) {
+        if (!live) {
+          live = document.createElement('span');
+          live.className = 'pl-track-live';
+          const line = row.querySelector('.pl-track-title-line');
+          if (line) line.insertBefore(live, line.firstChild);
+        }
+        live.innerHTML = trackLiveInnerHtml();
+      } else if (live) {
+        live.remove();
+      }
+    });
+    document.querySelectorAll('.song-row[data-song-id]').forEach(function (row) {
+      const sid = String(row.dataset.songId || '');
+      const active = !!player.current && !!sid && sid === curSid && player.playlistId === 'likes';
+      row.classList.toggle('current', active);
+      row.classList.toggle('playing', active && !!player.playing && !player.loading);
     });
   }
   function requestPlayerUrl(index) {
@@ -2227,6 +2318,105 @@
     startPlayerTrack(idx);
     haptic();
   }
+  // v0.5.11：喜欢页直接点歌播放，队列按当前筛选结果的顺序
+  function likesRowTrack(row) {
+    if (!row) return null;
+    return {
+      songId: String(row.songId || ''),
+      mid: String(row.mid || ''),
+      songType: Number(row.songType || 0),
+      title: String(row.title || '未知歌曲'),
+      artist: String(row.artist || '未知歌手'),
+      album: String(row.album || ''),
+      year: String(row.year || '')
+    };
+  }
+  function currentLikesQueue() {
+    const out = [];
+    filteredLikes().forEach(function (row) {
+      const t = likesRowTrack(row);
+      const sid = String(t && t.songId || '');
+      if (!/^\d+$/.test(sid)) return;
+      out.push(t);
+    });
+    return out;
+  }
+  function playLikesTrack(key) {
+    const row = state.likes.find(function (r) { return r.key === key; });
+    if (!row) return;
+    const sid = String(row.songId || '');
+    if (!/^\d+$/.test(sid)) { showToast('这首歌缺少有效的歌曲 ID，暂时无法播放'); return; }
+    if (player.current && player.playlistId === 'likes' && String(player.current.songId) === sid) {
+      togglePlayer();
+      return;
+    }
+    const queue = currentLikesQueue();
+    let idx = -1;
+    for (let i = 0; i < queue.length; i++) { if (String(queue[i].songId) === sid) { idx = i; break; } }
+    if (idx < 0) { showToast('这首歌缺少有效的歌曲 ID，暂时无法播放'); return; }
+    player.queue = queue;
+    player.playlistId = 'likes';
+    player.playlistName = '我喜欢的音乐';
+    startPlayerTrack(idx);
+    haptic();
+  }
+  function primePausedPlayerQueue(queue, idx, playlistId, playlistName) {
+    const a = getAudio();
+    if (a) {
+      try { a.pause(); } catch (e) {}
+      try { a.removeAttribute('src'); a.load(); } catch (e) {}
+    }
+    player.requestSeq++;
+    player.queue = queue;
+    player.index = idx;
+    player.playlistId = String(playlistId || '');
+    player.playlistName = String(playlistName || '');
+    player.current = queue[idx];
+    player.loading = false; player.playing = false; player.hasUrl = false;
+    player.error = ''; player.trial = false; player.duration = 0; player.currentTime = 0; player.seeking = false;
+    player.refreshRetried = false; player.lyricIndex = -2;
+    player.history = []; player.shufflePool = [];
+    startTrackMeta(player.current);
+    renderPlayer();
+    updateTrackPlayButtons();
+    if (player.fullOpen) renderFullPlayer();
+  }
+  function addTrackToPlayerQueue(track, playlistId, playlistName) {
+    if (!track) return;
+    const sid = String(track.songId || '');
+    if (!/^\d+$/.test(sid)) { showToast('这首歌缺少有效的歌曲 ID，无法加入播放列表'); return; }
+    if (player.current) {
+      const exists = player.queue.some(function (t) { return String(t && t.songId || '') === sid; });
+      if (exists) { showToast('已在播放列表中'); haptic(); return; }
+      player.queue.push(clone(track));
+      showToast('已加入播放列表');
+      haptic();
+      if (player.fullOpen) syncFullPlayerState();
+      return;
+    }
+    let queue = [];
+    if (playlistId === 'likes') queue = currentLikesQueue();
+    else queue = currentPlaylistQueue();
+    let idx = -1;
+    for (let i = 0; i < queue.length; i++) { if (String(queue[i].songId || '') === sid) { idx = i; break; } }
+    if (idx < 0) { queue = [clone(track)]; idx = 0; }
+    primePausedPlayerQueue(queue, idx, playlistId, playlistName);
+    showToast('已加入播放列表');
+    haptic();
+  }
+  function playlistQueueAdd(songId) {
+    const sid = String(songId || '');
+    const queue = currentPlaylistQueue();
+    const track = queue.find(function (t) { return String(t.songId) === sid; });
+    if (!track) { showToast('这首歌缺少有效的歌曲 ID，无法加入播放列表'); return; }
+    const pl = currentPlaylist();
+    addTrackToPlayerQueue(track, String(ui.playlistSel || ''), pl ? pl.name : '');
+  }
+  function likesQueueAdd(key) {
+    const row = state.likes.find(function (r) { return r.key === key; });
+    if (!row) return;
+    addTrackToPlayerQueue(likesRowTrack(row), 'likes', '我喜欢的音乐');
+  }
   function togglePlayer() {
     if (!player.current || player.loading) return;
     const a = getAudio();
@@ -2305,10 +2495,10 @@
     startPlayerTrack(next, !!player.shuffle);
     if (manual) haptic();
   }
-  function playerPrev() {
+  function playerPrev(skipRestart) {
     if (!player.queue.length) return;
     const a = getAudio();
-    if (a && player.hasUrl && (Number(a.currentTime) || 0) > 3) {
+    if (!skipRestart && a && player.hasUrl && (Number(a.currentTime) || 0) > 3) {
       try { a.currentTime = 0; } catch (e) {}
       player.currentTime = 0; updatePlayerProgressDom();
       haptic();
@@ -2396,6 +2586,7 @@
       saveState();
       player.dirtyAfterClose = true;
       updateFullPlayerHeart();
+      if (ui.tab === 'likes' && !player.fullOpen) render();
     }, { initial: liked ? '正在取消喜欢…' : '正在添加喜欢…' });
   }
   function playerQueueSheetHtml() {
@@ -3770,12 +3961,13 @@
     const rows = filteredLikes();
     const allSel = rows.length > 0 && rows.every(function (r) { return ui.selected.has(r.key); });
     if (btn) btn.textContent = allSel ? '取消全选' : '全选当前';
-    if (ui.query.trim()) metaText.textContent = '找到 ' + rows.length + ' 首歌曲';
-    else if (ui.filter === 'unclassified') metaText.textContent = '未分类 ' + rows.length + ' 首 · 点击歌曲可单独改分类';
-    else if (ui.filter === 'pending') metaText.textContent = '待复核 ' + rows.length + ' 首';
+    const selNote = ui.selected.size ? ' · 已选 ' + ui.selected.size + ' 首' : '';
+    if (ui.query.trim()) metaText.textContent = '找到 ' + rows.length + ' 首歌曲' + selNote;
+    else if (ui.filter === 'unclassified') metaText.textContent = '未分类 ' + rows.length + ' 首 · 点右侧三个点多选后可改分类';
+    else if (ui.filter === 'pending') metaText.textContent = '待复核 ' + rows.length + ' 首' + selNote;
     else {
       const invalidShown = rows.filter(playlistAddBlockedSong).length;
-      metaText.textContent = '全部 ' + rows.length + ' 首' + (invalidShown ? '（含失效 ' + invalidShown + ' 首）' : '') + ' · 已选 ' + ui.selected.size + ' 首';
+      metaText.textContent = '全部 ' + rows.length + ' 首' + (invalidShown ? '（含失效 ' + invalidShown + ' 首）' : '') + selNote;
     }
   }
   function toggleSelect(key) {
@@ -3785,8 +3977,12 @@
     document.querySelectorAll('.song-row').forEach(function (el) { if (el.dataset.rowKey === key) rowEl = el; });
     if (rowEl) {
       rowEl.classList.toggle('selected', checked);
-      const cb = rowEl.querySelector('.check');
-      if (cb) cb.setAttribute('aria-checked', checked ? 'true' : 'false');
+      const btn = rowEl.querySelector('.row-more');
+      if (btn) {
+        btn.classList.toggle('active', checked);
+        btn.setAttribute('aria-pressed', checked ? 'true' : 'false');
+        btn.setAttribute('aria-label', (checked ? '取消选择' : '更多与多选') + '：' + ((rowEl.querySelector('.song-title') || {}).textContent || '歌曲'));
+      }
     }
     updateLikesMetaCounts();
     renderSelectionBar();
@@ -5755,7 +5951,7 @@
       ['分类与筛选', '按流派 / 歌手 / 年份筛选歌曲；可切换全部 / 未分类 / 待复核，并随时修改分类。'],
       ['方案与命名', '添加歌单方案并命名，选择新建歌单、追加到已有歌单或跳过。'],
       ['预览与同步', '确认命中与待新增数量后开始写入；写入中可查看进度并随时停止。'],
-      ['核对与维护', '写完核对实际数量与差异；在「歌单」「喜欢」「分类」页继续管理。长按歌曲可多选，删除歌单前会自动导出 CSV 留档。点底部播放栏可展开全屏唱片机，支持歌词与播放队列。']
+      ['核对与维护', '写完核对实际数量与差异；在「歌单」「喜欢」「分类」页继续管理。点歌曲直接播放，点右侧图标加入播放列表，点三个点多选；删除歌单前会自动导出 CSV 留档。点底部播放栏展开全屏唱片机，左右滑动歌名可切上一首 / 下一首。']
     ];
     qs('#sheet-root').innerHTML = '<div class="sheet-backdrop" data-action="close-sheet"></div>' +
       '<div class="sheet sheet-tall help-sheet" role="dialog" aria-modal="true" aria-label="使用说明">' +
@@ -5768,7 +5964,8 @@
       '<div class="help-tip">提示：登录凭证、分类结果和歌单数据只保存在本机；右上角太阳 / 月亮按钮可切换深浅色，也可跟随系统自动切换。</div>' +
       '<div class="help-gallery">' +
       '<figure class="help-figure"><img src="help/android-home.png" alt="开始整理界面"><figcaption>开始整理：账号概览与六步向导</figcaption></figure>' +
-      '<figure class="help-figure"><img src="help/android-likes.png" alt="喜欢管理界面"><figcaption>喜欢管理：筛选歌曲、长按多选</figcaption></figure>' +
+      '<figure class="help-figure"><img src="help/android-likes.png" alt="喜欢管理界面"><figcaption>喜欢管理：点歌曲播放、点三个点多选</figcaption></figure>' +
+      '<figure class="help-figure wide"><img src="help/android-playlist.png" alt="歌单歌曲界面"><figcaption>歌单歌曲：整行点歌播放，右侧加入播放列表与多选</figcaption></figure>' +
       '</div>' +
       '<div class="help-note">平台接口调整或触发风控时，登录 / 同步可能失败，失败原因会显示在提示或任务日志里；VIP、付费或下架歌曲可能无法在线播放。</div>' +
       '</div>' +
@@ -7176,10 +7373,16 @@
       case 'playlist-add-clear-filters': playlistAddClearFilters(); break;
       case 'playlist-play-all': playPlaylistAll(); break;
       case 'playlist-track-play': playPlaylistTrack(el.dataset.songId); break;
+      case 'playlist-queue-add': playlistQueueAdd(el.dataset.songId); break;
+      case 'likes-track-play': playLikesTrack(el.dataset.key); break;
+      case 'likes-queue-add': likesQueueAdd(el.dataset.key); break;
       case 'player-toggle': togglePlayer(); break;
       case 'player-prev': playerPrev(); break;
       case 'player-next': playerNext(true); break;
-      case 'player-expand': openFullPlayer(); break;
+      case 'player-expand':
+        if (Date.now() < miniSwipeGuardUntil) return;
+        openFullPlayer();
+        break;
       case 'player-collapse': closeFullPlayer(); break;
       case 'player-like': toggleCurrentLike(); break;
       case 'player-shuffle': togglePlayerShuffle(); break;
