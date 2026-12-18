@@ -203,17 +203,18 @@ public class NeteaseClient {
         return hasSession() && prefs.getBoolean("vip", false);
     }
 
+    /** 资料兜底判断：只看明确的会员标志，不用 redVipLevel / vipLevel 这类成长等级。 */
     private static boolean isVipObject(JSONObject o) {
         if (o == null) return false;
         try {
-            if (o.optInt("vipType", 0) > 0 || o.optInt("redVipLevel", 0) > 0 || o.optInt("vipLevel", 0) > 0) return true;
+            if (o.optInt("vipType", 0) > 0 || o.optInt("vip_type", 0) > 0) return true;
             String[] keys = {"vip", "isVip", "is_vip", "isVIP"};
             for (String k : keys) {
                 Object v = o.opt(k);
                 if (v instanceof Boolean && ((Boolean) v).booleanValue()) return true;
-                if (v instanceof Number && ((Number) v).intValue() > 0) return true;
+                if (v instanceof Number && ((Number) v).doubleValue() > 0d) return true;
                 if (v instanceof String) {
-                    String sv = ((String) v).trim().toLowerCase();
+                    String sv = ((String) v).trim().toLowerCase(Locale.US);
                     if ("true".equals(sv) || "1".equals(sv)) return true;
                 }
             }
@@ -221,12 +222,53 @@ public class NeteaseClient {
         return false;
     }
 
+    /**
+     * 专用会员接口：/weapi/music-vip-membership/client/vip/info（传入 userId）。
+     * 返回 true/false 为已知状态，null 表示网络错误/风控/响应缺字段（保留上次状态）。
+     */
+    private Boolean fetchVipStatus(String uid, boolean loginPhase) {
+        if (uid == null || uid.trim().isEmpty()) return null;
+        try {
+            JSONObject payload = new JSONObject();
+            payload.put("userId", uid.trim());
+            JSONObject root = loginPhase
+                    ? loginPost("/api/music-vip-membership/client/vip/info", payload)
+                    : post("/api/music-vip-membership/client/vip/info", payload);
+            return VipStatusParser.parseNeteaseVip(root, System.currentTimeMillis());
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    /**
+     * 账号资料已经拿到后决定会员状态：
+     * 1) 专用 VIP 接口给出明确结果 → 采用；
+     * 2) 专用接口暂时失败且仍是同一账号 → 保留本地上次状态；
+     * 3) 新账号且专用接口失败 → 才用资料里的明确会员标志兜底。
+     */
+    private boolean resolveVipAfterAccount(String uid, JSONObject prof, JSONObject acc, boolean loginPhase) {
+        Boolean fromInfo = fetchVipStatus(uid, loginPhase);
+        if (fromInfo != null) return fromInfo.booleanValue();
+        String savedUid = prefs.getString("userId", "");
+        if (uid != null && !uid.isEmpty() && uid.equals(savedUid)) {
+            return prefs.getBoolean("vip", false);
+        }
+        return isVipObject(prof) || isVipObject(acc);
+    }
+
     /** 后台刷新账号会员状态：返回 true/false 为已知状态，null 表示本次未拿到。 */
     public Boolean refreshVip() {
         if (!hasSession()) return Boolean.FALSE;
         try {
-            JSONObject a = account();
-            return Boolean.valueOf(a.optBoolean("vip", false));
+            JSONObject data = post("/api/nuser/account/get", new JSONObject());
+            JSONObject acc = data.optJSONObject("account");
+            JSONObject prof = data.optJSONObject("profile");
+            String uid = str(acc, "id");
+            if (uid.isEmpty()) uid = str(prof, "userId");
+            if (uid.isEmpty()) return null;
+            Boolean vip = fetchVipStatus(uid, false);
+            if (vip != null) prefs.edit().putBoolean("vip", vip.booleanValue()).apply();
+            return vip;
         } catch (Exception e) {
             return null;
         }
@@ -463,7 +505,7 @@ public class NeteaseClient {
                 String nick = str(prof, "nickname");
                 if (nick.isEmpty()) nick = str(acc, "userName");
                 if (nick.isEmpty()) nick = "网易云用户";
-                boolean vip = isVipObject(prof) || isVipObject(acc);
+                boolean vip = resolveVipAfterAccount(uid, prof, acc, false);
                 saveAccount(nick, uid, vip);
                 out.put("loggedIn", true);
                 out.put("userId", uid);
@@ -800,7 +842,7 @@ public class NeteaseClient {
                 String nick = str(prof, "nickname");
                 if (nick.isEmpty()) nick = str(acc, "userName");
                 if (nick.isEmpty()) nick = "网易云用户";
-                boolean vip = isVipObject(prof) || isVipObject(acc);
+                boolean vip = resolveVipAfterAccount(uid, prof, acc, true);
                 saveAccount(nick, uid, vip);
                 out.put("loggedIn", true);
                 out.put("userId", uid);
@@ -817,6 +859,7 @@ public class NeteaseClient {
                 out.put("loggedIn", hasSession());
                 out.put("userId", "");
                 out.put("nickname", hasSession() ? "网易云用户" : "");
+                out.put("vip", isVip());
             } catch (Exception ignored) {}
         }
         return out;
@@ -1861,33 +1904,73 @@ public class NeteaseClient {
     }
 
     public JSONObject getPlaybackUrl(String songId) throws NeteaseException {
+        return getPlaybackUrl(songId, "standard");
+    }
+
+    public JSONObject getPlaybackUrl(String songId, String quality) throws NeteaseException {
         try {
             if (!hasSession()) throw new NeteaseException("还没有登录网易云音乐，请先扫码登录", true);
             String sid = songId == null ? "" : songId.trim();
             if (!isDigits(sid)) return playFail("missing_id", "这首歌缺少有效的网易云歌曲 ID，无法播放", false);
             long id = Long.parseLong(sid);
 
-            JSONObject params = new JSONObject();
-            params.put("ids", new JSONArray().put(id));
-            params.put("level", "standard");
-            params.put("encodeType", "mp3");
-            JSONObject data = post("/api/song/enhance/player/url/v1", params);
-            if (data.optInt("code", 0) == 200) {
+            String requested = normalizeQuality(quality);
+            String[][] candidates;
+            if ("sq".equals(requested)) {
+                candidates = new String[][]{{"SQ", "lossless", "flac"}, {"HQ", "exhigh", "mp3"}, {"标准", "standard", "mp3"}};
+            } else if ("hq".equals(requested)) {
+                candidates = new String[][]{{"HQ", "exhigh", "mp3"}, {"HQ", "higher", "mp3"}, {"标准", "standard", "mp3"}};
+            } else {
+                candidates = new String[][]{{"标准", "standard", "mp3"}};
+            }
+            NeteaseException lastError = null;
+            for (String[] cand : candidates) {
+                String label = cand[0];
+                String level = cand[1];
+                String enc = cand[2];
+                JSONObject params = new JSONObject();
+                params.put("ids", new JSONArray().put(id));
+                params.put("level", level);
+                params.put("encodeType", enc);
+                JSONObject data;
+                try {
+                    data = post("/api/song/enhance/player/url/v1", params);
+                } catch (NeteaseException e) {
+                    if (e.risk) throw e;
+                    lastError = e;
+                    continue;
+                }
+                if (data == null || data.optInt("code", 0) != 200) continue;
                 JSONArray arr = data.optJSONArray("data");
                 JSONObject item = arr != null && arr.length() > 0 ? arr.optJSONObject(0) : null;
                 String url = item == null ? "" : str(item, "url");
-                if (!url.isEmpty()) {
-                    if (url.startsWith("http://")) url = "https://" + url.substring(7);
-                    Object ft = item.opt("freeTrialInfo");
-                    boolean trial = ft != null && ft != JSONObject.NULL && !(ft instanceof String && ((String) ft).isEmpty());
-                    JSONObject out = new JSONObject();
-                    out.put("ok", true);
-                    out.put("url", url);
-                    out.put("trial", trial);
-                    out.put("quality", "标准");
-                    out.put("message", trial ? "当前账号无会员，仅播放试听片段" : "");
-                    return out;
+                if (url.isEmpty()) continue;
+                if (url.startsWith("http://")) url = "https://" + url.substring(7);
+                Object ft = item.opt("freeTrialInfo");
+                boolean trial = ft != null && ft != JSONObject.NULL && !(ft instanceof String && ((String) ft).isEmpty());
+                String actualLevel = str(item, "level").trim().toLowerCase();
+                String actualLabel = label;
+                String actualKey = "SQ".equals(label) ? "sq" : ("HQ".equals(label) ? "hq" : "standard");
+                if ("lossless".equals(actualLevel) || "hires".equals(actualLevel) || "jymaster".equals(actualLevel)) {
+                    actualLabel = "SQ";
+                    actualKey = "sq";
+                } else if ("exhigh".equals(actualLevel) || "higher".equals(actualLevel) || "jyeffect".equals(actualLevel) || "sky".equals(actualLevel)) {
+                    actualLabel = "HQ";
+                    actualKey = "hq";
+                } else if ("standard".equals(actualLevel)) {
+                    actualLabel = "标准";
+                    actualKey = "standard";
                 }
+                JSONObject out = new JSONObject();
+                out.put("ok", true);
+                out.put("url", url);
+                out.put("trial", trial);
+                out.put("quality", actualLabel);
+                out.put("qualityLevel", actualKey);
+                out.put("requestedQuality", requested);
+                out.put("encodeType", str(item, "type"));
+                out.put("message", trial ? "当前账号无会员，仅播放试听片段" : "");
+                return out;
             }
 
             // 拿不到地址时核对歌曲详情与权益，区分「无版权/下架」和「有版权但无会员」
@@ -1924,13 +2007,25 @@ public class NeteaseClient {
 
             if (fee == 1 || fee == 4) return playFail("vip", "网易云音乐有版权，但当前账号无会员，需会员播放", false);
             if (st < 0) return playFail("no_copyright", "网易云音乐无版权或已下架，暂时无法播放", false);
-            if (!found) return playFail("no_copyright", "网易云音乐无版权或已下架，暂时无法播放", false);
+            if (!found) {
+                if (lastError != null) {
+                    throw new NeteaseException("获取网易云播放地址失败：" + (lastError.getMessage() == null ? "请检查网络后重试" : lastError.getMessage()));
+                }
+                return playFail("no_copyright", "网易云音乐无版权或已下架，暂时无法播放", false);
+            }
             return playFail("no_copyright", "网易云音乐无版权或受地区限制，暂时无法播放", false);
         } catch (NeteaseException e) {
             throw e;
         } catch (Exception e) {
             throw new NeteaseException("获取网易云播放地址失败：" + (e.getMessage() == null ? "请检查网络后重试" : e.getMessage()));
         }
+    }
+
+    private static String normalizeQuality(String quality) {
+        String q = quality == null ? "" : quality.trim().toLowerCase();
+        if ("sq".equals(q) || "lossless".equals(q) || "flac".equals(q) || "hires".equals(q)) return "sq";
+        if ("hq".equals(q) || "high".equals(q) || "exhigh".equals(q) || "higher".equals(q) || "320".equals(q) || "320k".equals(q)) return "hq";
+        return "standard";
     }
 
     /** 通用操作入口：由 MainActivity.neteaseAction 调用。 */

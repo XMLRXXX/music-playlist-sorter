@@ -2,7 +2,7 @@
 (function () {
   'use strict';
 
-  const APP_VERSION = '0.5.17';
+  const APP_VERSION = '0.5.18';
   const STORAGE_KEY = 'musicsorter_android_v1';
   const AUTO_CLASSIFY_VERSION = 8;
   const UNCLS_BIG = '其他 / 未分类';
@@ -131,10 +131,18 @@
   function updateVipRule() {
     const el = qs('#vip-rule');
     if (!el) return;
+    const logged = isLoggedIn();
     const vip = accountHasVip();
     el.classList.toggle('is-vip', vip);
     el.dataset.vip = vip ? '1' : '0';
-    el.setAttribute('aria-label', vip ? 'VIP 会员说明' : 'VIP 说明');
+    el.setAttribute('aria-state', !logged ? 'guest' : (vip ? 'vip' : 'free'));
+    const text = el.querySelector('.vip-text');
+    if (text) {
+      text.textContent = !logged
+        ? '未登录：会员完整播放，非会员仅可试听。'
+        : (vip ? '当前账号：会员，可完整播放会员歌曲' : '当前账号：非会员，仅可试听会员歌曲');
+    }
+    el.setAttribute('aria-label', !logged ? 'VIP 说明（未登录）' : (vip ? 'VIP 会员说明（当前账号已开通会员）' : 'VIP 说明（当前账号未开通会员）'));
   }
   function refreshVipRule() {
     updateVipRule();
@@ -149,7 +157,9 @@
     }
     updateVipRule();
   }
+  let lastVipRefreshAt = 0;
   function requestVipRefresh() {
+    lastVipRefreshAt = Date.now();
     if (!bridge || typeof bridge.refreshVipStatus !== 'function') return;
     try { bridge.refreshVipStatus(); } catch (e) {}
   }
@@ -299,6 +309,7 @@
     window.scrollTo(0, 0);
     showToast('已切换到' + pn());
     haptic();
+    requestVipRefresh();
   }
 
   // ── 示例数据（与桌面端词库保持一致）────────────────────
@@ -352,6 +363,7 @@
       playlists: demoPlaylists(),
       mapping: demoMapping(),
       themePref: 'system',
+      qualityPref: 'standard',
       dynamicColor: false,
       lastPlan: null,
       netease: { loggedIn: false, nickname: '', userId: '', lastSyncAt: 0, vip: false },
@@ -371,6 +383,23 @@
       'qq:local': emptyProfileSlice()
     };
     return base;
+  }
+
+  // ── 音质偏好（标准 / HQ / SQ） ─────────────────────────
+  const QUALITY_LABELS = { standard: '标准', hq: 'HQ', sq: 'SQ' };
+  const QUALITY_OPTIONS = [
+    { key: 'sq', name: 'SQ', desc: '无损品质', sub: '优先 FLAC，细节更丰富；不支持时自动降级' },
+    { key: 'hq', name: 'HQ', desc: '高品质', sub: '320k，细节与流量均衡；不支持时自动降级' },
+    { key: 'standard', name: '标准', desc: '标准品质', sub: '128k，省流量更稳定' }
+  ];
+  function normalizeQuality(q) {
+    const s = String(q || '').trim().toLowerCase();
+    if (s === 'sq' || s === 'lossless' || s === 'flac' || s === 'hires') return 'sq';
+    if (s === 'hq' || s === 'high' || s === 'exhigh' || s === 'higher' || s === '320' || s === '320k') return 'hq';
+    return 'standard';
+  }
+  function qualityPref() {
+    return normalizeQuality(typeof state !== 'undefined' && state ? state.qualityPref : 'standard');
   }
 
   // ── 状态与存储 ─────────────────────────────────────────
@@ -596,6 +625,7 @@
         playlists: state.playlists,
         mapping: state.mapping,
         themePref: state.themePref,
+        qualityPref: normalizeQuality(state.qualityPref),
         dynamicColor: state.dynamicColor,
         lastPlan: state.lastPlan,
         netease: state.netease || { loggedIn: false, nickname: '', userId: '', lastSyncAt: 0, vip: false },
@@ -802,6 +832,7 @@
             playlists: chosen.playlists,
             mapping: chosen.mapping,
             themePref: legacyTheme ? 'system' : savedPref,
+            qualityPref: normalizeQuality(data.qualityPref),
             dynamicColor: !!data.dynamicColor,
             lastPlan: chosen.lastPlan,
             netease: neteaseMeta,
@@ -1775,7 +1806,8 @@
     const q = String(ui.playlistDetailQuery || '').trim();
     const selCount = (ui.playlistTrackSel || new Set()).size;
     const shown = playlistDetailFilteredTracks().length;
-    return (q ? '找到 ' + shown + ' 首（共 ' + count + ' 首）' : '共 ' + count + ' 首') + (editable && selCount ? ' · 已选 ' + selCount + ' 首' : '');
+    const hint = editable && tracks.length ? ' · 右侧三个点多选' : '';
+    return (q ? '找到 ' + shown + ' 首（共 ' + count + ' 首）' : '共 ' + count + ' 首') + hint + (editable && selCount ? ' · 已选 ' + selCount + ' 首' : '');
   }
   function playlistDetailTracksHtml() {
     const pl = currentPlaylist();
@@ -1827,8 +1859,7 @@
         '<div class="list-meta"><span class="list-meta-text">' + esc(playlistDetailMetaText()) + '</span>' +
         (editable ? '<button class="text-btn" type="button" data-action="playlist-select-all">' + (allVisSel ? '取消全选' : '全选当前') + '</button>' : '') +
         '</div>' +
-        '<div id="pl-detail-tracks">' + playlistDetailTracksHtml() + '</div>' +
-        '<div class="settings-footer">点歌曲直接播放，右侧图标加入播放列表' + (editable ? '，三个点多选' : '') + '。</div>';
+        '<div id="pl-detail-tracks">' + playlistDetailTracksHtml() + '</div>';
     }
     return '<div class="page pl-detail-page">' +
       '<div class="pl-detail-top"><button class="icon-btn" type="button" data-action="playlist-back" aria-label="返回歌单列表">' + icon('chevron-left') + '</button><div class="pl-detail-crumb">歌单管理</div></div>' +
@@ -1955,7 +1986,9 @@
     duration: 0, currentTime: 0, seeking: false, requestSeq: 0, refreshRetried: false,
     fullOpen: false, closeTimer: 0, meta: null, metaRequestId: '', lyrics: [], lyricIndex: -2,
     shuffle: false, shufflePool: [], history: [], coverFailedKey: '',
-    fpPage: 2, lyricRenderedIndex: -99, lyricUserScrollUntil: 0, paletteKey: '', paletteReq: ''
+    fpPage: 2, lyricRenderedIndex: -99, lyricUserScrollUntil: 0, paletteKey: '', paletteReq: '',
+    actualQuality: '', qualityLabel: '', requestedQuality: 'standard',
+    pendingQualitySwitch: false, pendingResumeTime: 0, pendingResumePlay: false
   };
   const trackMetaCache = {};
   let metaRequestSeq = 0;
@@ -2111,6 +2144,8 @@
     player.shufflePool = []; player.history = []; player.coverFailedKey = '';
     player.shuffle = false; player.dirtyAfterClose = false;
     player.fpPage = 2; player.lyricRenderedIndex = -99; player.lyricUserScrollUntil = 0; player.paletteKey = ''; player.paletteReq = '';
+    player.actualQuality = ''; player.qualityLabel = ''; player.requestedQuality = 'standard';
+    player.pendingQualitySwitch = false; player.pendingResumeTime = 0; player.pendingResumePlay = false;
     if (player.closeTimer) { clearTimeout(player.closeTimer); player.closeTimer = 0; }
     player.fullOpen = false;
     document.body.classList.remove('fp-open');
@@ -2378,6 +2413,11 @@
     }
     const trial = qs('#fp-trial-chip');
     if (trial) trial.classList.toggle('hidden', !player.trial);
+    const qChip = qs('#fp-quality-chip');
+    if (qChip) {
+      qChip.innerHTML = '<span>音质 ' + esc(currentQualityLabel()) + '</span>' + icon('chevron-down');
+      qChip.setAttribute('aria-label', '音质选择，当前' + currentQualityLabel());
+    }
     const qIdx = qs('.fp-q-row.current .fp-q-idx');
     if (qIdx) {
       qIdx.innerHTML = player.loading ? spinnerHTML('tiny on-brand') : icon(player.playing ? 'pause' : 'play');
@@ -2413,6 +2453,10 @@
       player.lyricRenderedIndex = -99;
       updateFullPlayerLyric(true);
     }
+  }
+  function currentQualityLabel() {
+    if (player.actualQuality) return QUALITY_LABELS[normalizeQuality(player.actualQuality)] || player.qualityLabel || '标准';
+    return QUALITY_LABELS[qualityPref()];
   }
   function fullPlayerHtml() {
     const cur = player.current;
@@ -2489,6 +2533,7 @@
                 '</div>' +
                 '<div class="fp-chips">' +
                   '<span class="fp-chip fp-chip-brand">' + esc(platformLabel) + '</span>' +
+                  '<button class="fp-chip-quality" id="fp-quality-chip" type="button" data-action="open-quality-sheet" aria-label="音质选择，当前' + attr(currentQualityLabel()) + '"><span>音质 ' + esc(currentQualityLabel()) + '</span>' + icon('chevron-down') + '</button>' +
                   '<span class="fp-chip fp-chip-album' + (album ? '' : ' hidden') + '" id="fp-album-chip">' + esc(album) + '</span>' +
                   '<span class="fp-chip fp-chip-trial' + (player.trial ? '' : ' hidden') + '" id="fp-trial-chip">试听片段</span>' +
                   (player.error ? '<span class="fp-chip fp-chip-error">' + esc(player.error) + '</span>' : '') +
@@ -2726,12 +2771,14 @@
       window.__onPlayUrl({ requestId: String(seq), ok: false, reason: 'unsupported', message: '当前环境不支持应用内播放，请在最新版安卓 App 中使用', retryable: false });
       return;
     }
+    player.requestedQuality = qualityPref();
     const payload = {
       requestId: String(seq),
       platform: state.activePlatform === 'qq' ? 'qq' : 'netease',
       songId: track.songId,
       mid: track.mid || '',
-      songType: Number(track.songType || 0)
+      songType: Number(track.songType || 0),
+      quality: qualityPref()
     };
     try {
       bridge.getPlayUrl(JSON.stringify(payload));
@@ -2759,6 +2806,8 @@
     player.seeking = false;
     player.refreshRetried = false;
     player.lyricIndex = -2;
+    player.actualQuality = ''; player.qualityLabel = '';
+    player.pendingQualitySwitch = false; player.pendingResumeTime = 0; player.pendingResumePlay = false;
     startTrackMeta(player.current);
     requestPlayerUrl(index);
     if (player.fullOpen) renderFullPlayer();
@@ -3097,6 +3146,58 @@
       if (curRow && curRow.scrollIntoView) { try { curRow.scrollIntoView({ block: 'center' }); } catch (e) {} }
     }, 30);
   }
+  function qualitySheetHtml() {
+    const pref = qualityPref();
+    const cur = player.current;
+    let sub = '选择后优先使用，音质偏好会记住';
+    if (cur) {
+      sub = '当前歌曲：' + String(cur.title || '未知歌曲');
+      if (player.actualQuality) sub += ' · 实际 ' + currentQualityLabel();
+    }
+    const rows = QUALITY_OPTIONS.map(function (o) {
+      const on = o.key === pref;
+      return '<button class="quality-option' + (on ? ' selected' : '') + '" type="button" data-action="select-quality" data-quality="' + o.key + '" aria-pressed="' + (on ? 'true' : 'false') + '">' +
+        '<span class="quality-radio">' + (on ? icon('check') : '') + '</span>' +
+        '<span class="quality-main"><span class="quality-head"><span class="quality-name">' + esc(o.name) + '</span><span class="quality-desc">' + esc(o.desc) + '</span></span>' +
+        '<span class="quality-sub">' + esc(o.sub) + '</span></span>' +
+      '</button>';
+    }).join('');
+    return '<div class="sheet-backdrop" data-action="close-sheet"></div><div class="sheet quality-sheet" role="dialog" aria-modal="true" aria-label="音质选择">' +
+      '<div class="sheet-handle"></div>' +
+      '<div class="sheet-head"><div><div class="sheet-title">音质选择</div><div class="sheet-sub">' + esc(sub) + '</div></div>' +
+      '<button class="sheet-close" type="button" data-action="close-sheet" aria-label="关闭">' + icon('x') + '</button></div>' +
+      '<div class="sheet-scroll"><div class="quality-list">' + rows + '</div>' +
+      '<div class="quality-note">实际档位取决于歌曲与会员，不支持时会自动降级。</div></div>' +
+    '</div>';
+  }
+  function openQualitySheet() {
+    if (!player.current) { showToast('先播放一首歌再选择音质'); return; }
+    ui.sheet = 'quality';
+    qs('#sheet-root').innerHTML = qualitySheetHtml();
+    syncBodyLock();
+    haptic();
+  }
+  function selectPlayerQuality(q) {
+    q = normalizeQuality(q);
+    const prev = qualityPref();
+    closeSheet();
+    if (q === prev) return;
+    state.qualityPref = q;
+    saveState();
+    haptic();
+    if (!player.current) {
+      if (player.fullOpen) renderFullPlayer();
+      showToast('音质已设为 ' + QUALITY_LABELS[q]);
+      return;
+    }
+    const a = getAudio();
+    const hadUrl = !!player.hasUrl;
+    player.pendingResumeTime = hadUrl && a ? (Number(a.currentTime) || player.currentTime || 0) : 0;
+    player.pendingResumePlay = hadUrl ? !!player.playing : true;
+    player.pendingQualitySwitch = true;
+    player.actualQuality = ''; player.qualityLabel = '';
+    requestPlayerUrl(player.index);
+  }
   window.__onPlayUrl = function (raw) {
     let res = null;
     try { res = typeof raw === 'string' ? JSON.parse(raw) : raw; } catch (e) {}
@@ -3109,6 +3210,7 @@
       player.playing = false;
       player.hasUrl = false;
       player.error = res.message || '无法播放这首歌';
+      player.pendingQualitySwitch = false; player.pendingResumeTime = 0; player.pendingResumePlay = false;
       renderPlayer();
       updateTrackPlayButtons();
       if (player.fullOpen) renderFullPlayer();
@@ -3120,11 +3222,32 @@
     player.trial = !!res.trial;
     if (player.trial) setAccountVip(vipPlat, false, true);
     else if (res.vipRequired === true) setAccountVip(vipPlat, true, true);
+    const requestedQ = normalizeQuality(res.requestedQuality || player.requestedQuality || qualityPref());
+    const actualQ = normalizeQuality(res.qualityLevel || res.quality || requestedQ);
+    const actualLabel = String(res.quality || QUALITY_LABELS[actualQ] || '标准');
+    player.actualQuality = actualQ;
+    player.qualityLabel = actualLabel;
+    const wasQualitySwitch = !!player.pendingQualitySwitch;
+    const resumeAt = Number(player.pendingResumeTime || 0);
+    const shouldPlay = wasQualitySwitch ? !!player.pendingResumePlay : true;
+    player.pendingQualitySwitch = false; player.pendingResumeTime = 0; player.pendingResumePlay = false;
     const a = getAudio();
     if (!a) return;
     player.hasUrl = true;
-    player.currentTime = 0;
+    player.currentTime = resumeAt > 0.3 ? resumeAt : 0;
     player.duration = 0;
+    if (resumeAt > 0.3) {
+      const onMeta = function () {
+        a.removeEventListener('loadedmetadata', onMeta);
+        try {
+          const dur = isFinite(a.duration) && a.duration > 0 ? a.duration : resumeAt;
+          a.currentTime = Math.min(resumeAt, Math.max(0, dur - 0.5));
+        } catch (e) {}
+        player.currentTime = resumeAt;
+        updatePlayerProgressDom();
+      };
+      a.addEventListener('loadedmetadata', onMeta);
+    }
     try {
       a.src = String(res.url || '');
       a.load();
@@ -3134,7 +3257,17 @@
       return;
     }
     if (res.message) showToast(String(res.message));
+    else if (wasQualitySwitch && requestedQ !== actualQ) showToast('当前歌曲没有可用的 ' + QUALITY_LABELS[requestedQ] + ' 音质，已按 ' + actualLabel + ' 播放');
+    else if (wasQualitySwitch) showToast('已切换为 ' + actualLabel + ' 音质');
     const seq = player.requestSeq;
+    if (!shouldPlay) {
+      player.loading = false;
+      player.playing = false;
+      renderPlayer();
+      updateTrackPlayButtons();
+      if (player.fullOpen) syncFullPlayerState();
+      return;
+    }
     const p = a.play();
     if (p && p.catch) p.catch(function (err) {
       if (String(seq) !== String(player.requestSeq)) return;
@@ -7879,6 +8012,8 @@
         break;
       }
       case 'player-queue': openPlayerQueueSheet(); break;
+      case 'open-quality-sheet': openQualitySheet(); break;
+      case 'select-quality': selectPlayerQuality(el.dataset.quality); break;
       case 'player-queue-pick': {
         const idx = parseInt(el.dataset.index, 10);
         const same = idx === player.index;
@@ -8242,7 +8377,11 @@
       } catch (e) {}
     }
     document.addEventListener('visibilitychange', function () {
-      if (!document.hidden) window.__systemThemeChanged();
+      if (!document.hidden) {
+        window.__systemThemeChanged();
+        // 用户可能在别的 App 刚开/续了会员，回到前台 30 秒以上的首次可见时重新核对。
+        if (Date.now() - lastVipRefreshAt > 30000) requestVipRefresh();
+      }
     });
     render();
     requestAnimationFrame(function () {

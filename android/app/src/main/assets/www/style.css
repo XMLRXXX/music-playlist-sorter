@@ -1998,7 +1998,7 @@ html[data-theme="dark"] .fp-arm-head { background: linear-gradient(180deg, #E6EC
 }
 .fp-chips {
   display: flex; align-items: center; gap: 6px;
-  margin-top: 8px; min-width: 0; overflow: hidden;
+  margin-top: 8px; min-width: 0; overflow: visible;
 }
 .fp-chip {
   flex: 0 1 auto; min-width: 0; max-width: 46%;
@@ -2015,6 +2015,22 @@ html[data-theme="dark"] .fp-arm-head { background: linear-gradient(180deg, #E6EC
 html[data-theme="dark"] .fp-chip-trial { color: #FFC56B; }
 .fp-chip-error { flex: 0 1 auto; color: #C9302C; background: var(--red-soft); border-color: transparent; }
 html[data-theme="dark"] .fp-chip-error { color: #FF8A84; }
+.fp-chip-quality {
+  position: relative; flex: none; display: inline-flex; align-items: center; gap: 2px;
+  height: 32px; padding: 0 10px; border-radius: 999px;
+  font-size: 11.5px; font-weight: 750; line-height: 1; white-space: nowrap;
+  color: var(--fp-accent);
+  background: hsla(var(--fp-h1), 85%, 60%, 0.14);
+  border: 1px solid hsla(var(--fp-h1), 76%, 56%, 0.30);
+  box-shadow: inset 0 1px 0 rgba(255,255,255,0.32), 0 2px 8px rgba(20, 40, 80, 0.06);
+  backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px);
+  transition: transform 0.14s ease, background-color 0.18s ease;
+  -webkit-tap-highlight-color: transparent;
+}
+.fp-chip-quality::after { content: ""; position: absolute; inset: -4px -2px; border-radius: 999px; }
+.fp-chip-quality svg { width: 12px; height: 12px; stroke-width: 2.5; opacity: 0.82; }
+.fp-chip-quality:active { transform: scale(0.95); background: hsla(var(--fp-h1), 85%, 60%, 0.22); }
+html[data-theme="dark"] .fp-chip-quality { background: hsla(var(--fp-h1), 88%, 65%, 0.18); border-color: hsla(var(--fp-h1), 86%, 68%, 0.36); }
 
 /* 歌词预览（单行，可点击进入歌词页） */
 .fp-lyric-preview {
@@ -2073,7 +2089,7 @@ html[data-theme="dark"] .fp-chip-error { color: #FF8A84; }
 .fp-seek:active::-webkit-slider-thumb { box-shadow: 0 2px 10px rgba(10,20,50,.3), 0 0 0 7px hsla(var(--fp-h1), 86%, 60%, 0.22); }
 .fp-seek:disabled { opacity: 0.45; }
 .fp-btns {
-  margin-top: 8px;
+  margin-top: 18px;
   display: grid; grid-template-columns: 1fr 54px 76px 54px 1fr;
   align-items: center; justify-items: center;
 }
@@ -2248,7 +2264,7 @@ html[data-theme="dark"] .fp-lyric-row.active { text-shadow: 0 0 24px hsla(var(--
   .fp-lyric-preview { height: 34px; margin-top: 5px; font-size: 13px; }
   .fp-progress-row { height: 36px; }
   .fp-play { width: 60px; height: 60px; }
-  .fp-btns { margin-top: 3px; }
+  .fp-btns { margin-top: 14px; }
   .fp-seek { height: 28px; }
   .fp-lyric-row { padding: 4px 2px; font-size: 15px; }
   .fp-lyric-row.active { font-size: 18px; }
@@ -2257,7 +2273,9 @@ html[data-theme="dark"] .fp-lyric-row.active { text-shadow: 0 0 24px hsla(var(--
   .fp-deck { width: min(56vw, 210px, 32vh); min-width: 132px; }
   .fp-player-page { padding-top: 10px; }
   .fp-info { margin-top: 12px; }
+  .fp-chip-quality { height: 30px; }
   .fp-lyric-preview { height: 30px; margin-top: 3px; }
+  .fp-btns { margin-top: 10px; }
   .fp-heart { width: 38px; height: 38px; }
   .fp-ctl { height: 40px; width: 40px; }
   .fp-play { width: 56px; height: 56px; }
@@ -3070,3 +3088,34 @@ html[data-theme="dark"] .fp-deck-glow {
   .fp-track { transition-duration: 0.01ms !important; }
 }
 
+
+
+/* ── v0.5.18：播放器音质选择弹层 ─────────────────────── */
+.quality-sheet { padding-bottom: calc(var(--safe-bottom) + 14px); }
+.quality-list { display: flex; flex-direction: column; gap: 8px; padding: 2px 0 10px; }
+.quality-option {
+  width: 100%; min-height: 64px; display: flex; align-items: center; gap: 12px;
+  padding: 12px 14px; border-radius: 16px; text-align: left;
+  color: var(--text);
+  background: var(--surface-2);
+  border: 1px solid transparent;
+  transition: background-color 0.16s ease, border-color 0.16s ease, transform 0.12s ease;
+  -webkit-tap-highlight-color: transparent;
+}
+.quality-option:active { transform: scale(0.99); background: var(--surface-3); }
+.quality-option.selected { background: var(--brand-softer); border-color: var(--brand-soft); }
+.quality-radio {
+  flex: none; width: 24px; height: 24px; border-radius: 50%;
+  display: grid; place-items: center;
+  border: 1.5px solid var(--border-strong, rgba(120, 130, 150, 0.45));
+  color: transparent; background: var(--surface);
+}
+.quality-option.selected .quality-radio { background: var(--brand); border-color: var(--brand); color: #FFFFFF; }
+.quality-radio svg { width: 13px; height: 13px; stroke-width: 2.8; }
+.quality-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+.quality-head { display: flex; align-items: baseline; gap: 7px; min-width: 0; }
+.quality-name { font-size: 15px; font-weight: 800; letter-spacing: -0.01em; color: var(--text); }
+.quality-option.selected .quality-name { color: var(--brand); }
+.quality-desc { font-size: 12px; font-weight: 650; color: var(--text-2); }
+.quality-sub { font-size: 11.5px; line-height: 1.4; color: var(--text-3); }
+.quality-note { padding: 4px 6px 2px; font-size: 11.5px; line-height: 1.55; color: var(--text-3); text-align: center; }

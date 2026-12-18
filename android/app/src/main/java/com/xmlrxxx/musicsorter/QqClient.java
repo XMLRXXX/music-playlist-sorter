@@ -173,57 +173,11 @@ public class QqClient {
         try { if (credFile.exists()) credFile.delete(); } catch (Exception ignored) {}
     }
 
-    private static Boolean vipBoolValue(Object v) {
-        if (v == null || v == JSONObject.NULL) return null;
-        if (v instanceof Boolean) return (Boolean) v;
-        if (v instanceof Number) return Boolean.valueOf(((Number) v).intValue() > 0);
-        if (v instanceof String) {
-            String sv = ((String) v).trim().toLowerCase();
-            if ("true".equals(sv) || "1".equals(sv)) return Boolean.TRUE;
-            if ("false".equals(sv) || "0".equals(sv)) return Boolean.FALSE;
-        }
-        return null;
-    }
-
-    private static boolean scanVipTrue(JSONObject o, int depth, boolean[] saw) {
-        if (o == null || depth > 2) return false;
-        String[] keys = {"vip", "isVip", "is_vip", "isVIP", "vipFlag", "vip_flag",
-                "green_vip_flag", "greenVipFlag", "isGreenVip", "is_green_vip",
-                "superVip", "isSuperVip", "super_vip_flag", "svip", "isSvip",
-                "huge_vip_flag", "hugeVipFlag", "vipType", "vip_type", "vipLevel", "redVipLevel"};
-        for (String k : keys) {
-            if (!o.has(k)) continue;
-            Object raw = o.opt(k);
-            if (raw instanceof JSONObject) {
-                if (scanVipTrue((JSONObject) raw, depth + 1, saw)) return true;
-                continue;
-            }
-            Boolean b = vipBoolValue(raw);
-            if (b != null) {
-                saw[0] = true;
-                if (b.booleanValue()) return true;
-            }
-        }
-        String[] nested = {"userInfo", "userinfo", "user_info", "vipInfo", "vipinfo", "vip_info", "account", "profile", "data"};
-        for (String k : nested) {
-            Object raw = o.opt(k);
-            if (raw instanceof JSONObject && scanVipTrue((JSONObject) raw, depth + 1, saw)) return true;
-        }
-        return false;
-    }
-
-    private static Boolean detectVipFlag(JSONObject o) {
-        if (o == null) return null;
-        boolean[] saw = {false};
-        if (scanVipTrue(o, 0, saw)) return Boolean.TRUE;
-        return saw[0] ? Boolean.FALSE : null;
-    }
-
     private static boolean isVipCredential(JSONObject c) {
         if (c == null) return false;
-        Boolean direct = vipBoolValue(c.opt("vip"));
-        if (direct != null) return direct.booleanValue();
-        Boolean detected = detectVipFlag(c);
+        Object direct = c.opt("vip");
+        if (direct instanceof Boolean) return ((Boolean) direct).booleanValue();
+        Boolean detected = VipStatusParser.parseQqLegacyVip(c);
         return detected != null && detected.booleanValue();
     }
 
@@ -231,18 +185,35 @@ public class QqClient {
         return isVipCredential(loadCredential());
     }
 
-    /** 后台刷新 QQ 音乐会员状态：true/false 为已知状态，null 表示本次未拿到。 */
+    private Boolean persistVipResult(JSONObject cred, Boolean v) {
+        if (cred == null || v == null) return v;
+        try {
+            cred.put("vip", v.booleanValue());
+            cred.put("vipCheckedAt", System.currentTimeMillis());
+            saveCredential(cred);
+        } catch (Exception ignored) {}
+        return v;
+    }
+
+    /**
+     * 后台刷新 QQ 音乐会员状态。
+     * 优先请求官方会员接口 VipLogin.VipLoginInter / vip_login_base，解析绿钻、豪华绿钻、超级会员、
+     * 付费音乐包等权益及其到期时间；接口不可用时再退到 GetUserInfo 的明确布尔字段。
+     * 返回 true/false 为已知状态，null 表示本次未拿到（调用方保留上次状态）。
+     */
     public Boolean refreshVip() {
         JSONObject cred = loadCredential();
         if (cred == null) return Boolean.FALSE;
+        long now = System.currentTimeMillis();
+        try {
+            CgiResp resp = cgi("VipLogin.VipLoginInter", "vip_login_base", new JSONObject(), null, cred, false);
+            Boolean v = VipStatusParser.parseQqVip(resp.data, now);
+            if (v != null) return persistVipResult(cred, v);
+        } catch (Exception ignored) {}
         try {
             CgiResp resp = cgi("music.UserInfo.userInfoServer", "GetUserInfo", new JSONObject(), null, cred, false);
-            Boolean v = detectVipFlag(resp.data);
-            if (v != null) {
-                cred.put("vip", v.booleanValue());
-                try { saveCredential(cred); } catch (IOException ignored) {}
-                return v;
-            }
+            Boolean v = VipStatusParser.parseQqLegacyVip(resp.data);
+            if (v != null) return persistVipResult(cred, v);
         } catch (Exception ignored) {}
         return null;
     }
@@ -666,7 +637,7 @@ public class QqClient {
             saved.put("encryptUin", s(resp.data, "encryptUin"));
             saved.put("loginType", toInt(resp.data.opt("loginType"), 2));
             saved.put("savedAt", System.currentTimeMillis());
-            Boolean loginVip = detectVipFlag(resp.data);
+            Boolean loginVip = VipStatusParser.parseQqLegacyVip(resp.data);
             saved.put("vip", loginVip != null && loginVip.booleanValue());
             saveCredential(saved);
             return getAccountJsonObject();
@@ -969,6 +940,10 @@ public class QqClient {
     }
 
     public JSONObject getPlaybackUrl(String songId, String mid, int songType) throws QqException {
+        return getPlaybackUrl(songId, mid, songType, "standard");
+    }
+
+    public JSONObject getPlaybackUrl(String songId, String mid, int songType, String quality) throws QqException {
         try {
             JSONObject cred = requireCredential();
             String sid = songId == null ? "" : songId.trim();
@@ -1016,54 +991,88 @@ public class QqClient {
             boolean paid = pay != null && (toInt(pay.opt("pay_play"), 0) > 0
                     || toInt(pay.opt("pay_month"), 0) > 0 || toInt(pay.opt("price_track"), 0) > 0);
 
-            String guid = deviceGuid();
-            String purl = "";
-            String filename = "";
-            int result = 0;
-            try {
-                JSONObject vp = new JSONObject();
-                vp.put("uin", s(cred, "musicid"));
-                vp.put("filename", new JSONArray().put("M500" + mediaMid + ".mp3"));
-                vp.put("guid", guid);
-                vp.put("songmid", new JSONArray().put(trackMid));
-                vp.put("songtype", new JSONArray().put(stype));
-                vp.put("ctx", 0);
-                CgiResp vr = cgi("music.vkey.GetVkey", "UrlGetVkey", vp, null, cred, false);
-                if (vr.data != null) {
-                    JSONArray mi = vr.data.optJSONArray("midurlinfo");
-                    if (mi != null && mi.length() > 0) {
-                        JSONObject info = mi.optJSONObject(0);
-                        if (info != null) {
-                            purl = s(info, "purl");
-                            result = toInt(info.opt("result"), 0);
-                            filename = s(info, "filename");
-                        }
-                    }
-                }
-            } catch (QqException e) {
-                if (e.expired) throw e;
-                return playFail("network", "获取 QQ 音乐播放地址失败：" + (e.getMessage() == null ? "请检查网络后重试" : e.getMessage()), true);
+            String requested = normalizeQuality(quality);
+            String[][] candidates;
+            if ("sq".equals(requested)) {
+                candidates = new String[][]{
+                        {"SQ", "sq", "F000", ".flac"},
+                        {"HQ", "hq", "M800", ".mp3"},
+                        {"标准", "standard", "M500", ".mp3"}
+                };
+            } else if ("hq".equals(requested)) {
+                candidates = new String[][]{
+                        {"HQ", "hq", "M800", ".mp3"},
+                        {"标准", "standard", "M500", ".mp3"}
+                };
+            } else {
+                candidates = new String[][]{{"标准", "standard", "M500", ".mp3"}};
             }
 
-            if (!purl.isEmpty()) {
-                String base = fetchCdnBase(cred, guid);
-                String url = purl.startsWith("http") ? httpsify(purl)
-                        : base + (purl.startsWith("/") ? purl.substring(1) : purl);
-                boolean trial = filename.toUpperCase().startsWith("RS02");
-                JSONObject out = new JSONObject();
-                out.put("ok", true);
-                out.put("url", httpsify(url));
-                out.put("trial", trial);
-                out.put("vipRequired", paid);
-                out.put("quality", "标准");
-                out.put("message", trial ? "当前账号无会员，仅播放试听片段" : "");
-                return out;
+            String guid = deviceGuid();
+            int lastResult = 0;
+            String lastErr = "";
+            for (String[] cand : candidates) {
+                String label = cand[0];
+                String level = cand[1];
+                String filename = cand[2] + mediaMid + cand[3];
+                String purl = "";
+                String returnedName = "";
+                int result = 0;
+                try {
+                    JSONObject vp = new JSONObject();
+                    vp.put("uin", s(cred, "musicid"));
+                    vp.put("filename", new JSONArray().put(filename));
+                    vp.put("guid", guid);
+                    vp.put("songmid", new JSONArray().put(trackMid));
+                    vp.put("songtype", new JSONArray().put(stype));
+                    vp.put("ctx", 0);
+                    CgiResp vr = cgi("music.vkey.GetVkey", "UrlGetVkey", vp, null, cred, false);
+                    if (vr.data != null) {
+                        JSONArray mi = vr.data.optJSONArray("midurlinfo");
+                        if (mi != null && mi.length() > 0) {
+                            JSONObject info = mi.optJSONObject(0);
+                            if (info != null) {
+                                purl = s(info, "purl");
+                                result = toInt(info.opt("result"), 0);
+                                returnedName = s(info, "filename");
+                            }
+                        }
+                    }
+                } catch (QqException e) {
+                    if (e.expired) throw e;
+                    lastErr = e.getMessage() == null ? "" : e.getMessage();
+                    lastResult = 0;
+                    continue;
+                }
+                if (!purl.isEmpty()) {
+                    String base = fetchCdnBase(cred, guid);
+                    String url = purl.startsWith("http") ? httpsify(purl)
+                            : base + (purl.startsWith("/") ? purl.substring(1) : purl);
+                    String checkName = returnedName.isEmpty() ? filename : returnedName;
+                    boolean trial = checkName.toUpperCase().startsWith("RS02");
+                    JSONObject out = new JSONObject();
+                    out.put("ok", true);
+                    out.put("url", httpsify(url));
+                    out.put("trial", trial);
+                    out.put("vipRequired", paid);
+                    out.put("quality", label);
+                    out.put("qualityLevel", level);
+                    out.put("requestedQuality", requested);
+                    out.put("message", trial ? "当前账号无会员，仅播放试听片段" : "");
+                    return out;
+                }
+                lastResult = result;
+                lastErr = "";
             }
-            if (result == 104013) return playFail("device", "QQ 音乐限制了当前设备播放这首歌，请稍后重试", true);
+
+            if (lastResult == 0 && !lastErr.isEmpty()) {
+                return playFail("network", "获取 QQ 音乐播放地址失败：" + lastErr, true);
+            }
+            if (lastResult == 104013) return playFail("device", "QQ 音乐限制了当前设备播放这首歌，请稍后重试", true);
             if (paid) return playFail("vip", "QQ 音乐有版权，但当前账号无会员，需会员播放", false);
-            if (result == 104004) return playFail("network", "QQ 音乐暂时没有返回播放地址（VKey 获取失败），请稍后重试", true);
+            if (lastResult == 104004) return playFail("network", "QQ 音乐暂时没有返回播放地址（VKey 获取失败），请稍后重试", true);
             if (track == null) {
-                if (!detailErr.isEmpty() && result == 104003) return playFail("ambiguous", "QQ 音乐未返回播放地址：可能是当前账号无会员，或歌曲受版权限制", true);
+                if (!detailErr.isEmpty() && lastResult == 104003) return playFail("ambiguous", "QQ 音乐未返回播放地址：可能是当前账号无会员，或歌曲受版权限制", true);
                 if (!detailErr.isEmpty()) return playFail("network", "获取 QQ 音乐播放地址失败：" + detailErr, true);
                 return playFail("no_copyright", "QQ 音乐无版权或已下架，暂时无法播放", false);
             }
@@ -1075,6 +1084,13 @@ public class QqClient {
         } catch (Exception e) {
             throw new QqException("获取 QQ 音乐播放地址失败：" + (e.getMessage() == null ? "请检查网络后重试" : e.getMessage()));
         }
+    }
+
+    private static String normalizeQuality(String quality) {
+        String q = quality == null ? "" : quality.trim().toLowerCase();
+        if ("sq".equals(q) || "lossless".equals(q) || "flac".equals(q) || "hires".equals(q)) return "sq";
+        if ("hq".equals(q) || "high".equals(q) || "exhigh".equals(q) || "higher".equals(q) || "320".equals(q) || "320k".equals(q)) return "hq";
+        return "standard";
     }
 
     private static JSONObject playlistMetaFromSummary(JSONObject p) throws Exception {

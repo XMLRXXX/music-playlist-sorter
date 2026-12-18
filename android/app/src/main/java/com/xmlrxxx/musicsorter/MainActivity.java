@@ -1541,23 +1541,31 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public void refreshVipStatus() {
-            new Thread(() -> {
-                JSONObject status = new JSONObject();
-                boolean any = false;
-                try {
-                    if (neteaseClient != null) {
+            // 两个平台各自独立刷新：任一平台网络慢/风控不阻塞另一个平台显示会员状态。
+            if (neteaseClient != null) {
+                new Thread(() -> {
+                    try {
                         Boolean v = neteaseClient.refreshVip();
-                        if (v != null) { status.put("netease", v.booleanValue()); any = true; }
-                    }
-                } catch (Exception ignored) {}
-                try {
-                    if (qqClient != null) {
+                        if (v != null) {
+                            JSONObject status = new JSONObject();
+                            status.put("netease", v.booleanValue());
+                            callJs("window.__onVipStatus && window.__onVipStatus(" + status.toString() + ")");
+                        }
+                    } catch (Exception ignored) {}
+                }, "MusicSorter-vip-netease").start();
+            }
+            if (qqClient != null) {
+                new Thread(() -> {
+                    try {
                         Boolean v = qqClient.refreshVip();
-                        if (v != null) { status.put("qq", v.booleanValue()); any = true; }
-                    }
-                } catch (Exception ignored) {}
-                if (any) callJs("window.__onVipStatus && window.__onVipStatus(" + status.toString() + ")");
-            }, "MusicSorter-vip-status").start();
+                        if (v != null) {
+                            JSONObject status = new JSONObject();
+                            status.put("qq", v.booleanValue());
+                            callJs("window.__onVipStatus && window.__onVipStatus(" + status.toString() + ")");
+                        }
+                    } catch (Exception ignored) {}
+                }, "MusicSorter-vip-qq").start();
+            }
         }
 
         @JavascriptInterface
@@ -1829,12 +1837,13 @@ public class MainActivity extends Activity {
                     JSONObject req = new JSONObject(payloadJson == null ? "{}" : payloadJson);
                     requestId = req.optString("requestId", "");
                     platform = req.optString("platform", "netease");
+                    String quality = req.optString("quality", "standard");
                     if ("qq".equals(platform)) {
                         if (qqClient == null) throw new QqClient.QqException("QQ 音乐客户端尚未就绪");
-                        out = qqClient.getPlaybackUrl(req.optString("songId", ""), req.optString("mid", ""), req.optInt("songType", 0));
+                        out = qqClient.getPlaybackUrl(req.optString("songId", ""), req.optString("mid", ""), req.optInt("songType", 0), quality);
                     } else {
                         if (neteaseClient == null) throw new NeteaseClient.NeteaseException("网易云客户端尚未就绪");
-                        out = neteaseClient.getPlaybackUrl(req.optString("songId", ""));
+                        out = neteaseClient.getPlaybackUrl(req.optString("songId", ""), quality);
                     }
                     if (out == null) out = new JSONObject();
                     out.put("requestId", requestId);
