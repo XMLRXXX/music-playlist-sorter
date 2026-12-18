@@ -2,7 +2,7 @@
 (function () {
   'use strict';
 
-  const APP_VERSION = '0.5.16';
+  const APP_VERSION = '0.5.17';
   const STORAGE_KEY = 'musicsorter_android_v1';
   const AUTO_CLASSIFY_VERSION = 8;
   const UNCLS_BIG = '其他 / 未分类';
@@ -881,7 +881,7 @@
     return { a: String(hit.a || ''), done: true, hit: hit };
   }
   const originalLookupQueue = [];
-  const originalLookupState = { active: false, pending: {}, current: null, timer: null, renderTimer: null, seq: 0, updated: 0, processed: 0 };
+  const originalLookupState = { active: false, pending: {}, current: null, timer: null, saveTimer: null, seq: 0, updated: 0, processed: 0 };
 
   function scheduleOriginalArtistLookup() {
     if (!bridge || typeof bridge.lookupOriginalArtist !== 'function' || !window.MSClassifier) return;
@@ -908,6 +908,7 @@
     function setLookupInFlight(r, key) {
       const query = window.MSClassifier.cleanTitleForLookup(r.title) || String(r.title || '').trim();
       if (!query) return;
+      originalLookupState.pending[key] = true;
       originalLookupQueue.push({ key: key, title: String(r.title || ''), artist: String(r.artist || ''), query: query });
     }
     if (state.profiles && typeof state.profiles === 'object') {
@@ -924,9 +925,9 @@
   function pumpOriginalLookupQueue() {
     if (originalLookupState.active) return;
     if (!originalLookupQueue.length) {
+      if (originalLookupState.saveTimer) { clearTimeout(originalLookupState.saveTimer); originalLookupState.saveTimer = null; }
       if (originalLookupState.updated > 0) {
-        if (originalLookupState.renderTimer) { clearTimeout(originalLookupState.renderTimer); originalLookupState.renderTimer = null; }
-        try { render(); saveState(); } catch (e) {}
+        try { saveState(); render(); } catch (e) {}
         try { showToast('已按原唱歌手补全 ' + originalLookupState.updated + ' 首分类'); } catch (e) {}
       }
       originalLookupState.updated = 0;
@@ -985,13 +986,12 @@
     originalLookupState.processed++;
     originalLookupState.updated += changed;
     if (changed) {
-      try { saveState(); } catch (e) {}
-      // 连续补全时合并界面刷新，避免后台逐个重绘打断当前滚动/播放
-      if (!originalLookupState.renderTimer) {
-        originalLookupState.renderTimer = setTimeout(function () {
-          originalLookupState.renderTimer = null;
-          try { if (ui && (ui.tab === 'likes' || ui.tab === 'classify' || ui.tab === 'wizard')) render(); } catch (e) {}
-        }, 700);
+      // 补全过程中只更新数据并低频落盘，不整页重绘；队列跑完后统一刷新一次，避免列表一下一下闪烁
+      if (!originalLookupState.saveTimer) {
+        originalLookupState.saveTimer = setTimeout(function () {
+          originalLookupState.saveTimer = null;
+          try { saveState(); } catch (e) {}
+        }, 1800);
       }
     }
     setTimeout(pumpOriginalLookupQueue, 260);
