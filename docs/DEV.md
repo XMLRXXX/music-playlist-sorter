@@ -171,3 +171,4 @@ MusicSorter/
 4. 下载 Release 中的 `MusicSorter.exe` 在 Windows 上启动，检查 `--ui-diag`、界面显示与基本操作。
 5. 若本版包含 Android 端：更新 `android/app/src/main/AndroidManifest.xml` 的 `versionCode` / `versionName`，执行 `android/tools/build_apk.sh`；真机覆盖安装并检查登录、同步与主要页面。
 6. 安卓端 APK 与 Windows 桌面版共用同一个 Release：把 `MusicSorter-Android-v<版本>.apk` 作为附件上传，并把它的 SHA256 追加到 `SHA256SUMS.txt` 后覆盖上传，避免 `/releases/latest/download/MusicSorter.exe` 链接失效。
+7. Release 说明和 `CHANGELOG.md` 只写用户可感知的功能与结果，不写实现方案、控件位置、像素尺寸、截图打包方式、测试细节或 APK 体积；技术细节留在开发文档中。

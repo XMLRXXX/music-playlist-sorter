@@ -2,7 +2,7 @@
 (function () {
   'use strict';
 
-  const APP_VERSION = '0.5.8';
+  const APP_VERSION = '0.5.9';
   const STORAGE_KEY = 'musicsorter_android_v1';
   const AUTO_CLASSIFY_VERSION = 5;
   const UNCLS_BIG = '其他 / 未分类';
@@ -61,6 +61,13 @@
 
   function icon(name, cls) {
     return '<svg class="' + (cls || '') + '" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + (ICONS[name] || '') + '</svg>';
+  }
+  function spinnerHTML(extra) {
+    return '<span class="sync-spinner' + (extra ? ' ' + extra : '') + '" aria-hidden="true">' +
+      '<svg class="sync-ring" viewBox="0 0 32 32">' +
+        '<circle class="sync-ring-track" cx="16" cy="16" r="12"/>' +
+        '<path class="sync-ring-arc" d="M16 4A12 12 0 1 1 4 16"/>' +
+      '</svg></span>';
   }
   function esc(v) {
     return String(v == null ? '' : v).replace(/[&<>"']/g, function (c) {
@@ -1530,7 +1537,7 @@
     }
     let body = '';
     if (ui.playlistLoading) {
-      body = '<div class="settings-card"><div class="pl-loading"><span class="sync-spinner small">' + icon('refresh') + '</span><div><div class="pl-loading-title">正在读取歌单歌曲…</div><div class="pl-loading-sub">' + (logged ? '从' + esc(pname) + '读取「' + esc(pl.name) + '」的完整曲目' : '') + '</div></div></div></div>';
+      body = '<div class="settings-card"><div class="pl-loading">' + spinnerHTML('small') + '<div><div class="pl-loading-title">正在读取歌单歌曲…</div><div class="pl-loading-sub">' + (logged ? '从' + esc(pname) + '读取「' + esc(pl.name) + '」的完整曲目' : '') + '</div></div></div></div>';
     } else if (ui.playlistLoadError) {
       body = '<div class="settings-card"><div class="empty-state"><div class="empty-icon">' + icon('alert') + '</div><div class="empty-title">读取歌单失败</div><div class="empty-sub">' + esc(ui.playlistLoadError) + '</div><button class="btn btn-primary" type="button" data-action="playlist-refresh" style="margin-top:14px">重试</button></div></div>';
     } else if (!tracks.length) {
@@ -3863,7 +3870,7 @@
   function showActionSheet(text, cancelable) {
     qs('#sheet-root').innerHTML = '<div class="sheet-backdrop"></div><div class="sheet sync-sheet" role="dialog" aria-modal="true">' +
       '<div class="sheet-handle"></div><div class="sync-body">' +
-        '<div class="sync-spinner">' + icon('refresh') + '</div>' +
+        spinnerHTML() +
         '<div class="sync-title">' + esc(ui.actionTitle || '正在处理') + '</div>' +
         '<div class="sync-sub" id="action-progress-text">' + esc(text || '') + '</div>' +
         (cancelable === false ? '' : '<button class="btn btn-secondary btn-block" type="button" data-action="cancel-netease-action" id="action-cancel-btn">停止操作</button>') +
@@ -5775,7 +5782,7 @@
     qs('#sheet-root').innerHTML = '<div class="sheet-backdrop"></div><div class="sheet sync-sheet" role="dialog" aria-modal="true">' +
       '<div class="sheet-handle"></div>' +
       '<div class="sync-body">' +
-        '<div class="sync-spinner">' + icon('refresh') + '</div>' +
+        spinnerHTML() +
         '<div class="sync-title">正在同步' + esc(pn()) + '数据</div>' +
         '<div class="sync-sub" id="sync-progress-text">' + esc(ui.syncMessage) + '</div>' +
         '<button class="btn btn-secondary btn-block" type="button" data-action="cancel-netease-sync" id="sync-cancel-btn">停止读取</button>' +
@@ -6130,7 +6137,7 @@
     qs('#sheet-root').innerHTML = '<div class="sheet-backdrop"></div><div class="sheet sync-sheet" role="dialog" aria-modal="true">' +
       '<div class="sheet-handle"></div>' +
       '<div class="sync-body">' +
-        '<div class="sync-spinner">' + icon('refresh') + '</div>' +
+        spinnerHTML() +
         '<div class="sync-title">正在写入' + esc(pn()) + '歌单</div>' +
         '<div class="sync-sub" id="write-progress-text">' + esc(ui.writeMessage) + '</div>' +
         '<button class="btn btn-secondary btn-block" type="button" data-action="cancel-netease-write" id="write-cancel-btn">停止写入</button>' +

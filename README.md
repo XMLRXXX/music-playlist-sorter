@@ -44,7 +44,7 @@ MusicSorter 把「我喜欢的音乐」按流派、歌手、上线时间自动�
 | 平台 | 文件 | 系统要求 |
 |---|---|---|
 | Windows 桌面版 | Release 附件 `MusicSorter.exe`（绿色单文件，免安装） | Windows 10 / 11 64 位 |
-| Android 手机版 | Release 附件 `MusicSorter-Android-v0.5.8.apk` | Android 8.0 及以上 |
+| Android 手机版 | Release 附件 `MusicSorter-Android-v0.5.9.apk` | Android 8.0 及以上 |
 
 下载时可同时下载 `SHA256SUMS.txt` 核对文件。
 
@@ -57,7 +57,7 @@ MusicSorter 把「我喜欢的音乐」按流派、歌手、上线时间自动�
 
 1. 把 APK 传到手机并安装，首次安装需允许「安装未知应用」。
 2. 打开 App，按提示选择平台并登录：QQ 音乐支持免扫码登录（失败时可用二维码兜底）；网易云支持手机号验证码（4 位或 6 位）或 App 内官方网页扫码。
-3. 右上角「使用说明」可随时打开六步操作说明和界面截图。
+3. 右上角「使用说明」可随时打开六步操作说明和界面预览。
 
 ## 操作步骤
 
