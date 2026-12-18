@@ -20,7 +20,6 @@
 
 <p align="center">
   <img src="docs/screenshot-main.png" width="520" alt="Windows 桌面版主界面">
-  <img src="docs/screenshot-quality.png" width="170" alt="Windows 桌面版音质小窗">
 </p>
 <p align="center">
   <img src="docs/android-home.png" width="170" alt="Android 手机版开始整理">
@@ -45,7 +44,7 @@ MusicSorter 把「我喜欢的音乐」按流派、歌手、上线时间自动�
 | 平台 | 文件 | 系统要求 |
 |---|---|---|
 | Windows 桌面版 | Release 附件 `MusicSorter.exe`（绿色单文件，免安装） | Windows 10 / 11 64 位 |
-| Android 手机版 | Release 附件 `MusicSorter-Android-v0.5.13.apk` | Android 8.0 及以上 |
+| Android 手机版 | Release 附件 `MusicSorter-Android-v0.5.14.apk` | Android 8.0 及以上 |
 
 下载时可同时下载 `SHA256SUMS.txt` 核对文件。
 

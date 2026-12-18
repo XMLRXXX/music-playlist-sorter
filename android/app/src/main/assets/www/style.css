@@ -517,7 +517,6 @@ html[data-theme="dark"] .selected-tag .tag-role { background: rgba(0,0,0,0.14); 
   transition: background 0.16s ease, color 0.16s ease;
 }
 .big-chip.active { background: var(--text); color: var(--surface); }
-html[data-theme="dark"] .big-chip.active { background: #F5F5F7; color: #1C1C1E; }
 .small-chips { display: flex; flex-wrap: wrap; gap: 8px; padding: 12px 0 4px; }
 .small-chip {
   height: 36px; padding: 0 12px; border-radius: 12px; display: inline-flex; align-items: center; gap: 4px;
@@ -2830,3 +2829,238 @@ html[data-theme="dark"] .pq-index { background: rgba(255, 255, 255, 0.07); borde
 .fp-q-idx .sync-spinner.tiny .sync-ring { width: 15px; height: 15px; }
 .fp-q-idx .sync-spinner.tiny .sync-ring-track { stroke: rgba(255,255,255,0.35); stroke-opacity: 1; }
 .fp-q-idx .sync-spinner.tiny .sync-ring-arc { stroke: #FFFFFF; }
+
+/* ═══════════════════════════════════════════════════════════
+   v0.5.14 · 流畅玻璃、跟随系统深色与 UI 修边
+   保留半透明高光 + 双层描边阴影观感，去掉逐卡实时模糊与常驻动画
+   ═══════════════════════════════════════════════════════════ */
+:root {
+  --surface: rgba(255, 255, 255, 0.72);
+  --surface-2: rgba(255, 255, 255, 0.54);
+  --surface-solid: rgba(250, 252, 255, 0.98);
+  --glass-bg: rgba(255, 255, 255, 0.66);
+  --glass-bg-strong: rgba(255, 255, 255, 0.84);
+  --nav-bg: rgba(247, 250, 255, 0.95);
+  --topbar-btn-bg: rgba(255, 255, 255, 0.76);
+}
+html[data-theme="dark"] {
+  --surface: rgba(19, 26, 46, 0.74);
+  --surface-2: rgba(255, 255, 255, 0.08);
+  --surface-solid: rgba(17, 23, 42, 0.97);
+  --glass-bg: rgba(20, 27, 48, 0.70);
+  --glass-bg-strong: rgba(27, 36, 64, 0.88);
+  --nav-bg: rgba(13, 19, 36, 0.95);
+  --topbar-btn-bg: rgba(255, 255, 255, 0.09);
+}
+
+/* 全局关闭实时背景模糊：玻璃观感由渐变底、内高光与双层阴影承担 */
+*, *::before, *::after {
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+}
+
+/* v0.5.14：夜间选中分类芯片改深蓝渐变，避免白底白字 */
+html[data-theme="dark"] .big-chip.active,
+html[data-theme="dark"] .cat-chip.active,
+html[data-theme="dark"] .wz-period-chip.active,
+html[data-theme="dark"] .wz-big-toggle.active,
+html[data-theme="dark"] .small-chip.selected {
+  background: linear-gradient(135deg, #1478FF 0%, #0A54C8 100%);
+  color: #FFFFFF;
+  border-color: rgba(122, 180, 255, 0.34);
+  box-shadow: 0 4px 14px rgba(10, 100, 255, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.24);
+}
+
+/* v0.5.14：输入框统一单层聚焦光环，去掉浏览器默认 outline 叠出的双框 */
+input:focus-visible, textarea:focus-visible, select:focus-visible { outline: none; }
+.prompt-input {
+  background: rgba(255, 255, 255, 0.56);
+  border: 1px solid rgba(255, 255, 255, 0.78);
+  box-shadow: inset 0 1px 3px rgba(35, 60, 110, 0.06);
+}
+html[data-theme="dark"] .prompt-input {
+  background: rgba(255, 255, 255, 0.065);
+  border-color: rgba(255, 255, 255, 0.12);
+  box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.25), inset 0 1px 0 rgba(255, 255, 255, 0.05);
+}
+.prompt-input:focus,
+html[data-theme="dark"] .prompt-input:focus {
+  outline: none;
+  border-color: rgba(10, 132, 255, 0.55);
+  box-shadow: 0 0 0 3px var(--brand-soft);
+  background: rgba(255, 255, 255, 0.72);
+}
+html[data-theme="dark"] .prompt-input:focus {
+  border-color: rgba(122, 180, 255, 0.66);
+  box-shadow: 0 0 0 3px rgba(64, 156, 255, 0.22);
+  background: rgba(255, 255, 255, 0.09);
+}
+
+/* 固定静态背景层：去掉 background-attachment: fixed 与光斑漂移 */
+body {
+  background-image: none;
+  background-attachment: scroll;
+}
+.ambient-bg {
+  background-image: var(--app-bg-image);
+  background-size: cover;
+  background-position: center;
+}
+.amb-orb {
+  will-change: auto;
+  animation: none !important;
+  transform: none !important;
+}
+
+/* 顶栏按钮触控区补到 40px */
+.help-btn { height: 40px; padding: 0 12px; }
+.icon-btn { width: 40px; height: 40px; }
+
+/* 主按钮不再裁切子层；底部按钮统一等宽网格 */
+.btn { max-width: 100%; }
+.btn-primary { overflow: visible; }
+.btn-primary::after { left: 4px; right: 4px; top: 1px; height: 42%; }
+
+/* 账号卡片与操作区 */
+.account-sub {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  word-break: normal;
+}
+.settings-card > .account-actions {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 10px;
+  margin: 0;
+  padding: 12px 14px 14px;
+}
+.account-actions .btn {
+  width: 100%;
+  min-width: 0;
+  height: 44px;
+  padding: 0 10px;
+  border-radius: 13px;
+  font-size: 13px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.account-actions .btn-ghost { color: var(--text); background: transparent; }
+.account-actions .btn-ghost:active { background: var(--surface-2); }
+
+/* 向导步骤条：只留圆点 + 当前高亮，避免第 6 步文字被截断 */
+.wz-steps {
+  justify-content: center;
+  gap: 0;
+  overflow: visible;
+  margin: 10px 0 0;
+  padding: 2px 0 2px;
+}
+.wz-step {
+  flex: 1 1 44px;
+  min-width: 40px;
+  max-width: 56px;
+  min-height: 44px;
+  padding: 10px 0 0;
+  gap: 0;
+  justify-content: flex-start;
+}
+.wz-step-label { display: none; }
+.wz-step-line {
+  flex: 1 1 8px;
+  min-width: 6px;
+  max-width: 22px;
+  margin-top: 21px;
+}
+.wizard-step-head { margin: 10px 2px 10px; }
+
+/* 向导底部按钮：严格两等列，不越界、不裁切 */
+.wizard-footer {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 10px;
+  margin: 16px 0 8px;
+  padding: 0 0 4px;
+}
+.wizard-footer .btn {
+  width: 100%;
+  min-width: 0;
+  height: 48px;
+  padding: 0 10px;
+  border-radius: 16px;
+  font-size: 14px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  line-height: 1;
+  text-align: center;
+  white-space: nowrap;
+  overflow: visible;
+}
+.wizard-footer .wiz-btn-label {
+  display: block;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.wizard-page { padding-bottom: 10px; }
+.sheet-close { width: 40px; height: 40px; }
+
+/* 全屏播放器：静态弥散光，不做大面积 filter: blur 与常驻漂移 */
+.fp-full {
+  --fp-glass: rgba(255, 255, 255, 0.64);
+  --fp-glass-strong: rgba(255, 255, 255, 0.82);
+}
+html[data-theme="dark"] .fp-full {
+  --fp-glass: rgba(18, 25, 48, 0.68);
+  --fp-glass-strong: rgba(24, 34, 64, 0.86);
+}
+.fp-orb {
+  will-change: auto;
+  animation: none !important;
+  transform: none !important;
+}
+.fp-deck-glow {
+  inset: -22%;
+  filter: none !important;
+  animation: none !important;
+  opacity: 0.9;
+  background: radial-gradient(circle, hsla(var(--fp-h1), 92%, 64%, 0.44) 0%, hsla(var(--fp-h2), 90%, 60%, 0.20) 42%, transparent 72%);
+}
+html[data-theme="dark"] .fp-deck-glow {
+  filter: none !important;
+  background: radial-gradient(circle, hsla(var(--fp-h1), 92%, 56%, 0.40) 0%, hsla(var(--fp-h2), 92%, 58%, 0.22) 42%, transparent 72%);
+}
+.fp-grain { display: none; }
+.fp-lyrics-ambient {
+  will-change: auto;
+  animation: none !important;
+  transform: none !important;
+}
+.fp-full.is-playing .fp-play::after,
+.fp-play::after { animation: none !important; }
+.fp-full:not(.is-playing) .fp-orb,
+.fp-full:not(.is-playing) .fp-deck-glow,
+.fp-full:not(.is-playing) .fp-lyrics-ambient { animation: none !important; }
+.eq-bars i { animation: none !important; transform: none !important; }
+
+/* 只保留 transform / opacity 短过渡，去掉阴影过渡与双层入场动画 */
+.main > .page, .page { animation: page-in 0.18s ease both; }
+.wizard-step-body { animation: none; }
+.list-card, .settings-card, .home-dash, .group-card, .scheme-card, .preview-card { transition: transform 0.16s ease; }
+.nav-item { transition: color 0.18s ease, transform 0.16s ease; }
+.nav-pill { transition: transform 0.18s ease, background-color 0.18s ease; }
+.fp-disc { transition: none; }
+.fp-play { transition: transform 0.16s ease; }
+.fp-heart { transition: transform 0.16s ease, color 0.18s ease, background-color 0.18s ease; }
+.fp-pager-dot::before { transition: width 0.22s ease, background-color 0.22s ease; }
+.fp-pager-dot.active::before { box-shadow: 0 0 10px hsla(var(--fp-h1), 88%, 58%, 0.36); }
+
+@media (prefers-reduced-motion: reduce) {
+  .amb-orb, .fp-orb, .fp-deck-glow, .fp-lyrics-ambient, .fp-play::after, .eq-bars i,
+  .fp-disc, .page, .main > .page, .sheet, .sheet-backdrop, .floating-bar, .player-bar { animation: none !important; }
+  .fp-track { transition-duration: 0.01ms !important; }
+}
+

@@ -2,9 +2,9 @@
 (function () {
   'use strict';
 
-  const APP_VERSION = '0.5.13';
+  const APP_VERSION = '0.5.14';
   const STORAGE_KEY = 'musicsorter_android_v1';
-  const AUTO_CLASSIFY_VERSION = 5;
+  const AUTO_CLASSIFY_VERSION = 6;
   const UNCLS_BIG = '其他 / 未分类';
   const UNCLS_SMALL = '待定';
   const SKIP = '__skip__';
@@ -344,7 +344,7 @@
   }
   function makeDemo() {
     const base = {
-      schema: 3,
+      schema: 4,
       activePlatform: 'netease',
       accountIds: { netease: '', qq: '' },
       likes: demoLikes(),
@@ -445,6 +445,17 @@
       }
     });
     if (state.autoClassifyVersion !== AUTO_CLASSIFY_VERSION) {
+      // v0.5.14：旧规则/旧数据把日文名套进国风时，一次性放开这类旧标签并按新规则重算
+      if (window.MSClassifier && window.MSClassifier.isJapaneseArtist) {
+        state.likes.forEach(function (r) {
+          if (!r || !r.manual) return;
+          let jp = false;
+          try { jp = window.MSClassifier.isJapaneseArtist(r.artist); } catch (e) {}
+          const p = primaryLabel(r);
+          // 旧版把日文名/泛化中文标题套进国风流行（且可能被迁移成 manual），一次性放开重算
+          if ((jp && p && p.big === '国风与民族') || (p && p.small === '国风流行')) r.manual = false;
+        });
+      }
       startupAutoRan = runAutoClassify(state.likes);
       state.autoClassifyVersion = AUTO_CLASSIFY_VERSION;
       changed = true;
@@ -456,7 +467,7 @@
   (function ensureSchemaSaved() {
     try {
       const raw = JSON.parse(localStorage.getItem(STORAGE_KEY) || 'null');
-      if (raw && raw.schema !== 3) saveState();
+      if (raw && raw.schema !== 4) saveState();
     } catch (e) {}
   })();
 
@@ -542,7 +553,7 @@
       if (!state.accountIds || typeof state.accountIds !== 'object') state.accountIds = { netease: '', qq: '' };
       state.profiles[profileKey(active, state.accountIds[active] || '')] = profileSliceFromState();
       localStorage.setItem(STORAGE_KEY, JSON.stringify({
-        schema: 3,
+        schema: 4,
         activePlatform: active,
         accountIds: state.accountIds,
         profiles: state.profiles,
@@ -743,8 +754,11 @@
           const activeKey = profileKey(active, accountIds[active] || '');
           if (!profiles[activeKey]) profiles[activeKey] = emptyProfileSlice();
           const chosen = profiles[activeKey];
+          // v0.5.14：旧版默认固定浅色，升级后一次性恢复为跟随系统
+          const legacyTheme = !(Number(data.schema) >= 4);
+          const savedPref = ['system', 'light', 'dark'].indexOf(data.themePref) >= 0 ? data.themePref : 'system';
           return {
-            schema: 3,
+            schema: 4,
             activePlatform: active,
             accountIds: accountIds,
             profiles: profiles,
@@ -752,7 +766,7 @@
             taxonomy: taxonomy,
             playlists: chosen.playlists,
             mapping: chosen.mapping,
-            themePref: ['system', 'light', 'dark'].indexOf(data.themePref) >= 0 ? data.themePref : 'system',
+            themePref: legacyTheme ? 'system' : savedPref,
             dynamicColor: !!data.dynamicColor,
             lastPlan: chosen.lastPlan,
             netease: neteaseMeta,
@@ -997,6 +1011,7 @@
   }
   function resolveTheme() {
     if (state.themePref === 'light' || state.themePref === 'dark') return state.themePref;
+    systemTheme = currentSystemTheme();
     return systemTheme;
   }
   function isDynamicSupported() {
@@ -3367,7 +3382,7 @@
         '<div class="merge-section-label">来源歌单</div><div class="merge-source-list">' + sourceHtml + '</div>' +
         '<div class="merge-warn">云端歌单不可回滚；本地快照只能恢复本机记录，不能恢复云端歌单。</div>' +
       '</div></div>' +
-      '<div class="sheet-footer merge-footer"><div class="merge-actions"><button class="btn btn-secondary" type="button" data-action="close-sheet">取消</button><button class="btn btn-primary" type="button" data-action="pl-merge-confirm"' + (canMerge ? '' : ' disabled') + '>' + (st.isNew ? '开始合并' : '追加合并') + '</button></div></div>' +
+      '<div class="sheet-footer merge-footer"><div class="merge-actions"><button class="btn btn-secondary" type="button" data-action="close-sheet"><span class="wiz-btn-label">取消</span></button><button class="btn btn-primary" type="button" data-action="pl-merge-confirm"' + (canMerge ? '' : ' disabled') + '>' + (st.isNew ? '开始合并' : '追加合并') + '</button></div></div>' +
       '</div>';
     syncBodyLock();
   }
@@ -3810,7 +3825,7 @@
       if (ui.plSelMode) {
         const n = ui.plPick ? ui.plPick.size : 0;
         el.innerHTML = '<div class="floating-bar pl-sel-bar"><div class="bar-info"><div class="bar-title">已选 ' + n + ' 个歌单</div><div class="bar-sub">' + (n >= 2 ? '可合并成一个歌单，或批量删除' : (n === 1 ? '再选 1 个即可合并' : '再选 2 个即可合并')) + '</div></div><div class="bar-actions">' +
-          '<button class="btn btn-ghost btn-sm" type="button" data-action="pl-select-cancel">取消</button>' +
+          '<button class="btn btn-ghost btn-sm" type="button" data-action="pl-select-cancel"><span class="wiz-btn-label">取消</span></button>' +
           '<button class="btn btn-secondary btn-sm" type="button" data-action="pl-merge-start"' + (n >= 2 ? '' : ' disabled') + '>合并</button>' +
           '<button class="btn btn-danger-soft btn-sm" type="button" data-action="pl-bulk-delete"' + (n >= 1 ? '' : ' disabled') + '>删除</button>' +
           '</div></div>';
@@ -3820,7 +3835,7 @@
       const pl = currentPlaylist();
       const selCount = ui.playlistTrackSel ? ui.playlistTrackSel.size : 0;
       if (ui.playlistSel && pl && isEditablePlaylist(pl) && selCount > 0 && !ui.actionBusy) {
-        el.innerHTML = '<div class="floating-bar"><div class="bar-info"><div class="bar-title">已选 ' + selCount + ' 首</div><div class="bar-sub">' + esc(pl.name) + '</div></div><div class="bar-actions"><button class="btn btn-ghost btn-sm" type="button" data-action="playlist-clear-selection">取消</button><button class="btn btn-secondary btn-sm" type="button" data-action="playlist-move-selected">移动到…</button><button class="btn btn-danger-soft btn-sm" type="button" data-action="playlist-remove-selected">移除</button></div></div>';
+        el.innerHTML = '<div class="floating-bar"><div class="bar-info"><div class="bar-title">已选 ' + selCount + ' 首</div><div class="bar-sub">' + esc(pl.name) + '</div></div><div class="bar-actions"><button class="btn btn-ghost btn-sm" type="button" data-action="playlist-clear-selection"><span class="wiz-btn-label">取消</span></button><button class="btn btn-secondary btn-sm" type="button" data-action="playlist-move-selected">移动到…</button><button class="btn btn-danger-soft btn-sm" type="button" data-action="playlist-remove-selected">移除</button></div></div>';
         if (main) main.classList.toggle('has-floating', true);
         return;
       }
@@ -3841,7 +3856,7 @@
     } else {
       actions = '<button class="btn btn-secondary btn-sm" type="button" data-action="batch-edit">改分类</button><button class="btn btn-primary btn-sm" type="button" data-action="join-selected">加入歌单</button>';
     }
-    el.innerHTML = '<div class="floating-bar likes-bar"><div class="bar-info"><div class="bar-title">已选 ' + ui.selected.size + ' 首</div><div class="bar-sub">' + (anyUnclass ? '含未分类歌曲，先补分类' : '可改分类、加入歌单或更多') + '</div></div><div class="bar-actions"><button class="btn btn-ghost btn-sm" type="button" data-action="clear-selection">取消</button>' + actions + '<button class="btn btn-ghost btn-sm btn-icon" type="button" data-action="open-likes-more" aria-label="更多操作">' + icon('more') + '</button></div></div>';
+    el.innerHTML = '<div class="floating-bar likes-bar"><div class="bar-info"><div class="bar-title">已选 ' + ui.selected.size + ' 首</div><div class="bar-sub">' + (anyUnclass ? '含未分类歌曲，先补分类' : '可改分类、加入歌单或更多') + '</div></div><div class="bar-actions"><button class="btn btn-ghost btn-sm" type="button" data-action="clear-selection"><span class="wiz-btn-label">取消</span></button>' + actions + '<button class="btn btn-ghost btn-sm btn-icon" type="button" data-action="open-likes-more" aria-label="更多操作">' + icon('more') + '</button></div></div>';
     if (main) main.classList.toggle('has-floating', true);
   }
 
@@ -4204,6 +4219,9 @@
   function renderNav() {
     const items = [['wizard', 'sparkles', '开始整理'], ['playlists', 'playlist', '歌单'], ['likes', 'heart', '喜欢'], ['taxonomy', 'tag', '分类'], ['settings', 'settings', '设置']];
     const nav = qs('#nav');
+    if (!nav) return;
+    if (nav.dataset.tab === ui.tab) return;
+    nav.dataset.tab = ui.tab;
     nav.innerHTML = items.map(function (it) {
       const active = ui.tab === it[0];
       return '<button class="nav-item ' + (active ? 'active' : '') + '" type="button" data-action="tab" data-tab="' + it[0] + '" aria-current="' + (active ? 'page' : 'false') + '"><span class="nav-pill">' + icon(it[1]) + '</span><span>' + it[2] + '</span></button>';
@@ -5481,7 +5499,7 @@
         '<div class="merge-section-label">来源方案</div><div class="merge-source-list">' + sourceHtml + '</div>' +
         '<div class="merge-target-note"><b>目标歌单：</b>' + targetLine + '</div>' +
         '<div class="merge-warn">确认后会移除这 ' + info.schemes.length + ' 个原方案，只保留合并后的方案；实际歌单不会变动。</div>' +
-        '<div class="merge-actions"><button class="btn btn-secondary" type="button" data-action="close-sheet">取消</button><button class="btn btn-primary" type="button" data-action="wz-merge-confirm">确认合并</button></div>' +
+        '<div class="merge-actions"><button class="btn btn-secondary" type="button" data-action="close-sheet"><span class="wiz-btn-label">取消</span></button><button class="btn btn-primary" type="button" data-action="wz-merge-confirm">确认合并</button></div>' +
       '</div></div></div>';
     syncBodyLock();
     haptic();
@@ -5656,7 +5674,7 @@
     let html = '<div class="wz-steps">';
     WIZARD_STEPS.forEach(function (label, i) {
       const cls = i < step ? 'done' : (i === step ? 'current' : '');
-      html += '<button class="wz-step ' + cls + '" type="button" data-action="wz-goto" data-step="' + i + '" ' + (i > step ? 'disabled' : '') + '><span class="wz-dot">' + (i < step ? icon('check') : (i + 1)) + '</span><span class="wz-step-label">' + label + '</span></button>';
+      html += '<button class="wz-step ' + cls + '" type="button" data-action="wz-goto" data-step="' + i + '" aria-label="第 ' + (i + 1) + ' 步 ' + label + '" title="' + label + '" ' + (i > step ? 'disabled' : '') + '><span class="wz-dot">' + (i < step ? icon('check') : (i + 1)) + '</span><span class="wz-step-label">' + label + '</span></button>';
       if (i < WIZARD_STEPS.length - 1) html += '<span class="wz-step-line ' + (i < step ? 'done' : '') + '"></span>';
     });
     html += '</div>';
@@ -5670,10 +5688,10 @@
     if (n.loggedIn) {
       const nick = n.nickname || (isQq ? 'QQ 音乐账号' : '网易云用户');
       const initial = nick.trim().slice(0, 1) || (isQq ? 'Q' : '网');
-      const syncText = n.lastSyncAt ? '上次同步 ' + dateText(n.lastSyncAt) : '尚未同步数据';
       const idText = n.userId ? (isQq ? '账号 ' : 'UID ') : '';
-      card = '<div class="account-card"><div class="account-avatar">' + esc(initial) + '</div><div class="account-main"><div class="account-name">' + esc(nick) + '</div><div class="account-sub">' + (idText ? esc(idText) + esc(n.userId) + ' · ' : '') + esc(syncText) + '</div></div><span class="account-badge">已登录</span></div>' +
-        '<div class="wizard-actions-row"><button class="btn btn-secondary btn-sm" type="button" data-action="netease-login">切换账号</button><button class="btn btn-ghost btn-sm" type="button" data-action="wz-goto" data-step="1">去同步喜欢歌曲</button></div>';
+      const subText = n.userId ? idText + n.userId : '已登录';
+      card = '<div class="account-card"><div class="account-avatar">' + esc(initial) + '</div><div class="account-main"><div class="account-name">' + esc(nick) + '</div><div class="account-sub">' + esc(subText) + '</div></div><span class="account-badge">已登录</span></div>' +
+        '<div class="wizard-actions-row account-actions"><button class="btn btn-secondary btn-sm" type="button" data-action="netease-login">切换账号</button><button class="btn btn-ghost btn-sm" type="button" data-action="wz-goto" data-step="1">去同步喜欢歌曲</button></div>';
     } else {
       const loginSub = '登录后同步喜欢和歌单。';
       card = '<div class="wizard-hero-card"><div class="wizard-hero-icon">' + icon(isQq ? 'note' : 'heart') + '</div><div class="wizard-hero-title">登录' + esc(pname) + '</div><div class="wizard-hero-sub">' + loginSub + '</div><button class="btn btn-primary btn-block" type="button" data-action="netease-login">登录' + esc(pname) + '</button></div>';
@@ -5993,15 +6011,15 @@
     if (step < 4) {
       if (step === 3 && ui.wizardMergeMode) {
         const n = ui.wizardMergeSel.size;
-        footer = '<div class="wizard-footer wz-merge-footer"><button class="btn btn-secondary" type="button" data-action="wz-merge-cancel">取消</button><button class="btn btn-primary" type="button" data-action="wz-merge-open"' + (n >= 2 ? '' : ' disabled') + '>合并分类（' + n + '）</button></div>';
+        footer = '<div class="wizard-footer wz-merge-footer"><button class="btn btn-secondary" type="button" data-action="wz-merge-cancel"><span class="wiz-btn-label">取消</span></button><button class="btn btn-primary" type="button" data-action="wz-merge-open"' + (n >= 2 ? '' : ' disabled') + '><span class="wiz-btn-label">合并分类（' + n + '）</span></button></div>';
       } else {
-        footer = '<div class="wizard-footer"><button class="btn btn-secondary" type="button" data-action="wz-back" ' + (step === 0 ? 'disabled' : '') + '>上一步</button><button class="btn btn-primary" type="button" data-action="wz-next">' + (step === 3 ? '下一步：预览' : (step === 2 ? '下一步：方案与命名' : (step === 1 ? '下一步：分类与筛选' : '下一步'))) + '</button></div>';
+        footer = '<div class="wizard-footer"><button class="btn btn-secondary" type="button" data-action="wz-back" ' + (step === 0 ? 'disabled' : '') + '><span class="wiz-btn-label">上一步</span></button><button class="btn btn-primary" type="button" data-action="wz-next"><span class="wiz-btn-label">下一步</span></button></div>';
       }
     } else if (step === 4) {
       const st = wizardPreviewStats();
-      footer = '<div class="wizard-footer"><button class="btn btn-secondary" type="button" data-action="wz-back">上一步</button><button class="btn btn-primary" type="button" data-action="wz-write" ' + (st.willAdd > 0 && st.readyGroups > 0 ? '' : 'disabled') + '>' + (st.willAdd > 0 ? '写入歌单（' + st.willAdd + ' 首）' : '没有可写入歌曲') + '</button></div>';
+      footer = '<div class="wizard-footer"><button class="btn btn-secondary" type="button" data-action="wz-back"><span class="wiz-btn-label">上一步</span></button><button class="btn btn-primary" type="button" data-action="wz-write" ' + (st.willAdd > 0 && st.readyGroups > 0 ? '' : 'disabled') + '><span class="wiz-btn-label">' + (st.willAdd > 0 ? '写入（' + st.willAdd + ' 首）' : '暂无可写入') + '</span></button></div>';
     } else {
-      footer = '<div class="wizard-footer"><button class="btn btn-secondary" type="button" data-action="wz-back">上一步</button><button class="btn btn-primary" type="button" data-action="wz-verify">从' + esc(pn()) + '核对</button></div>';
+      footer = '<div class="wizard-footer"><button class="btn btn-secondary" type="button" data-action="wz-back"><span class="wiz-btn-label">上一步</span></button><button class="btn btn-primary" type="button" data-action="wz-verify"><span class="wiz-btn-label">从' + esc(pn()) + '核对</span></button></div>';
     }
     return '<div class="page wizard-page">' +
       '<h1 class="page-title">开始整理</h1>' +
