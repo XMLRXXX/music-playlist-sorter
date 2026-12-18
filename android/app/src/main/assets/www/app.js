@@ -2,7 +2,7 @@
 (function () {
   'use strict';
 
-  const APP_VERSION = '0.5.7';
+  const APP_VERSION = '0.5.8';
   const STORAGE_KEY = 'musicsorter_android_v1';
   const AUTO_CLASSIFY_VERSION = 5;
   const UNCLS_BIG = '其他 / 未分类';
@@ -5200,6 +5200,38 @@
     }, function () { startNeteaseWrite(plan, { kind: 'wizard-fix', plan: plan }); });
   }
 
+  // ── 使用说明 ───────────────────────────────────────────
+  function openHelpSheet() {
+    ui.sheet = 'help';
+    const steps = [
+      ['登录账号', '先选 QQ 音乐或网易云音乐。网易云支持手机号验证码（4 位或 6 位）或 App 内官方网页扫码；QQ 音乐支持免扫码登录，失败时可用二维码。'],
+      ['同步曲库', '点「去同步喜欢歌曲」，同步「我喜欢的音乐」与自建歌单。'],
+      ['分类与筛选', '按流派 / 歌手 / 年份筛选歌曲；可切换全部 / 未分类 / 待复核，并随时修改分类。'],
+      ['方案与命名', '添加歌单方案并命名，选择新建歌单、追加到已有歌单或跳过。'],
+      ['预览与同步', '确认命中与待新增数量后开始写入；写入中可查看进度并随时停止。'],
+      ['核对与维护', '写完核对实际数量与差异；在「歌单」「喜欢」「分类」页继续管理。长按歌曲可多选，删除歌单前会自动导出 CSV 留档。']
+    ];
+    qs('#sheet-root').innerHTML = '<div class="sheet-backdrop" data-action="close-sheet"></div>' +
+      '<div class="sheet sheet-tall help-sheet" role="dialog" aria-modal="true" aria-label="使用说明">' +
+      '<div class="sheet-handle"></div>' +
+      '<div class="sheet-head"><div><div class="sheet-title">使用说明</div><div class="sheet-sub">六步整理歌单，和桌面端同一套流程</div></div><button class="sheet-close" type="button" data-action="close-sheet" aria-label="关闭">' + icon('x') + '</button></div>' +
+      '<div class="sheet-scroll help-scroll">' +
+      '<div class="help-steps">' + steps.map(function (s, i) {
+        return '<div class="help-step"><span class="help-step-no">' + (i + 1) + '</span><div class="help-step-body"><div class="help-step-title">' + esc(s[0]) + '</div><div class="help-step-text">' + esc(s[1]) + '</div></div></div>';
+      }).join('') + '</div>' +
+      '<div class="help-tip">提示：登录凭证、分类结果和歌单数据只保存在本机；右上角太阳 / 月亮按钮可切换深浅色。</div>' +
+      '<div class="help-gallery">' +
+      '<figure class="help-figure"><img src="help/android-home.png" alt="开始整理界面"><figcaption>开始整理：账号概览与六步向导</figcaption></figure>' +
+      '<figure class="help-figure"><img src="help/android-likes.png" alt="喜欢管理界面"><figcaption>喜欢管理：筛选歌曲、长按多选</figcaption></figure>' +
+      '</div>' +
+      '<div class="help-note">平台接口调整或触发风控时，登录 / 同步可能失败，失败原因会显示在提示或任务日志里；VIP、付费或下架歌曲可能无法在线播放。</div>' +
+      '</div>' +
+      '<div class="sheet-footer"><button class="btn btn-primary btn-block" type="button" data-action="close-sheet">知道了</button></div>' +
+      '</div>';
+    syncBodyLock();
+    haptic();
+  }
+
   // ── 通用确认弹层 ───────────────────────────────────────
   function openConfirm(opt, cb) {
     ui.sheet = 'confirm';
@@ -6436,6 +6468,7 @@
     const action = el.dataset.action;
     switch (action) {
       case 'toggle-theme': toggleTheme(); break;
+      case 'open-help': openHelpSheet(); break;
       case 'tab': setTab(el.dataset.tab); break;
       case 'filter':
         if (['all', 'unclassified', 'pending'].indexOf(el.dataset.filter) < 0) return;

@@ -123,17 +123,28 @@ svg { display: block; }
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: 8px;
 }
-.brand { display: flex; align-items: center; gap: 9px; min-width: 0; }
-.brand img { width: 30px; height: 30px; border-radius: 9px; display: block; }
-.brand-name { font-size: 17px; font-weight: 700; letter-spacing: -0.015em; }
+.brand { display: flex; align-items: center; gap: 7px; min-width: 0; }
+.brand img { width: 28px; height: 28px; border-radius: 8px; display: block; }
+.brand-name { font-size: 16px; font-weight: 700; letter-spacing: -0.015em; white-space: nowrap; }
 .brand-tag {
-  font-size: 10.5px; font-weight: 600; color: var(--brand);
-  background: var(--brand-soft); border-radius: 999px; padding: 2px 7px;
+  font-size: 10px; font-weight: 600; color: var(--brand);
+  background: var(--brand-soft); border-radius: 999px; padding: 2px 6px;
   white-space: nowrap;
 }
-.topbar-right { display: flex; align-items: center; gap: 8px; }
+.topbar-right { display: flex; align-items: center; gap: 6px; flex: none; }
+.help-btn {
+  height: 32px; padding: 0 10px; border-radius: 999px;
+  display: inline-flex; align-items: center; justify-content: center;
+  background: var(--topbar-btn-bg); border: 1px solid var(--border);
+  color: var(--brand); font-size: 11.5px; font-weight: 650; white-space: nowrap;
+  box-shadow: var(--shadow-sm);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  transition: transform 0.15s ease, background 0.2s ease;
+}
+.help-btn:active { transform: scale(0.94); }
 .icon-btn {
   width: 36px; height: 36px; border-radius: 50%;
   display: grid; place-items: center;
@@ -1478,3 +1489,31 @@ body.ime-open .login-phone-sheet .login-hint,
 body.ime-open .login-phone-sheet .login-error { min-height: 14px; margin-top: 4px; font-size: 11.5px; line-height: 1.35; }
 body.ime-open .login-phone-sheet .login-submit-btn { margin-top: 6px; font-size: 14.5px; }
 body.ime-open .login-phone-sheet .login-web-link { margin-top: 2px; padding: 5px 10px; font-size: 12px; line-height: 1.4; }
+
+/* ── 使用说明弹层 ───────────────────────── */
+.help-sheet { height: 88vh; }
+.help-scroll { padding-right: 2px; }
+.help-steps { display: flex; flex-direction: column; gap: 8px; }
+.help-step {
+  display: flex; align-items: flex-start; gap: 10px; padding: 10px 12px;
+  background: var(--surface-2); border-radius: 15px; border: 1px solid var(--border);
+}
+.help-step-no {
+  width: 22px; height: 22px; border-radius: 50%; flex: none; margin-top: 1px;
+  display: grid; place-items: center; font-size: 11.5px; font-weight: 750;
+  color: #fff; background: linear-gradient(135deg, var(--brand), var(--brand-strong));
+  font-variant-numeric: tabular-nums;
+}
+html[data-theme="dark"] .help-step-no { color: #06121F; }
+.help-step-title { font-size: 13px; font-weight: 700; line-height: 1.35; }
+.help-step-text { margin-top: 2px; font-size: 11.5px; color: var(--text-2); line-height: 1.55; }
+.help-tip {
+  margin-top: 10px; padding: 9px 11px; border-radius: 13px;
+  font-size: 11.5px; color: var(--text-2); line-height: 1.55;
+  background: var(--brand-softer, var(--brand-soft)); border: 1px solid var(--border);
+}
+.help-gallery { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 12px; }
+.help-figure { margin: 0; }
+.help-figure img { width: 100%; display: block; border-radius: 14px; border: 1px solid var(--border); box-shadow: var(--shadow-sm); }
+.help-figure figcaption { margin-top: 5px; font-size: 10.5px; color: var(--text-2); text-align: center; line-height: 1.4; }
+.help-note { margin-top: 12px; padding: 2px 2px 0; font-size: 11px; color: var(--text-3); line-height: 1.6; }
