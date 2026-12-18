@@ -5999,7 +5999,7 @@
     const coverCls = t.type === 'skip' ? 'skip' : (t.type === 'existing' && ev.playlist ? playlistCoverTone(ev.playlist) : schemeTone);
     const coverIcon = t.type === 'skip' ? 'x' : (t.type === 'existing' ? 'note' : 'plus');
     return '<div class="scheme-card ' + schemeTone + '">' +
-      '<div class="scheme-head"><span class="scheme-index">' + (idx + 1) + '</span><button class="scheme-name-btn" type="button" data-action="wz-rename-scheme" data-id="' + attr(sc.id) + '">' + esc(sc.name) + icon('pencil', 'scheme-pencil') + '</button><span class="status-pill ' + ev.status + '">' + statusText[ev.status] + '</span><button class="scheme-del" type="button" data-action="wz-remove-scheme" data-id="' + attr(sc.id) + '" aria-label="删除方案">' + icon('trash') + '</button></div>' +
+      '<div class="scheme-head"><span class="scheme-index">' + (idx + 1) + '</span><button class="scheme-name-btn" type="button" data-action="wz-rename-scheme" data-id="' + attr(sc.id) + '"><span class="scheme-name-text">' + esc(sc.name) + '</span><span class="scheme-rename-chip">' + icon('pencil', 'scheme-pencil') + '改名</span></button><span class="status-pill ' + ev.status + '">' + statusText[ev.status] + '</span><button class="scheme-del" type="button" data-action="wz-remove-scheme" data-id="' + attr(sc.id) + '" aria-label="删除方案">' + icon('trash') + '</button></div>' +
       '<div class="scheme-cond">' + icon('filter') + '<span>' + esc(schemeConditionSummary(sc)) + ' · 命中 ' + ev.rows.length + ' 首' + (ev.invalidRows.length ? '（有效 ' + ev.validRows.length + ' · 失效 ' + ev.invalidRows.length + '）' : '') + '</span></div>' +
       '<button class="select-field scheme-target" type="button" data-action="wz-target" data-id="' + attr(sc.id) + '"><span class="playlist-cover ' + coverCls + '">' + icon(coverIcon) + '</span><span class="select-text"><span class="select-label">目标歌单</span><span class="select-value">' + esc(ev.targetName) + '</span></span>' + icon('chevron-right') + '</button>' +
       '<div class="scheme-detail ' + (ev.status === 'ready' ? '' : (ev.status === 'invalid' ? 'danger' : 'muted')) + '">' + esc(detail) + '</div>' +
@@ -6047,7 +6047,7 @@
       ? '<div class="wz-merge-hint">' + icon('check-circle') + '<span>勾选 2 个及以上方案合并。</span></div>'
       : '';
     return '<div class="wizard-step-body">' +
-      '<div class="wizard-step-head"><div class="wizard-step-kicker">第 4 步 / 共 6 步</div><div class="wizard-step-title">歌单方案与命名</div><div class="wizard-step-desc">' + (mergeMode ? '选择要合并的方案。' : '选目标歌单或新建，点名称改名。') + '</div></div>' +
+      '<div class="wizard-step-head"><div class="wizard-step-kicker">第 4 步 / 共 6 步</div><div class="wizard-step-title">歌单方案与命名</div><div class="wizard-step-desc">' + (mergeMode ? '选择要合并的方案。' : '选目标歌单或新建，点「改名」修改方案名。') + '</div></div>' +
       templateCard + mergeHint +
       '<div class="wizard-result-head"><div class="wizard-result-title">我的方案 <b>' + w.schemes.length + '</b> 个</div>' + (headActions ? '<div class="wizard-head-actions">' + headActions + '</div>' : '') + '</div>' +
       rowsHtml +
