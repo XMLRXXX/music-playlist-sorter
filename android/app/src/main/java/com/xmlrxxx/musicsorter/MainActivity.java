@@ -10,6 +10,7 @@ import android.content.res.Configuration;
 import android.database.Cursor;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
+import android.graphics.BitmapFactory;
 import android.graphics.Color;
 import android.graphics.Paint;
 import android.graphics.Typeface;
@@ -51,10 +52,13 @@ import com.google.zxing.qrcode.QRCodeWriter;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
+import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.util.EnumMap;
 import java.util.Map;
@@ -1343,6 +1347,98 @@ public class MainActivity extends Activity {
         }
     }
 
+    /** 从封面图片提取两种主色相（0-359），供播放器/歌词页弥散光与强调色使用。 */
+    private static int[] extractCoverHues(String urlStr) {
+        HttpURLConnection conn = null;
+        try {
+            URL url = new URL(urlStr);
+            String proto = url.getProtocol();
+            if (!"http".equals(proto) && !"https".equals(proto)) return null;
+            conn = (HttpURLConnection) url.openConnection();
+            conn.setConnectTimeout(5000);
+            conn.setReadTimeout(6000);
+            conn.setInstanceFollowRedirects(true);
+            conn.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 13) MusicSorter");
+            conn.setRequestProperty("Accept", "image/*,*/*;q=0.8");
+            if (url.getHost() != null && url.getHost().contains("gtimg.cn")) {
+                conn.setRequestProperty("Referer", "https://y.qq.com/");
+            }
+            int code = conn.getResponseCode();
+            if (code < 200 || code >= 300) return null;
+            byte[] bytes;
+            try (InputStream in = conn.getInputStream();
+                 ByteArrayOutputStream bos = new ByteArrayOutputStream()) {
+                byte[] buf = new byte[8192];
+                int n, total = 0;
+                while ((n = in.read(buf)) > 0) {
+                    total += n;
+                    if (total > 4 * 1024 * 1024) return null;
+                    bos.write(buf, 0, n);
+                }
+                bytes = bos.toByteArray();
+            }
+            Bitmap src = BitmapFactory.decodeByteArray(bytes, 0, bytes.length);
+            if (src == null) return null;
+            Bitmap bmp = Bitmap.createScaledBitmap(src, 32, 32, true);
+            if (bmp != src) src.recycle();
+            int[] px = new int[32 * 32];
+            bmp.getPixels(px, 0, 32, 0, 0, 32, 32);
+            bmp.recycle();
+            int[] counts = new int[24];
+            float[] weights = new float[24];
+            for (int color : px) {
+                if (Color.alpha(color) < 160) continue;
+                int r = Color.red(color), g = Color.green(color), b = Color.blue(color);
+                int max = Math.max(r, Math.max(g, b));
+                int min = Math.min(r, Math.min(g, b));
+                float l = (max + min) / 510f;
+                if (l < 0.10f || l > 0.93f) continue;
+                int d = max - min;
+                float sat = max == 0 ? 0f : (float) d / max;
+                if (sat < 0.14f) continue;
+                float h;
+                if (max == r) h = ((g - b) / (float) d) % 6f;
+                else if (max == g) h = (b - r) / (float) d + 2f;
+                else h = (r - g) / (float) d + 4f;
+                h = (h * 60f + 360f) % 360f;
+                int bin = Math.min(23, Math.max(0, (int) (h / 15f)));
+                counts[bin]++;
+                weights[bin] += sat * (0.45f + (1f - Math.abs(l - 0.55f) * 1.4f));
+            }
+            int first = -1, second = -1;
+            for (int i = 0; i < 24; i++) {
+                if (counts[i] > 2 && weights[i] > 0f && (first < 0 || weights[i] > weights[first])) first = i;
+            }
+            if (first < 0) return null;
+            float firstHue = first * 15f + 7.5f;
+            for (int i = 0; i < 24; i++) {
+                if (i == first || counts[i] <= 2) continue;
+                float hue = i * 15f + 7.5f;
+                float dist = Math.abs(hue - firstHue);
+                dist = Math.min(dist, 360f - dist);
+                if (dist < 42f || weights[i] < weights[first] * 0.18f) continue;
+                if (second < 0 || weights[i] > weights[second]) second = i;
+            }
+            if (second < 0) {
+                for (int i = 0; i < 24; i++) {
+                    if (i == first || counts[i] <= 2) continue;
+                    float hue = i * 15f + 7.5f;
+                    float dist = Math.abs(hue - firstHue);
+                    dist = Math.min(dist, 360f - dist);
+                    if (dist < 30f) continue;
+                    if (second < 0 || weights[i] > weights[second]) second = i;
+                }
+            }
+            int h1 = Math.round(firstHue);
+            int h2 = second >= 0 ? Math.round(second * 15f + 7.5f) : (h1 + 46) % 360;
+            return new int[]{h1, h2};
+        } catch (Exception e) {
+            return null;
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
+    }
+
     private class Bridge {
         @JavascriptInterface
         public String getSystemTheme() {
@@ -1668,6 +1764,31 @@ public class MainActivity extends Activity {
                 }
                 callJs("window.__onTrackMeta && window.__onTrackMeta(" + JSONObject.quote(out.toString()) + ")");
             }, "MusicSorter-track-meta").start();
+        }
+
+        @JavascriptInterface
+        public void getCoverPalette(final String payloadJson) {
+            new Thread(() -> {
+                JSONObject out = new JSONObject();
+                String requestId = "";
+                try {
+                    JSONObject req = new JSONObject(payloadJson == null ? "{}" : payloadJson);
+                    requestId = req.optString("requestId", "");
+                    String url = req.optString("url", "");
+                    out.put("requestId", requestId);
+                    int[] hues = (url == null || url.trim().isEmpty()) ? null : extractCoverHues(url.trim());
+                    if (hues == null) {
+                        out.put("ok", false);
+                    } else {
+                        out.put("ok", true);
+                        out.put("h1", hues[0]);
+                        out.put("h2", hues[1]);
+                    }
+                } catch (Exception e) {
+                    try { out = new JSONObject(); out.put("requestId", requestId); out.put("ok", false); } catch (Exception ignored) {}
+                }
+                callJs("window.__onCoverPalette && window.__onCoverPalette(" + JSONObject.quote(out.toString()) + ")");
+            }, "MusicSorter-cover-palette").start();
         }
 
         @JavascriptInterface

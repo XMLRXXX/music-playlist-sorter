@@ -2,7 +2,7 @@
 (function () {
   'use strict';
 
-  const APP_VERSION = '0.5.11';
+  const APP_VERSION = '0.5.13';
   const STORAGE_KEY = 'musicsorter_android_v1';
   const AUTO_CLASSIFY_VERSION = 5;
   const UNCLS_BIG = '其他 / 未分类';
@@ -1051,7 +1051,7 @@
     document.documentElement.dataset.theme = resolved;
     document.documentElement.style.colorScheme = resolved;
     const meta = document.querySelector('meta[name="theme-color"]');
-    if (meta) meta.setAttribute('content', resolved === 'dark' ? '#000000' : '#F4F5F9');
+    if (meta) meta.setAttribute('content', resolved === 'dark' ? '#05070F' : '#EBF1FB');
     if (bridge) { try { bridge.setSystemBars(resolved); } catch (e) {} }
     applyAccent(resolved);
     const btn = qs('#theme-quick-btn');
@@ -1761,10 +1761,12 @@
     loading: false, playing: false, hasUrl: false, error: '', trial: false,
     duration: 0, currentTime: 0, seeking: false, requestSeq: 0, refreshRetried: false,
     fullOpen: false, closeTimer: 0, meta: null, metaRequestId: '', lyrics: [], lyricIndex: -2,
-    shuffle: false, shufflePool: [], history: [], coverFailedKey: ''
+    shuffle: false, shufflePool: [], history: [], coverFailedKey: '',
+    fpPage: 2, lyricRenderedIndex: -99, lyricUserScrollUntil: 0, paletteKey: '', paletteReq: ''
   };
   const trackMetaCache = {};
   let metaRequestSeq = 0;
+  let paletteRequestSeq = 0;
   function trackMetaKey(track) {
     return (state.activePlatform === 'qq' ? 'qq' : 'netease') + ':' + String(track && (track.songId || track.mid || track.title) || '');
   }
@@ -1774,12 +1776,125 @@
     for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); }
     return Math.abs(h);
   }
+  function paletteVarsFrom(h1, h2) {
+    return '--fp-h1:' + h1 + ';--fp-h2:' + h2 + ';';
+  }
   function songPaletteVars(track) {
+    const cached = trackMetaCache[trackMetaKey(track)];
+    if (cached && cached.palette) return paletteVarsFrom(cached.palette.h1, cached.palette.h2);
     const h = songHash(track);
     const h1 = h % 360;
     const h2 = (h1 + 72 + (h % 53)) % 360;
-    return '--fp-h1:' + h1 + ';--fp-h2:' + h2 + ';';
+    return paletteVarsFrom(h1, h2);
   }
+  function applyFullPlayerPalette(palette) {
+    const el = qs('#fp-full');
+    if (!el || !palette) return;
+    el.style.setProperty('--fp-h1', String(palette.h1));
+    el.style.setProperty('--fp-h2', String(palette.h2));
+  }
+  function extractCoverPaletteJs(url, key, req) {
+    if (!url) return;
+    try {
+      const img = new Image();
+      img.crossOrigin = 'anonymous';
+      img.onload = function () {
+        if (!player.current || trackMetaKey(player.current) !== key || String(player.paletteReq) !== String(req)) return;
+        try {
+          const size = 32;
+          const cv = document.createElement('canvas');
+          cv.width = size; cv.height = size;
+          const cx = cv.getContext('2d', { willReadFrequently: true });
+          cx.drawImage(img, 0, 0, size, size);
+          const data = cx.getImageData(0, 0, size, size).data;
+          const bins = [];
+          for (let i = 0; i < 24; i++) bins.push({ n: 0, w: 0 });
+          for (let i = 0; i < data.length; i += 4) {
+            const r = data[i], g = data[i + 1], b = data[i + 2], a = data[i + 3];
+            if (a < 160) continue;
+            const max = Math.max(r, g, b), min = Math.min(r, g, b);
+            const l = (max + min) / 510;
+            if (l < 0.10 || l > 0.93) continue;
+            const d = max - min;
+            const sat = max === 0 ? 0 : d / max;
+            if (sat < 0.14) continue;
+            let h;
+            if (max === r) h = ((g - b) / d) % 6;
+            else if (max === g) h = (b - r) / d + 2;
+            else h = (r - g) / d + 4;
+            h = (h * 60 + 360) % 360;
+            const bin = bins[Math.floor(h / 15) % 24];
+            bin.n++;
+            bin.w += sat * (0.45 + (1 - Math.abs(l - 0.55) * 1.4));
+          }
+          const list = bins.map(function (b, idx) {
+            return { hue: idx * 15 + 7.5, w: b.w, n: b.n };
+          }).filter(function (b) { return b.n > 2 && b.w > 0; }).sort(function (a, b) { return b.w - a.w; });
+          if (!list.length) return;
+          const first = list[0];
+          let second = null;
+          for (let i = 1; i < list.length; i++) {
+            const dist = Math.abs(list[i].hue - first.hue);
+            if (Math.min(dist, 360 - dist) >= 42 && list[i].w >= first.w * 0.18) { second = list[i]; break; }
+          }
+          if (!second) {
+            for (let i = 1; i < list.length; i++) {
+              const dist = Math.abs(list[i].hue - first.hue);
+              if (Math.min(dist, 360 - dist) >= 30) { second = list[i]; break; }
+            }
+          }
+          window.__onCoverPalette(JSON.stringify({
+            ok: true, requestId: req,
+            h1: Math.round(first.hue),
+            h2: Math.round(second ? second.hue : (first.hue + 46) % 360)
+          }));
+        } catch (e) {}
+      };
+      img.onerror = function () {};
+      img.src = url;
+    } catch (e) {}
+  }
+  function requestCoverPalette(track, cover) {
+    if (!track || !cover) return;
+    const key = trackMetaKey(track);
+    const cached = trackMetaCache[key];
+    if (cached && cached.palette) {
+      if (player.current && trackMetaKey(player.current) === key) applyFullPlayerPalette(cached.palette);
+      return;
+    }
+    const req = String(++paletteRequestSeq);
+    player.paletteKey = key;
+    player.paletteReq = req;
+    let nativePalette = false;
+    if (bridge && typeof bridge.getCoverPalette === 'function') {
+      nativePalette = true;
+      try { bridge.getCoverPalette(JSON.stringify({ requestId: req, url: String(cover) })); }
+      catch (e) { nativePalette = false; }
+    }
+    if (!nativePalette || /^data:/i.test(String(cover))) extractCoverPaletteJs(String(cover), key, req);
+  }
+  window.__onCoverPalette = function (raw) {
+    let res = null;
+    try { res = typeof raw === 'string' ? JSON.parse(raw) : raw; } catch (e) {}
+    if (!res || typeof res !== 'object') return;
+    if (!player.current || String(res.requestId || '') !== String(player.paletteReq)) return;
+    const key = trackMetaKey(player.current);
+    if (res.ok === false) {
+      const meta = trackMetaFor(player.current);
+      if (meta && meta.cover) extractCoverPaletteJs(meta.cover, key, player.paletteReq);
+      return;
+    }
+    const h1 = Number(res.h1), h2 = Number(res.h2);
+    if (!isFinite(h1) || !isFinite(h2)) return;
+    const palette = {
+      h1: Math.round(((h1 % 360) + 360) % 360),
+      h2: Math.round(((h2 % 360) + 360) % 360)
+    };
+    if (trackMetaCache[key]) trackMetaCache[key].palette = palette;
+    if (player.meta && player.meta.key === key) player.meta.palette = palette;
+    applyFullPlayerPalette(palette);
+    updateMiniCover();
+  };
   let msAudio = null;
   function getAudio() {
     if (!msAudio) msAudio = qs('#ms-audio');
@@ -1802,6 +1917,7 @@
     player.meta = null; player.metaRequestId = ''; player.lyrics = []; player.lyricIndex = -2;
     player.shufflePool = []; player.history = []; player.coverFailedKey = '';
     player.shuffle = false; player.dirtyAfterClose = false;
+    player.fpPage = 2; player.lyricRenderedIndex = -99; player.lyricUserScrollUntil = 0; player.paletteKey = ''; player.paletteReq = '';
     if (player.closeTimer) { clearTimeout(player.closeTimer); player.closeTimer = 0; }
     player.fullOpen = false;
     document.body.classList.remove('fp-open');
@@ -1839,7 +1955,8 @@
     const cover = meta && meta.cover && player.coverFailedKey !== key ? String(meta.cover) : '';
     const title = String(track && track.title || '').trim();
     const letter = (title ? (Array.from(title)[0] || '♪') : '♪').toUpperCase();
-    return '<span class="' + (cls || 'fp-cover') + '" style="' + songPaletteVars(track) + '">' +
+    const styleAttr = cls === 'fp-cover' ? '' : ' style="' + songPaletteVars(track) + '"';
+    return '<span class="' + (cls || 'fp-cover') + '"' + styleAttr + '>' +
       '<span class="cover-letter">' + esc(letter) + '</span>' +
       (cover ? '<img class="cover-img" src="' + attr(cover) + '" alt="" draggable="false">' : '') +
     '</span>';
@@ -1883,14 +2000,14 @@
     const cached = trackMetaCache[key];
     if (cached) {
       player.metaRequestId = '';
-      player.meta = { key: key, loading: false, cover: cached.cover || '', lyricRaw: cached.lyric || '', album: cached.album || track.album || '', error: '' };
+      player.meta = { key: key, loading: false, cover: cached.cover || '', lyricRaw: cached.lyric || '', album: cached.album || track.album || '', error: '', palette: cached.palette || null };
       player.lyrics = parseLrc(cached.lyric || '');
       player.lyricIndex = -2;
       return;
     }
     const req = String(++metaRequestSeq);
     player.metaRequestId = req;
-    player.meta = { key: key, loading: true, cover: '', lyricRaw: '', album: track.album || '', error: '' };
+    player.meta = { key: key, loading: true, cover: '', lyricRaw: '', album: track.album || '', error: '', palette: null };
     player.lyrics = [];
     player.lyricIndex = -2;
     if (!bridge || typeof bridge.getTrackMeta !== 'function') { player.meta.loading = false; return; }
@@ -1914,11 +2031,12 @@
     const lyric = res.lyric ? String(res.lyric) : '';
     const album = res.album ? String(res.album) : String(player.current.album || '');
     player.metaRequestId = '';
-    player.meta = { key: key, loading: false, cover: cover, lyricRaw: lyric, album: album, error: '' };
+    const cachedPalette = trackMetaCache[key] && trackMetaCache[key].palette ? trackMetaCache[key].palette : null;
+    player.meta = { key: key, loading: false, cover: cover, lyricRaw: lyric, album: album, error: '', palette: cachedPalette };
     player.lyrics = parseLrc(lyric);
     player.lyricIndex = -2;
     if (res.ok !== false || cover || lyric) {
-      trackMetaCache[key] = { cover: cover, lyric: lyric, album: album };
+      trackMetaCache[key] = { cover: cover, lyric: lyric, album: album, palette: cachedPalette };
       const keys = Object.keys(trackMetaCache);
       if (keys.length > 60) delete trackMetaCache[keys[0]];
     }
@@ -1933,13 +2051,16 @@
     const slot = qs('#fp-cover-slot');
     if (slot) { slot.innerHTML = coverArtHtml(cur, 'fp-cover'); bindCoverImages(slot); }
     const albumChip = qs('#fp-album-chip');
+    const metaNow = trackMetaFor(cur);
     if (albumChip) {
-      const meta = trackMetaFor(cur);
-      const album = (meta && meta.album) || cur.album || '';
+      const album = (metaNow && metaNow.album) || cur.album || '';
       albumChip.textContent = album;
       albumChip.classList.toggle('hidden', !album);
     }
     updateMiniCover();
+    if (metaNow && metaNow.palette) applyFullPlayerPalette(metaNow.palette);
+    const coverNow = metaNow && metaNow.cover && player.coverFailedKey !== trackMetaKey(cur) ? metaNow.cover : '';
+    if (coverNow) requestCoverPalette(cur, coverNow);
   }
   function findLyricIndex(t) {
     const lines = player.lyrics || [];
@@ -1950,38 +2071,76 @@
     }
     return ans;
   }
+  function scrollFullPlayerLyrics(idx, instant) {
+    const sc = qs('#fp-lyrics-scroll');
+    if (!sc) return;
+    const row = idx >= 0 ? sc.querySelector('.fp-lyric-row[data-i="' + idx + '"]') : null;
+    if (!row) {
+      if (idx < 0) { try { sc.scrollTo({ top: 0, behavior: instant ? 'auto' : 'smooth' }); } catch (e) { sc.scrollTop = 0; } }
+      return;
+    }
+    const r = row.getBoundingClientRect();
+    const c = sc.getBoundingClientRect();
+    const delta = (r.top + r.height / 2) - (c.top + c.height * 0.44);
+    const top = Math.max(0, sc.scrollTop + delta);
+    try { sc.scrollTo({ top: top, behavior: instant ? 'auto' : 'smooth' }); }
+    catch (e) { sc.scrollTop = top; }
+  }
   function updateFullPlayerLyric(force) {
     if (!player.fullOpen || !player.current) return;
     const box = qs('#fp-lyric');
-    if (!box) return;
+    const list = qs('#fp-lyrics-list');
+    if (!box && !list) return;
     const lines = player.lyrics || [];
+    const loading = !!(player.meta && player.meta.loading);
     if (!lines.length) {
-      const loading = !!(player.meta && player.meta.loading);
       const msg = loading ? '歌词加载中…' : '暂无歌词';
-      if (force || box.dataset.kind !== 'empty' || box.textContent !== msg) {
+      if (box && (force || box.dataset.kind !== 'empty' || box.textContent !== msg)) {
         box.dataset.kind = 'empty';
-        box.innerHTML = '<div class="fp-lyric-empty">' + esc(msg) + '</div>';
+        box.dataset.idx = '';
+        box.innerHTML = '<span class="fp-lyric-empty">' + esc(msg) + '</span>';
+      }
+      if (list && (force || list.dataset.sig !== 'empty:' + msg)) {
+        list.dataset.sig = 'empty:' + msg;
+        list.innerHTML = '<div class="fp-lyrics-empty">' + esc(msg) + '</div>';
       }
       player.lyricIndex = -2;
+      player.lyricRenderedIndex = -2;
       return;
     }
     const idx = findLyricIndex(Number(player.currentTime) || 0);
-    if (!force && idx === player.lyricIndex && box.dataset.kind === 'lrc') return;
-    player.lyricIndex = idx;
-    box.dataset.kind = 'lrc';
-    let prevText = '', activeText = '', nextText = '';
-    if (idx < 0) {
-      activeText = '♪ 前奏';
-      nextText = lines[0] ? lines[0].text : '';
-    } else {
-      prevText = idx > 0 ? lines[idx - 1].text : '';
-      activeText = lines[idx].text;
-      nextText = idx + 1 < lines.length ? lines[idx + 1].text : '';
+    if (box && (force || box.dataset.kind !== 'lrc' || box.dataset.idx !== String(idx))) {
+      box.dataset.kind = 'lrc';
+      box.dataset.idx = String(idx);
+      box.textContent = idx < 0 ? '♪ 前奏' : lines[idx].text;
+      const wrap = qs('#fp-lyric-preview');
+      if (wrap) {
+        wrap.classList.remove('is-swap');
+        if (!force) { void wrap.offsetWidth; wrap.classList.add('is-swap'); }
+      }
     }
-    box.innerHTML =
-      '<div class="fp-lyric-line fp-lyric-prev">' + esc(prevText || ' ') + '</div>' +
-      '<div class="fp-lyric-line fp-lyric-active">' + esc(activeText) + '</div>' +
-      '<div class="fp-lyric-line fp-lyric-next">' + esc(nextText || ' ') + '</div>';
+    if (list) {
+      const sig = lines.length + '|' + lines[0].text + '|' + lines[lines.length - 1].text;
+      if (force || list.dataset.sig !== sig) {
+        list.dataset.sig = sig;
+        let html = '';
+        for (let i = 0; i < lines.length; i++) {
+          html += '<div class="fp-lyric-row" data-i="' + i + '">' + esc(lines[i].text) + '</div>';
+        }
+        list.innerHTML = html;
+        player.lyricRenderedIndex = -99;
+      }
+      if (force || idx !== player.lyricRenderedIndex) {
+        const rows = list.querySelectorAll('.fp-lyric-row');
+        for (let i = 0; i < rows.length; i++) {
+          rows[i].classList.toggle('active', i === idx);
+          rows[i].classList.toggle('past', idx >= 0 && i < idx);
+        }
+        player.lyricRenderedIndex = idx;
+        if (Date.now() > (player.lyricUserScrollUntil || 0)) scrollFullPlayerLyrics(idx, !!force);
+      }
+    }
+    player.lyricIndex = idx;
   }
   function isCurrentSongLiked() {
     const cur = player.current;
@@ -1992,12 +2151,13 @@
   }
   function updateFullPlayerHeart() {
     const liked = isCurrentSongLiked();
-    const fp = qs('#fp-heart-btn');
-    if (fp) {
+    ['#fp-heart-btn', '#fp-heart-lyrics'].forEach(function (sel) {
+      const fp = qs(sel);
+      if (!fp) return;
       fp.classList.toggle('liked', liked);
       fp.setAttribute('aria-pressed', liked ? 'true' : 'false');
       fp.setAttribute('aria-label', liked ? '取消喜欢' : '喜欢');
-    }
+    });
     const mini = qs('#player-mini-like');
     if (mini) {
       mini.classList.toggle('liked', liked);
@@ -2025,51 +2185,127 @@
     }
     const trial = qs('#fp-trial-chip');
     if (trial) trial.classList.toggle('hidden', !player.trial);
+    const qIdx = qs('.fp-q-row.current .fp-q-idx');
+    if (qIdx) {
+      qIdx.innerHTML = player.loading ? spinnerHTML('tiny on-brand') : icon(player.playing ? 'pause' : 'play');
+    }
     updateFullPlayerHeart();
+  }
+  function setFpPage(idx, instant) {
+    if (!player.fullOpen) return;
+    const page = Math.max(0, Math.min(2, Number(idx) || 0));
+    player.fpPage = page;
+    const pager = qs('#fp-pager');
+    const track = qs('#fp-track');
+    if (pager && track) {
+      const w = pager.clientWidth || window.innerWidth || 390;
+      pager.classList.toggle('is-dragging', !!instant);
+      track.style.transform = 'translate3d(' + (-page * w) + 'px,0,0)';
+      if (instant) {
+        requestAnimationFrame(function () {
+          const p2 = qs('#fp-pager');
+          if (p2) p2.classList.remove('is-dragging');
+        });
+      }
+    }
+    document.querySelectorAll('.fp-pager-dot').forEach(function (b) {
+      const on = Number(b.dataset.page) === page;
+      b.classList.toggle('active', on);
+      b.setAttribute('aria-selected', on ? 'true' : 'false');
+      b.setAttribute('tabindex', on ? '0' : '-1');
+    });
+    const fp = qs('#fp-full');
+    if (fp) fp.dataset.page = String(page);
+    if (page === 1) {
+      player.lyricRenderedIndex = -99;
+      updateFullPlayerLyric(true);
+    }
   }
   function fullPlayerHtml() {
     const cur = player.current;
     const meta = trackMetaFor(cur);
     const album = (meta && meta.album) || cur.album || '';
     const platformLabel = state.activePlatform === 'qq' ? 'QQ 音乐' : '网易云音乐';
-    const playlistLabel = player.playlistName || platformLabel;
+    const liked = isCurrentSongLiked();
     const seekVal = player.duration > 0 ? Math.min(1000, Math.round(player.currentTime / player.duration * 1000)) : 0;
     const pct = (seekVal / 10).toFixed(1) + '%';
-    return '<div class="fp-full' + (player.playing && !player.loading ? ' is-playing' : '') + (player.loading ? ' is-loading' : '') + (player.error ? ' is-error' : '') + '" id="fp-full" role="dialog" aria-modal="true" aria-label="正在播放：' + attr(cur.title || '未知歌曲') + '" style="' + songPaletteVars(cur) + '">' +
+    const curIdx = player.index;
+    const queueRows = player.queue.map(function (t, i) {
+      const active = i === curIdx;
+      let lead = String(i + 1);
+      if (active) {
+        if (player.loading) lead = spinnerHTML('tiny on-brand');
+        else lead = icon(player.playing ? 'pause' : 'play');
+      }
+      const sub = String(t.artist || '未知歌手') + (t.album ? ' · ' + String(t.album) : '');
+      return '<button class="fp-q-row' + (active ? ' current' : '') + '" type="button" data-action="player-queue-pick" data-index="' + i + '">' +
+        '<span class="fp-q-idx">' + lead + '</span>' +
+        '<span class="fp-q-main"><span class="fp-q-title">' + esc(t.title || '未知歌曲') + '</span><span class="fp-q-sub">' + esc(sub) + '</span></span>' +
+        (active ? '<span class="fp-q-now">正在播放</span>' : '') +
+      '</button>';
+    }).join('');
+    const queueHtml = '<div class="fp-queue-head"><h2 class="fp-queue-title">播放队列</h2><span class="fp-queue-count">共 ' + player.queue.length + ' 首</span></div>' +
+      '<div class="fp-queue-scroll" id="fp-queue-scroll"><div class="fp-queue-list" id="fp-queue-list">' +
+      (queueRows || '<div class="fp-queue-empty">播放队列还是空的</div>') +
+      '</div></div>';
+    return '<div class="fp-full' + (player.playing && !player.loading ? ' is-playing' : '') + (player.loading ? ' is-loading' : '') + (player.error ? ' is-error' : '') + '" id="fp-full" role="dialog" aria-modal="true" aria-label="正在播放：' + attr(cur.title || '未知歌曲') + '" data-page="' + player.fpPage + '" style="' + songPaletteVars(cur) + '">' +
       '<div class="fp-ambient" aria-hidden="true"><span class="fp-orb fp-orb-a"></span><span class="fp-orb fp-orb-b"></span><span class="fp-orb fp-orb-c"></span><span class="fp-grain"></span></div>' +
       '<div class="fp-shell">' +
         '<div class="fp-head fp-drag-zone">' +
           '<button class="fp-icon-btn fp-close" type="button" data-action="player-collapse" aria-label="收起播放器">' + icon('chevron-down') + '</button>' +
-          '<div class="fp-head-mid"><span class="fp-head-kicker">正在播放</span><span class="fp-head-sub">' + esc(playlistLabel) + '</span></div>' +
+          '<div class="fp-pager-dots" role="tablist" aria-label="播放器页面">' +
+            '<button class="fp-pager-dot" type="button" role="tab" data-action="fp-page" data-page="0" aria-label="播放队列" aria-selected="false"></button>' +
+            '<button class="fp-pager-dot" type="button" role="tab" data-action="fp-page" data-page="1" aria-label="歌词" aria-selected="false"></button>' +
+            '<button class="fp-pager-dot" type="button" role="tab" data-action="fp-page" data-page="2" aria-label="播放页" aria-selected="false"></button>' +
+          '</div>' +
           '<span class="fp-platform">' + esc(platformLabel) + '</span>' +
         '</div>' +
-        '<div class="fp-stage fp-drag-zone">' +
-          '<div class="fp-deck">' +
-            '<div class="fp-deck-glow" aria-hidden="true"></div>' +
-            '<div class="fp-vinyl">' +
-              '<div class="fp-disc">' +
-                '<span class="fp-disc-sheen" aria-hidden="true"></span>' +
-                '<div class="fp-label" id="fp-cover-slot">' + coverArtHtml(cur, 'fp-cover') + '</div>' +
-                '<span class="fp-spindle" aria-hidden="true"></span>' +
+        '<div class="fp-pager" id="fp-pager">' +
+          '<div class="fp-track" id="fp-track">' +
+            '<section class="fp-page fp-queue-page" data-page="0" aria-label="播放队列">' + queueHtml + '</section>' +
+            '<section class="fp-page fp-lyrics-page" data-page="1" aria-label="歌词">' +
+              '<div class="fp-lyrics-ambient" aria-hidden="true"></div>' +
+              '<div class="fp-lyrics-inner">' +
+                '<div class="fp-lyrics-head">' +
+                  '<div class="fp-lyrics-titles"><h2 class="fp-lyrics-title">' + esc(cur.title || '未知歌曲') + '</h2><div class="fp-lyrics-artist">' + esc(cur.artist || '未知歌手') + '</div></div>' +
+                  '<button class="fp-heart' + (liked ? ' liked' : '') + '" id="fp-heart-lyrics" type="button" data-action="player-like" aria-label="' + (liked ? '取消喜欢' : '喜欢') + '" aria-pressed="' + (liked ? 'true' : 'false') + '">' + icon('heart') + '</button>' +
+                '</div>' +
+                '<div class="fp-lyrics-scroll" id="fp-lyrics-scroll"><div class="fp-lyrics-list" id="fp-lyrics-list"></div></div>' +
               '</div>' +
-              '<span class="fp-disc-glare" aria-hidden="true"></span>' +
-            '</div>' +
-            '<div class="fp-tonearm" aria-hidden="true"><span class="fp-arm-pivot"></span><span class="fp-arm-shaft"><span class="fp-arm-rod"></span><span class="fp-arm-head"></span></span></div>' +
-            '<div class="fp-deck-foot" aria-hidden="true"><span class="fp-led"></span><span class="fp-brand-mark">MUSICSORTER · TURNTABLE</span></div>' +
+            '</section>' +
+            '<section class="fp-page fp-player-page" data-page="2" aria-label="播放页">' +
+              '<div class="fp-stage fp-drag-zone">' +
+                '<div class="fp-deck">' +
+                  '<div class="fp-deck-glow" aria-hidden="true"></div>' +
+                  '<div class="fp-vinyl">' +
+                    '<div class="fp-disc">' +
+                      '<span class="fp-disc-sheen" aria-hidden="true"></span>' +
+                      '<div class="fp-label" id="fp-cover-slot">' + coverArtHtml(cur, 'fp-cover') + '</div>' +
+                      '<span class="fp-spindle" aria-hidden="true"></span>' +
+                    '</div>' +
+                    '<span class="fp-disc-glare" aria-hidden="true"></span>' +
+                  '</div>' +
+                  '<div class="fp-tonearm" aria-hidden="true"><span class="fp-arm-pivot"></span><span class="fp-arm-shaft"><span class="fp-arm-rod"></span><span class="fp-arm-head"></span></span></div>' +
+                  '<div class="fp-deck-foot" aria-hidden="true"><span class="fp-led"></span></div>' +
+                '</div>' +
+              '</div>' +
+              '<div class="fp-info">' +
+                '<div class="fp-info-top">' +
+                  '<div class="fp-titles"><h1 class="fp-title">' + esc(cur.title || '未知歌曲') + '</h1><div class="fp-artist">' + esc(cur.artist || '未知歌手') + '</div></div>' +
+                  '<button class="fp-heart' + (liked ? ' liked' : '') + '" id="fp-heart-btn" type="button" data-action="player-like" aria-label="' + (liked ? '取消喜欢' : '喜欢') + '" aria-pressed="' + (liked ? 'true' : 'false') + '">' + icon('heart') + '</button>' +
+                '</div>' +
+                '<div class="fp-chips">' +
+                  '<span class="fp-chip fp-chip-brand">' + esc(platformLabel) + '</span>' +
+                  '<span class="fp-chip fp-chip-album' + (album ? '' : ' hidden') + '" id="fp-album-chip">' + esc(album) + '</span>' +
+                  '<span class="fp-chip fp-chip-trial' + (player.trial ? '' : ' hidden') + '" id="fp-trial-chip">试听片段</span>' +
+                  (player.error ? '<span class="fp-chip fp-chip-error">' + esc(player.error) + '</span>' : '') +
+                '</div>' +
+                '<button class="fp-lyric-preview" id="fp-lyric-preview" type="button" data-action="fp-page" data-page="1" aria-label="查看歌词">' +
+                  '<span class="fp-lyric-preview-text" id="fp-lyric" aria-live="off"></span>' + icon('chevron-right') +
+                '</button>' +
+              '</div>' +
+            '</section>' +
           '</div>' +
-        '</div>' +
-        '<div class="fp-info">' +
-          '<div class="fp-info-top">' +
-            '<div class="fp-titles"><h1 class="fp-title">' + esc(cur.title || '未知歌曲') + '</h1><div class="fp-artist">' + esc(cur.artist || '未知歌手') + '</div></div>' +
-            '<button class="fp-heart' + (isCurrentSongLiked() ? ' liked' : '') + '" id="fp-heart-btn" type="button" data-action="player-like" aria-label="' + (isCurrentSongLiked() ? '取消喜欢' : '喜欢') + '" aria-pressed="' + (isCurrentSongLiked() ? 'true' : 'false') + '">' + icon('heart') + '</button>' +
-          '</div>' +
-          '<div class="fp-chips">' +
-            '<span class="fp-chip fp-chip-brand">' + esc(platformLabel) + '</span>' +
-            '<span class="fp-chip fp-chip-album' + (album ? '' : ' hidden') + '" id="fp-album-chip">' + esc(album) + '</span>' +
-            '<span class="fp-chip fp-chip-trial' + (player.trial ? '' : ' hidden') + '" id="fp-trial-chip">试听片段</span>' +
-            (player.error ? '<span class="fp-chip fp-chip-error">' + esc(player.error) + '</span>' : '') +
-          '</div>' +
-          '<div class="fp-lyric" id="fp-lyric" aria-live="off"></div>' +
         '</div>' +
         '<div class="fp-controls">' +
           '<div class="fp-progress-row">' +
@@ -2082,7 +2318,7 @@
             '<button class="fp-ctl" type="button" data-action="player-prev" aria-label="上一首">' + icon('skip-prev') + '</button>' +
             '<button class="fp-play" id="fp-play-btn" type="button" data-action="player-toggle" aria-label="播放"></button>' +
             '<button class="fp-ctl" type="button" data-action="player-next" aria-label="下一首">' + icon('skip-next') + '</button>' +
-            '<button class="fp-ctl fp-ctl-side" type="button" data-action="player-queue" aria-label="播放队列">' + icon('queue') + '</button>' +
+            '<button class="fp-ctl fp-ctl-side" type="button" data-action="fp-page" data-page="0" aria-label="播放队列">' + icon('queue') + '</button>' +
           '</div>' +
         '</div>' +
       '</div>' +
@@ -2095,13 +2331,20 @@
     root.innerHTML = fullPlayerHtml();
     bindCoverImages(root);
     syncFullPlayerState();
+    setFpPage(player.fpPage, true);
     updateFullPlayerLyric(true);
     updatePlayerProgressDom();
+    const cur = player.current;
+    const meta = trackMetaFor(cur);
+    if (meta && meta.palette) applyFullPlayerPalette(meta.palette);
+    const cover = meta && meta.cover && player.coverFailedKey !== trackMetaKey(cur) ? meta.cover : '';
+    if (cover) requestCoverPalette(cur, cover);
   }
   function openFullPlayer() {
     if (!player.current) return;
     if (player.closeTimer) { clearTimeout(player.closeTimer); player.closeTimer = 0; }
     player.fullOpen = true;
+    player.fpPage = 2;
     document.body.classList.add('fp-open');
     renderFullPlayer();
     const el = qs('#fp-full');
@@ -7247,7 +7490,12 @@
   window.__pageLoaded = function () {};
 
   // ── 事件委托 ───────────────────────────────────────────
+  let fpSuppressClickUntil = 0;
   document.addEventListener('click', function (e) {
+    if (fpSuppressClickUntil && Date.now() < fpSuppressClickUntil && e.target && e.target.closest && e.target.closest('#fp-full')) {
+      fpSuppressClickUntil = 0;
+      return;
+    }
     const el = e.target.closest && e.target.closest('[data-action]');
     if (!el) return;
     const action = el.dataset.action;
@@ -7427,6 +7675,11 @@
       case 'player-collapse': closeFullPlayer(); break;
       case 'player-like': toggleCurrentLike(); break;
       case 'player-shuffle': togglePlayerShuffle(); break;
+      case 'fp-page': {
+        const page = parseInt(el.dataset.page, 10);
+        if (!isNaN(page)) { setFpPage(page); haptic(); }
+        break;
+      }
       case 'player-queue': openPlayerQueueSheet(); break;
       case 'player-queue-pick': {
         const idx = parseInt(el.dataset.index, 10);
@@ -7434,7 +7687,10 @@
         closeSheet();
         haptic();
         if (same) togglePlayer();
-        else if (!isNaN(idx)) { player.history = []; player.shufflePool = []; startPlayerTrack(idx, true); }
+        else if (!isNaN(idx)) {
+          player.history = []; player.shufflePool = []; startPlayerTrack(idx, true);
+          if (player.fullOpen) setFpPage(2);
+        }
         break;
       }
       case 'playlist-move-to': choosePlaylistMoveTarget(el.dataset.id); break;
@@ -7617,42 +7873,99 @@
     const row = e.target && e.target.closest ? e.target.closest('.pl-list-row') : null;
     if (row) e.preventDefault();
   });
-  // 全屏播放器下滑收起
+  // 全屏播放器手势：横向切页（队列 / 歌词 / 播放）+ 播放页下滑收起
   let fpDrag = null;
   document.addEventListener('pointerdown', function (e) {
     if (!player.fullOpen) return;
     if (e.button != null && e.button !== 0) return;
-    if (e.target && e.target.closest && e.target.closest('button, input')) return;
-    const zone = e.target && e.target.closest ? e.target.closest('.fp-drag-zone') : null;
-    if (!zone) return;
-    fpDrag = { id: e.pointerId, startY: e.clientY, startX: e.clientX, dy: 0, active: false };
+    if (!e.target || !e.target.closest) return;
+    if (e.target.closest('.fp-controls, .fp-pager-dots, .fp-close, .fp-heart, #fp-lyric-preview, .fp-seek')) return;
+    if (e.target.closest('.fp-lyrics-scroll')) player.lyricUserScrollUntil = Date.now() + 4200;
+    const inPager = !!e.target.closest('.fp-pager');
+    const inHead = !!e.target.closest('.fp-head');
+    if (!inPager && !inHead) return;
+    const canSwipe = inPager || inHead;
+    const canClose = player.fpPage === 2 && !!e.target.closest('.fp-player-page, .fp-head');
+    if (!canSwipe && !canClose) return;
+    const pager = qs('#fp-pager');
+    fpDrag = {
+      id: e.pointerId, startX: e.clientX, startY: e.clientY, dx: 0, dy: 0,
+      axis: '', pageStart: player.fpPage, canSwipe: canSwipe, canClose: canClose,
+      w: (pager && pager.clientWidth) || window.innerWidth || 390, moved: false
+    };
   }, { passive: true });
   document.addEventListener('pointermove', function (e) {
     if (!fpDrag || e.pointerId !== fpDrag.id) return;
-    const dy = e.clientY - fpDrag.startY;
     const dx = e.clientX - fpDrag.startX;
-    if (!fpDrag.active) {
-      if (Math.abs(dx) > 15 && Math.abs(dx) > Math.abs(dy)) { fpDrag = null; return; }
-      if (dy > 10 && dy > Math.abs(dx)) fpDrag.active = true;
-      else return;
+    const dy = e.clientY - fpDrag.startY;
+    if (!fpDrag.axis) {
+      if (Math.abs(dx) > 10 && Math.abs(dx) >= Math.abs(dy) * 1.15 && fpDrag.canSwipe) {
+        fpDrag.axis = 'x';
+        const pager = qs('#fp-pager');
+        if (pager) pager.classList.add('is-dragging');
+      } else if (dy > 10 && dy > Math.abs(dx) * 1.15 && fpDrag.canClose) {
+        fpDrag.axis = 'y';
+        const el = qs('#fp-full');
+        if (el) el.style.transition = 'none';
+      } else if (Math.abs(dx) > 12 || Math.abs(dy) > 12) {
+        fpDrag.axis = 'none';
+      } else {
+        return;
+      }
     }
-    if (dy > 0) {
-      fpDrag.dy = dy;
-      const el = qs('#fp-full');
-      if (el) { el.style.transition = 'none'; el.style.transform = 'translateY(' + Math.min(dy, window.innerHeight * 0.5) + 'px)'; }
+    if (fpDrag.axis === 'x') {
+      fpDrag.dx = dx; fpDrag.moved = true;
+      if (e.cancelable) e.preventDefault();
+      const track = qs('#fp-track');
+      if (!track) return;
+      let off = -fpDrag.pageStart * fpDrag.w + dx * 0.88;
+      const min = -2 * fpDrag.w, max = 0;
+      if (off > max) off = max + (off - max) * 0.28;
+      if (off < min) off = min + (off - min) * 0.28;
+      track.style.transform = 'translate3d(' + off.toFixed(1) + 'px,0,0)';
+    } else if (fpDrag.axis === 'y') {
+      if (dy > 0) {
+        fpDrag.dy = dy; fpDrag.moved = true;
+        if (e.cancelable) e.preventDefault();
+        const el = qs('#fp-full');
+        if (el) el.style.transform = 'translateY(' + Math.min(dy * 0.72, window.innerHeight * 0.45).toFixed(1) + 'px)';
+      }
     }
-  }, { passive: true });
+  }, { passive: false });
   function endFpDrag(e) {
     if (!fpDrag || (e && e.pointerId !== fpDrag.id)) return;
     const d = fpDrag;
     fpDrag = null;
+    const pager = qs('#fp-pager');
+    const track = qs('#fp-track');
     const el = qs('#fp-full');
+    if (pager) pager.classList.remove('is-dragging');
     if (el) { el.style.transition = ''; el.style.transform = ''; }
-    if (d.active && d.dy > 70) closeFullPlayer();
-    else if (d.active) haptic();
+    if (e && e.type === 'pointercancel') {
+      if (d.axis === 'x' && track) track.style.transform = 'translate3d(' + (-d.pageStart * d.w) + 'px,0,0)';
+      return;
+    }
+    if (d.moved) fpSuppressClickUntil = Date.now() + 650;
+    if (d.axis === 'x') {
+      const threshold = Math.min(72, Math.max(42, d.w * 0.16));
+      let target = d.pageStart;
+      if (d.dx > threshold) target = d.pageStart - 1;
+      else if (d.dx < -threshold) target = d.pageStart + 1;
+      target = Math.max(0, Math.min(2, target));
+      if (target !== d.pageStart) { setFpPage(target); haptic(); }
+      else if (track) track.style.transform = 'translate3d(' + (-d.pageStart * d.w) + 'px,0,0)';
+    } else if (d.axis === 'y') {
+      if (d.dy > 70) closeFullPlayer();
+      else haptic();
+    }
   }
   document.addEventListener('pointerup', endFpDrag, { passive: true });
   document.addEventListener('pointercancel', endFpDrag, { passive: true });
+  document.addEventListener('wheel', function (e) {
+    if (player.fullOpen && e.target && e.target.closest && e.target.closest('.fp-lyrics-scroll')) {
+      player.lyricUserScrollUntil = Date.now() + 4200;
+    }
+  }, { passive: true });
 
   document.addEventListener('scroll', function (e) {
     if (e.target && e.target.classList && e.target.classList.contains('wz-step-scroll')) updateWizardScrollbar();
@@ -7665,6 +7978,12 @@
     if (ui.tab === 'wizard') updateWizardScrollbar();
     if (ui.tab === 'likes') scheduleLikesVirtual();
     schedulePageScrollbar();
+    if (player.fullOpen) {
+      setFpPage(player.fpPage, true);
+      if (player.fpPage === 1 && Date.now() > (player.lyricUserScrollUntil || 0)) {
+        scrollFullPlayerLyrics(player.lyricIndex, true);
+      }
+    }
   });
 
   document.addEventListener('keydown', function (e) {
