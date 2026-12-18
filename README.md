@@ -90,6 +90,13 @@ MusicSorter 把「我喜欢的音乐」按流派、歌手、上线时间自动�
 
 源码、测试、项目结构，以及 Windows exe / Android APK 的构建方法见 [docs/DEV.md](docs/DEV.md)；安卓源码位于 [android/](android/)。每个版本的改动见 [CHANGELOG.md](CHANGELOG.md)，历史版本在 [Releases](https://github.com/XMLRXXX/music-playlist-sorter/releases)，问题反馈请提 [Issue](https://github.com/XMLRXXX/music-playlist-sorter/issues)。
 
+## 免责声明
+
+- 本项目为个人开发的非官方工具，与 QQ 音乐、网易云音乐及其关联公司无任何关联。
+- 软件按「现状」提供，不保证接口长期可用、分类结果完全准确或写入操作不会出错；使用前请自行备份歌单与重要数据。
+- 平台接口调整、风控、限流或账号异常可能导致登录 / 同步 / 写入失败或受限，请遵守平台服务条款并合理控制请求频率；因使用本工具造成的账号限制、数据丢失或其他损失，作者不承担责任。
+- 请勿使用本工具处理他人账号数据或用于任何违法用途；登录凭证仅保存在本机，请妥善保管。
+
 ## License
 
 [MIT](LICENSE)
