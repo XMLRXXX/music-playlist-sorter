@@ -54,6 +54,37 @@ pyinstaller --clean --noconfirm MusicSorter.spec
 
 打包入口是 `packaging/entry.py`，图标 / DPI 清单位于 `build/` 与 `packaging/MusicSorter.manifest`。
 
+## Android 端构建
+
+安卓端源码在仓库的 `android/` 目录，不依赖 Gradle，直接用 Android SDK build-tools 构建（minSdk 26 / targetSdk 35）。需要 JDK 17、Android SDK（platform 35 与 build-tools 35.0.0）以及自己的签名 keystore：
+
+```bash
+export ANDROID_SDK_ROOT=/path/to/android-sdk   # 或 ANDROID_HOME
+export JAVA_HOME=/path/to/jdk17
+export MUSICSORTER_KEYSTORE=/path/to/your.keystore
+export MUSICSORTER_KS_PASS='你的 keystore 密码'
+# 可选：MUSICSORTER_KS_ALIAS（默认 musicsorter）、MUSICSORTER_APK_NAME
+bash android/tools/build_apk.sh
+```
+
+脚本从 `android/app/src/main/AndroidManifest.xml` 读取 `versionCode` / `versionName`，产物写到 `android/build/MusicSorter-Android-v<版本>.apk`。`android/build/`、APK、keystore 均不进 Git；签名文件和密码不要写进仓库。
+
+安卓端结构：
+
+```
+android/
+  app/src/main/
+    AndroidManifest.xml
+    assets/www/          前端界面、分类规则与登录桥接（app.js / classifier.js / rules-data.js 等）
+    java/com/xmlrxxx/musicsorter/
+      MainActivity.java  原生壳、登录 WebView、文件与剪贴板桥接
+      QqClient.java      QQ 音乐登录与接口
+      NeteaseClient.java 网易云登录、手机号验证码与接口
+    res/                 图标与主题资源
+  app/libs/              zxing-core-3.5.3.jar（二维码）
+  tools/build_apk.sh     构建脚本
+```
+
 ## 项目结构
 
 ```
@@ -81,6 +112,7 @@ src/music_sorter/
   resources/          默认配置、规则、Tabler 图标
   web/                旧版网页控制台（serve 子命令兼容用）
 tests/                单元测试（unittest）
+android/              安卓端源码、zxing 依赖与 APK 构建脚本
 packaging/            PyInstaller 入口与 Windows 清单
 build/                 图标与打包中间产物
 docs/                  截图、开发文档
@@ -137,3 +169,5 @@ MusicSorter/
 2. 在仓库根目录跑全量测试和 `--self-test`。
 3. 提交后打标签 `vX.Y.Z` 并推送，等待 Actions 构建并生成 Release。
 4. 下载 Release 中的 `MusicSorter.exe` 在 Windows 上启动，检查 `--ui-diag`、界面显示与基本操作。
+5. 若本版包含 Android 端：更新 `android/app/src/main/AndroidManifest.xml` 的 `versionCode` / `versionName`，执行 `android/tools/build_apk.sh`；真机覆盖安装并检查登录、同步与主要页面。
+6. 安卓端 APK 与 Windows 桌面版共用同一个 Release：把 `MusicSorter-Android-v<版本>.apk` 作为附件上传，并把它的 SHA256 追加到 `SHA256SUMS.txt` 后覆盖上传，避免 `/releases/latest/download/MusicSorter.exe` 链接失效。

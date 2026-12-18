@@ -1,102 +1,93 @@
 <div align="center">
   <img src="build/icon.png" width="112" alt="MusicSorter 图标">
-  <h1>MusicSorter 歌单整理工作台</h1>
-  <p>把 QQ 音乐 / 网易云音乐的「我喜欢的音乐」，按流派、歌手、上线时间整理成你自己的歌单。本地桌面软件，Windows 单文件绿色 exe，不用装 Python。</p>
+  <h1>MusicSorter 歌单整理</h1>
+  <p>把 QQ 音乐 / 网易云音乐的「我喜欢的音乐」，按流派、歌手、上线时间整理成自己的歌单。<br>同一个仓库提供 Windows 桌面版和 Android 手机版。</p>
   <p>
     <a href="https://github.com/XMLRXXX/music-playlist-sorter/releases/latest"><img src="https://img.shields.io/github/v/release/XMLRXXX/music-playlist-sorter?label=release" alt="release"></a>
     <a href="https://github.com/XMLRXXX/music-playlist-sorter/releases"><img src="https://img.shields.io/github/downloads/XMLRXXX/music-playlist-sorter/total?label=downloads" alt="downloads"></a>
-    <img src="https://img.shields.io/badge/platform-Windows%2010%2F11%20x64-0078D6" alt="platform">
+    <img src="https://img.shields.io/badge/platform-Windows%2010%2F11%20x64-0078D6" alt="Windows 10/11 x64">
+    <img src="https://img.shields.io/badge/platform-Android%208%2B-3DDC84?logo=android&logoColor=white" alt="Android 8+">
     <a href="LICENSE"><img src="https://img.shields.io/github/license/XMLRXXX/music-playlist-sorter?label=license" alt="license"></a>
-    <img src="https://img.shields.io/badge/Python-3.10%2B-3776AB?logo=python&logoColor=white" alt="Python 3.10+">
-    <a href="https://github.com/XMLRXXX/music-playlist-sorter/actions/workflows/build-windows.yml"><img src="https://github.com/XMLRXXX/music-playlist-sorter/actions/workflows/build-windows.yml/badge.svg" alt="CI"></a>
   </p>
-  <p><a href="https://github.com/XMLRXXX/music-playlist-sorter/releases/latest/download/MusicSorter.exe"><b>下载最新版 MusicSorter.exe</b></a></p>
+  <p>
+    <a href="https://github.com/XMLRXXX/music-playlist-sorter/releases/latest/download/MusicSorter.exe"><b>下载 Windows 桌面版</b></a>
+    ·
+    <a href="https://github.com/XMLRXXX/music-playlist-sorter/releases/latest"><b>下载 Android 手机版</b></a>
+  </p>
 </div>
 
-> **TinyTools 系列**：[MusicSorter 歌单整理](https://github.com/XMLRXXX/music-playlist-sorter) · [FrameToolbox 本地工具箱](https://github.com/XMLRXXX/frame-toolbox) · [FrameGrab 视频抽帧](https://github.com/XMLRXXX/frame-grab) · [ChatClean 对话清洗](https://github.com/XMLRXXX/chat-clean) · [PhoneRemote 手机遥控](https://github.com/XMLRXXX/phone-remote) · [旧版存档](https://github.com/XMLRXXX/XMLRXXX)
+> **TinyTools 系列**：[MusicSorter 歌单整理（桌面 / 安卓）](https://github.com/XMLRXXX/music-playlist-sorter) · [FrameToolbox 本地工具箱](https://github.com/XMLRXXX/frame-toolbox) · [FrameGrab 视频抽帧](https://github.com/XMLRXXX/frame-grab) · [ChatClean 对话清洗](https://github.com/XMLRXXX/chat-clean) · [PhoneRemote 手机遥控](https://github.com/XMLRXXX/phone-remote) · [旧版存档](https://github.com/XMLRXXX/XMLRXXX)
 
 <p align="center">
-  <img src="docs/screenshot-main.png" width="560" alt="MusicSorter 界面">
-  <img src="docs/screenshot-quality.png" width="190" alt="MusicSorter 音质选择">
+  <img src="docs/screenshot-main.png" width="520" alt="Windows 桌面版主界面">
+  <img src="docs/screenshot-quality.png" width="170" alt="Windows 桌面版音质小窗">
+</p>
+<p align="center">
+  <img src="docs/android-home.png" width="170" alt="Android 手机版开始整理">
+  <img src="docs/android-likes.png" width="170" alt="Android 手机版喜欢管理">
 </p>
 
-## 能做什么
+## 简介
 
-- **登录两个平台**：QQ 音乐 / 网易云音乐，在窗口右上角切换；手机扫码登录。登录凭证只保存在本机数据目录。
-- **把「我喜欢的音乐」分好类**：同步喜欢歌单（也可以导入 CSV），按两级词库自动打标签。默认 9 个大类、33 个小类，一首歌最多 3 个标签。
-- **按条件挑歌**：按流派（大类 / 小类）、按歌手、按上线时间（2020s、2010s、2000s… 或自定义年份）筛选；条件都可以不选，同一类多选是「或」，不同类之间是「且」。
-- **自己命名歌单**：每个筛选条件生成一条歌单方案，自己填名字；可以新建、追加到已有歌单或跳过。同名歌单会自动复用，只补没有的歌。
-- **先预览再写入**：执行前先看命中和待新增数量，可调批次与间隔、随时停止；写完后可以一键核对平台实际数量。
-- **边看边听，不用靠歌名猜风格**（2.3 新增）：第 3 步右侧预览里的歌曲**单击就能试听**，「查看全部」里**双击也能播放**，队列是当前筛选命中的全部歌曲。
-- **底部播放栏**：在歌单管理 / 喜欢管理表格里双击歌曲播放；有封面、歌词（点击跳转）、评论数、红心喜欢、随机、上一首 / 下一首、播放队列。
-- **三档音质小窗**（2.3 新增）：播放栏音质按钮支持 **标准 / HQ / SQ**，点开小窗只显示**当前歌曲真实拥有的档位**、品质说明和文件大小；歌曲没有所求档位时自动降级，按钮显示实际正在播放的档位。
-- **歌单管理**：新建、重命名（网易云支持；QQ 接口暂不支持）、删除（二次确认 + 自动备份）、从喜欢里选曲添加、批量移除、移动到其他歌单。
-- **喜欢管理**：批量取消喜欢；取消前自动保存快照，之后可以勾选重新喜欢。可以筛出「未分类」的歌，批量补上分类，再一键加入账号里已有的歌单（2.4 新增，只追加不删除，执行前自动备份）。
-- **启动画面**（2.4 新增）：双击后先显示带进度光条的启动卡片，主窗口在后台加载，就绪后自动切换到主界面。
-- **安全留痕**：删除、移除、移动、取消喜欢前自动备份到本地；操作记录最多保留最近 200 条。
-- **可选 AI 兜底**：设置页可以填 OpenAI 兼容接口，让规则分不出来的歌多一层分类；不配置也能正常使用。
+MusicSorter 把「我喜欢的音乐」按流派、歌手、上线时间自动分类，再用六步向导生成、写入和核对歌单。
 
-## 安装
+- **双平台**：支持 QQ 音乐 / 网易云音乐；Windows 桌面版和 Android 手机版共用同一套整理流程与分类词库。
+- **自动分类**：默认 9 个大类、33 个小类，一首歌最多 3 个标签；可随时手动改分类、补分类。
+- **按条件挑歌**：按流派（大类 / 小类）、歌手、上线时间筛选，同类多选为「或」、不同类之间为「且」。
+- **歌单管理**：新建、合并、多选删除歌单，向已有歌单追加歌曲；喜欢管理支持批量取消 / 恢复喜欢、筛选未分类并加入已有歌单。
+- **先预览再写入**：写入前查看命中与待新增数量，可调批次与间隔、随时停止；写完后可一键核对平台实际数量。
+- **本地数据**：登录凭证、分类结果和备份只保存在本机，不上传到作者服务器。
+- **桌面端更多播放能力**：支持试听、歌词、评论、底部播放栏与标准 / HQ / SQ 音质小窗；安卓端专注于整理与歌单维护。
 
-1. 打开 [Releases](https://github.com/XMLRXXX/music-playlist-sorter/releases/latest)，下载最新版 `MusicSorter.exe`（可同时下载 `SHA256SUMS.txt` 核对文件）。
-2. 双击 `MusicSorter.exe` 直接打开窗口，不需要安装。首次运行如果 Windows 提示「已保护你的电脑」，点「更多信息 → 仍要运行」（exe 没有数字签名）。
-3. 在「开始整理」第 1 步点「扫码登录」，用手机 QQ 音乐 / 网易云音乐扫码并确认。
-4. 按向导一步一步点「下一步」：同步我喜欢 → 分类与筛选 → 歌单命名 → 预览并同步 → 核对与维护。
+## 下载与安装
 
-只支持 Windows 10 / 11 64 位。切换数据目录可以用启动参数 `--data-dir 路径`，或设置环境变量 `MUSIC_SORTER_DATA_DIR`。
+| 平台 | 文件 | 系统要求 |
+|---|---|---|
+| Windows 桌面版 | Release 附件 `MusicSorter.exe`（绿色单文件，免安装） | Windows 10 / 11 64 位 |
+| Android 手机版 | Release 附件 `MusicSorter-Android-v0.5.7.apk` | Android 8.0 及以上 |
 
-## 使用步骤
+下载时可同时下载 `SHA256SUMS.txt` 核对文件。
 
-1. **登录平台**：右上角先选 QQ 音乐或网易云音乐，再扫码登录。
+**Windows**
+
+1. 双击 `MusicSorter.exe` 直接打开，不用安装 Python。若 SmartScreen 提示「已保护你的电脑」，点「更多信息 → 仍要运行」。
+2. 在「开始整理」第 1 步选择平台并扫码登录，然后按向导下一步操作。
+
+**Android**
+
+1. 把 APK 传到手机并安装，首次安装需允许「安装未知应用」。
+2. 打开 App，按提示选择平台并登录：QQ 音乐支持免扫码登录（失败时可用二维码兜底）；网易云支持手机号验证码（4 位或 6 位）或 App 内官方网页扫码。
+
+## 操作步骤
+
+### Windows 桌面版
+
+1. **登录平台**：右上角选择 QQ 音乐或网易云音乐，手机扫码登录。
 2. **同步我喜欢**：点「拉取最新我喜欢」；没有登录也可以导入已有 CSV。
-3. **分类与筛选**：左侧勾选流派 / 歌手 / 上线时间，右侧实时显示命中歌曲；点击歌曲可直接试听，觉得不对可点「改分类」。
-4. **命名歌单方案**：点「添加歌单方案」或快捷模板（按小类 / 按歌手 / 按时间段），填歌单名并选择新建 / 追加 / 跳过。
-5. **预览并同步**：确认命中、已在歌单、待新增和预计总数后执行；可调批大小和间隔，随时停止。
-6. **核对与维护**：执行完核对数量；之后在「歌单管理」「喜欢管理」「分类与命名」里继续调整。
+3. **分类与筛选**：勾选流派 / 歌手 / 上线时间，右侧实时预览命中歌曲；点击可试听，分类不对可点「改分类」。
+4. **命名歌单方案**：添加歌单方案或使用快捷模板（按小类 / 按歌手 / 按时间段），填歌单名并选择新建 / 追加 / 跳过。
+5. **预览并同步**：确认命中、已在歌单、待新增与预计总数后执行；可调批次和间隔，随时停止。
+6. **核对与维护**：执行完核对数量；之后在「歌单管理」「喜欢管理」「分类与命名」继续调整。
 
-### 第 3 步预览的小提示
+### Android 手机版
 
-- 点整行任意位置（「改分类」按钮除外）就会从这首开始播放；底部播放栏会同步显示歌名和播放控制。
-- 只显示前 8 首时，点右下角「查看全部」，列表里**双击**歌曲即可播放。
-- 音质按钮上的字是**实际播放档位**：例如选了 SQ 但歌曲只有 HQ，会自动用 HQ 播放并显示 `HQ`；点按钮可以换成这首歌有的其他档位。
+1. **开始整理**：在「开始整理」选择 QQ 音乐 / 网易云音乐并登录。
+2. **同步**：点「去同步喜欢歌曲」，同步喜欢的音乐与自建歌单。
+3. **分类与筛选**：按流派 / 歌手 / 年份筛选歌曲；可在全部 / 未分类 / 待复核之间切换并调整分类。
+4. **方案与命名**：添加歌单方案、填写名称，选择新建 / 追加 / 跳过。
+5. **预览与同步**：确认命中与待新增数量后开始写入；可查看进度并停止任务。
+6. **核对与维护**：在「核对与维护」检查写入结果；「歌单」「喜欢」「分类」页可继续管理歌单、批量取消或恢复喜欢。
 
-## 常见问题
+## 注意事项
 
-**扫码或同步失败？**
-两个平台都通过非官方接口读取数据，平台改接口或触发风控时可能暂时失败；失败原因会写在任务日志里，不会悄悄丢歌。QQ 音乐如果提示「登录设备超限」，请到手机 QQ 音乐的设备管理里移除不用的设备后再扫。
-
-**为什么有的歌不能播放？**
-在线播放依赖平台返回的播放地址。VIP / 付费歌曲需要当前账号有对应权益；无版权、下架或地区受限的歌曲会提示无法播放。在线流式失败时会尝试缓存到本地再播。
-
-**为什么 QQ 音乐不能重命名歌单？**
-QQ 音乐接口目前不提供重命名，按钮会禁用并提示到手机 QQ 音乐里改；其他编辑功能正常。
-
-**为什么音质按钮显示的不是我选的？**
-歌曲本身没有那个档位时会自动降级，按钮显示实际档位，并提示「已自动降级为 … 播放」。音质小窗里也只列这首歌真实拥有的档位。
-
-**歌手写了两个人为什么只按第一个分？**
-筛选和分类按第一主唱歌手归类；发行时间取不到的歌曲归到「时间未知」。
-
-**喜欢 / 收藏 / 订阅歌单为什么不能改？**
-这些平台歌单是只读的，不能改名、删除或直接增删曲目；取消或恢复喜欢请用「喜欢管理」。
-
-**播放栏的音效按钮为什么是灰的？**
-QQ 音乐 / 网易云的音乐音效、环绕声、均衡器是各自客户端的私有功能，第三方播放器接不进来；可以用系统音量或外放设备调节。
-
-**数据存在哪里？安全吗？**
-默认在 `%LOCALAPPDATA%\MusicSorter\`，包括配置、分类结果、备份、操作记录和登录凭证。凭证和歌单数据只留在本机，不会上传到作者服务器；请勿把自己的 `credential.json`、`netease_cookie.txt` 或 CSV 发给别人。
-
-**界面上的滚动条去哪了？**
-表格和列表的滚动条改为悬在视口内侧的细滑块：滚动、悬停右缘或拖动时出现，停 1.2 秒自动淡出，内容不足一屏时隐藏，不再顶出卡片边缘。
-
-## 更新与反馈
-
-- 每个版本改了什么见 [CHANGELOG.md](CHANGELOG.md)，历史版本在 [Releases](https://github.com/XMLRXXX/music-playlist-sorter/releases)。
-- 遇到问题或有建议欢迎提 [Issue](https://github.com/XMLRXXX/music-playlist-sorter/issues)；参与代码请看 [CONTRIBUTING.md](CONTRIBUTING.md)。遇到安全问题请按 [SECURITY.md](SECURITY.md) 私下反馈。
+- 两个平台都通过非官方接口读取数据，平台调整接口或触发风控时可能登录 / 同步失败；失败原因会显示在提示或任务日志里。
+- 在线播放依赖平台返回的播放地址，VIP / 付费、下架或地区受限的歌曲可能无法播放；歌曲缺少所选音质档位时桌面端会自动降级并显示实际档位。
+- QQ 音乐接口暂不支持歌单重命名，请到手机 QQ 音乐修改；只读歌单不能改名或直接增删曲目，取消 / 恢复喜欢请用「喜欢管理」。
+- Windows 数据默认在 `%LOCALAPPDATA%\MusicSorter\`，Android 数据保存在 App 本地目录；请勿把登录凭证、Cookie 或含个人歌单的 CSV 发给别人。
 
 ## 开发与构建
 
-从源码运行、测试、打包 Windows exe、项目结构与数据目录明细都整理在 [docs/DEV.md](docs/DEV.md)。
+源码、测试、项目结构，以及 Windows exe / Android APK 的构建方法见 [docs/DEV.md](docs/DEV.md)；安卓源码位于 [android/](android/)。每个版本的改动见 [CHANGELOG.md](CHANGELOG.md)，历史版本在 [Releases](https://github.com/XMLRXXX/music-playlist-sorter/releases)，问题反馈请提 [Issue](https://github.com/XMLRXXX/music-playlist-sorter/issues)。
 
 ## License
 

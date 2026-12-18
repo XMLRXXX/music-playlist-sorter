@@ -11,6 +11,9 @@ dist/
 *.spec.bak
 *.log
 *.exe
+*.apk
+*.keystore
+*.jks
 .DS_Store
 Thumbs.db
 .no_user_rules/
