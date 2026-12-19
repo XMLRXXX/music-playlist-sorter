@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import os
+import sys
 import threading
 
-from PySide6.QtCore import QEasingCurve, QPropertyAnimation, QRect, QSize, Qt, QTimer
+from PySide6.QtCore import QEasingCurve, QEvent, QPoint, QPropertyAnimation, QRect, QSize, Qt, QTimer
+from PySide6.QtGui import QColor, QCursor, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import (
     QApplication, QButtonGroup, QFrame, QHBoxLayout, QLabel, QMainWindow, QMessageBox,
     QPushButton, QSizePolicy, QStackedWidget, QVBoxLayout, QWidget,
@@ -27,6 +29,78 @@ def _force_exit_now() -> None:
         pass
 
 
+class WindowControlButton(QPushButton):
+    """自绘窗口控制按钮：最小化 / 最大化还原 / 关闭，细线矢量图标随主题和悬停变色。"""
+
+    def __init__(self, kind: str, parent=None):
+        super().__init__(parent)
+        self.kind = str(kind)
+        self._maximized = False
+        self.setObjectName("winCtrlClose" if self.kind == "close" else "winCtrlBtn")
+        self.setFixedSize(36, 30)
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setAttribute(Qt.WidgetAttribute.WA_Hover, True)
+        self._apply_tooltip()
+
+    def _apply_tooltip(self) -> None:
+        if self.kind == "min":
+            self.setToolTip("最小化")
+            self.setAccessibleName("最小化")
+        elif self.kind == "max":
+            self.setToolTip("还原" if self._maximized else "最大化")
+            self.setAccessibleName("还原" if self._maximized else "最大化")
+        else:
+            self.setToolTip("关闭")
+            self.setAccessibleName("关闭")
+
+    def set_maximized(self, maximized: bool) -> None:
+        self._maximized = bool(maximized)
+        self._apply_tooltip()
+        self.update()
+
+    def enterEvent(self, event) -> None:  # noqa: N802
+        self.update()
+        super().enterEvent(event)
+
+    def leaveEvent(self, event) -> None:  # noqa: N802
+        self.update()
+        super().leaveEvent(event)
+
+    def paintEvent(self, event) -> None:  # noqa: N802
+        super().paintEvent(event)
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        hovered = self.underMouse()
+        if self.kind == "close" and (hovered or self.isDown()):
+            color = QColor("#FFFFFF")
+        elif hovered or self.isDown():
+            color = QColor(theme.TEXT)
+        else:
+            color = QColor(theme.TEXT_SECONDARY)
+        pen = QPen(color, 1.25, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
+        painter.setPen(pen)
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        if self.kind == "min":
+            painter.drawLine(QPoint(13, 15), QPoint(23, 15))
+        elif self.kind == "max":
+            if self._maximized:
+                painter.drawRoundedRect(14.5, 11.5, 8.0, 7.4, 1.0, 1.0)
+                path = QPainterPath()
+                path.moveTo(12.4, 13.3)
+                path.lineTo(12.4, 10.0)
+                path.lineTo(20.0, 10.0)
+                path.lineTo(20.0, 17.4)
+                path.lineTo(17.5, 17.4)
+                painter.drawPath(path)
+            else:
+                painter.drawRoundedRect(12.8, 10.4, 10.4, 9.2, 1.2, 1.2)
+        else:
+            painter.drawLine(QPoint(13, 11), QPoint(23, 19))
+            painter.drawLine(QPoint(23, 11), QPoint(13, 19))
+        painter.end()
+
+
 class MainWindow(QMainWindow):
     def __init__(self, state, data_dir=None, parent=None):
         super().__init__(parent)
@@ -39,10 +113,20 @@ class MainWindow(QMainWindow):
         self._current_page = "wizard"
         self.setWindowTitle("MusicSorter · 歌单整理工作台")
         self.setWindowIcon(theme.app_icon())
+        # Windows 端保留原生窗口样式（阴影、贴靠、缩放、任务栏动画），通过 WM_NCCALCSIZE
+        # 隐藏系统白色标题栏；其他平台用 Qt 无边框窗口。
+        if not sys.platform.startswith("win"):
+            self.setWindowFlags(
+                Qt.WindowType.Window | Qt.WindowType.FramelessWindowHint |
+                Qt.WindowType.WindowMinimizeButtonHint | Qt.WindowType.WindowMaximizeButtonHint |
+                Qt.WindowType.WindowCloseButtonHint
+            )
         self.resize(1360, 860)
         self.setMinimumSize(1180, 760)
         self._nav_anim: QPropertyAnimation | None = None
         self._scheme_watch_connected = False
+        self._titlebar_no_drag_widgets: list[QWidget] = []
+        self._win_handle_ready = False
         self._build_ui()
         self._connect_system_theme_watch()
         self.refresh_account_async()
@@ -171,6 +255,7 @@ class MainWindow(QMainWindow):
         self._build_ui()
         self._current_page = page
         self.show_page(page)
+        self._apply_native_window_style()
         self.refresh_account_async()
 
     # ---------------- 左侧边栏 ----------------
@@ -293,7 +378,192 @@ class MainWindow(QMainWindow):
         self.theme_btn.setToolTip("切换浅色 / 深色外观")
         self.theme_btn.clicked.connect(self._toggle_theme)
         l.addWidget(self.theme_btn)
+        self.min_btn = WindowControlButton("min", bar)
+        self.max_btn = WindowControlButton("max", bar)
+        self.close_btn = WindowControlButton("close", bar)
+        self.min_btn.clicked.connect(self.showMinimized)
+        self.max_btn.clicked.connect(self._toggle_maximize)
+        self.close_btn.clicked.connect(self.close)
+        controls = QWidget(bar)
+        controls.setObjectName("windowControls")
+        ctrl_layout = QHBoxLayout(controls)
+        ctrl_layout.setContentsMargins(2, 0, 0, 0)
+        ctrl_layout.setSpacing(2)
+        ctrl_layout.addWidget(self.min_btn)
+        ctrl_layout.addWidget(self.max_btn)
+        ctrl_layout.addWidget(self.close_btn)
+        l.addWidget(controls, 0, Qt.AlignmentFlag.AlignVCenter)
+        self._window_controls = controls
+        self._titlebar_no_drag_widgets = [
+            self.account_wrap, self.platform_seg, self.theme_btn,
+            self.min_btn, self.max_btn, self.close_btn,
+        ]
+        self._update_window_controls()
         return bar
+
+    def _toggle_maximize(self) -> None:
+        if self.isMaximized():
+            self.showNormal()
+        else:
+            self.showMaximized()
+
+    def _update_window_controls(self) -> None:
+        btn = getattr(self, "max_btn", None)
+        if btn is not None:
+            btn.set_maximized(self.isMaximized())
+
+    def changeEvent(self, event) -> None:  # noqa: N802
+        super().changeEvent(event)
+        if event.type() == QEvent.Type.WindowStateChange:
+            self._update_window_controls()
+
+    # ---------------- Windows 自绘标题栏（保留原生阴影/贴靠/缩放） ----------------
+    def _win_dpr(self) -> float:
+        try:
+            return max(1.0, float(self.devicePixelRatioF() or 1.0))
+        except Exception:
+            return 1.0
+
+    def _apply_native_window_style(self) -> None:
+        """Windows：设置深色窗口边框与圆角偏好，避免无标题栏后系统仍画浅色描边。"""
+        if not sys.platform.startswith("win"):
+            return
+        try:
+            import ctypes
+            hwnd = int(self.winId())
+            dark = 1 if theme.current_mode() == "dark" else 0
+            dwm = ctypes.windll.dwmapi
+            dwm.DwmSetWindowAttribute(ctypes.c_void_p(hwnd), ctypes.c_uint(20),
+                                      ctypes.byref(ctypes.c_int(dark)), ctypes.c_uint(4))
+            try:
+                pref = ctypes.c_int(2)  # DWMWCP_ROUND
+                dwm.DwmSetWindowAttribute(ctypes.c_void_p(hwnd), ctypes.c_uint(33),
+                                          ctypes.byref(pref), ctypes.c_uint(4))
+            except Exception:
+                pass
+        except Exception:
+            pass
+
+    def _win_hit_test(self, hwnd: int) -> int:
+        """WM_NCHITTEST：边缘缩放 + 顶部栏拖动/双击最大化，交互控件保持客户端响应。"""
+        try:
+            import ctypes
+            user32 = ctypes.windll.user32
+            pos = QCursor.pos()
+            local = self.mapFromGlobal(pos)
+            w, h = max(1, self.width()), max(1, self.height())
+            maxed = bool(user32.IsZoomed(ctypes.c_void_p(hwnd)))
+            border = 6
+            if not maxed and not self.isFullScreen():
+                left = local.x() < border
+                right = local.x() >= w - border
+                top = local.y() < border
+                bottom = local.y() >= h - border
+                if top and left:
+                    return 13  # HTTOPLEFT
+                if top and right:
+                    return 14  # HTTOPRIGHT
+                if bottom and left:
+                    return 16  # HTBOTTOMLEFT
+                if bottom and right:
+                    return 17  # HTBOTTOMRIGHT
+                if left:
+                    return 10  # HTLEFT
+                if right:
+                    return 11  # HTRIGHT
+                if top:
+                    return 12  # HTTOP
+                if bottom:
+                    return 15  # HTBOTTOM
+            # 顶部 74px（16px 外留白 + 58px 顶栏）作为可拖动标题区；按钮/胶囊/分段控件留给 Qt。
+            if 0 <= local.y() < 74:
+                for widget in getattr(self, "_titlebar_no_drag_widgets", []):
+                    if widget is None:
+                        continue
+                    try:
+                        if not widget.isVisible():
+                            continue
+                        origin = widget.mapToGlobal(QPoint(0, 0))
+                        if QRect(origin, widget.size()).contains(pos):
+                            return 1  # HTCLIENT
+                    except Exception:
+                        continue
+                return 2  # HTCAPTION
+            return 1  # HTCLIENT
+        except Exception:
+            return 1
+
+    def _apply_max_min_info(self, hwnd: int, lparam: int) -> None:
+        """WM_GETMINMAXINFO：最大化精确贴合当前显示器工作区，不遮任务栏、不留白边。"""
+        if not lparam:
+            return
+        try:
+            import ctypes
+            from ctypes import wintypes
+
+            class POINT(ctypes.Structure):
+                _fields_ = [("x", wintypes.LONG), ("y", wintypes.LONG)]
+
+            class MINMAXINFO(ctypes.Structure):
+                _fields_ = [
+                    ("ptReserved", POINT), ("ptMaxSize", POINT), ("ptMaxPosition", POINT),
+                    ("ptMinTrackSize", POINT), ("ptMaxTrackSize", POINT),
+                ]
+
+            class MONITORINFO(ctypes.Structure):
+                _fields_ = [
+                    ("cbSize", wintypes.DWORD), ("rcMonitor", wintypes.RECT),
+                    ("rcWork", wintypes.RECT), ("dwFlags", wintypes.DWORD),
+                ]
+
+            user32 = ctypes.windll.user32
+            user32.MonitorFromWindow.restype = ctypes.c_void_p
+            user32.MonitorFromWindow.argtypes = [ctypes.c_void_p, wintypes.DWORD]
+            user32.GetMonitorInfoW.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+            mon = user32.MonitorFromWindow(ctypes.c_void_p(hwnd), 2)  # MONITOR_DEFAULTTONEAREST
+            if not mon:
+                return
+            mi = MONITORINFO()
+            mi.cbSize = ctypes.sizeof(MONITORINFO)
+            if not user32.GetMonitorInfoW(ctypes.c_void_p(mon), ctypes.byref(mi)):
+                return
+            work, screen = mi.rcWork, mi.rcMonitor
+            mmi = ctypes.cast(ctypes.c_void_p(lparam), ctypes.POINTER(MINMAXINFO)).contents
+            mmi.ptMaxPosition.x = work.left - screen.left
+            mmi.ptMaxPosition.y = work.top - screen.top
+            mmi.ptMaxSize.x = work.right - work.left
+            mmi.ptMaxSize.y = work.bottom - work.top
+            dpr = self._win_dpr()
+            mmi.ptMinTrackSize.x = max(1, int(round(self.minimumWidth() * dpr)))
+            mmi.ptMinTrackSize.y = max(1, int(round(self.minimumHeight() * dpr)))
+        except Exception:
+            pass
+
+    def nativeEvent(self, eventType, message):  # noqa: N802
+        if sys.platform.startswith("win"):
+            try:
+                import ctypes
+                from ctypes import wintypes
+                addr = int(message)
+                msg = ctypes.cast(ctypes.c_void_p(addr), ctypes.POINTER(wintypes.MSG)).contents
+                hwnd = int(msg.hWnd) if msg.hWnd else int(self.winId())
+                if msg.message == 0x0083 and msg.wParam:  # WM_NCCALCSIZE
+                    return True, 0
+                if msg.message == 0x0024:  # WM_GETMINMAXINFO
+                    self._apply_max_min_info(hwnd, int(msg.lParam))
+                    return True, 0
+                if msg.message == 0x0084:  # WM_NCHITTEST
+                    return True, self._win_hit_test(hwnd)
+            except Exception:
+                pass
+        return super().nativeEvent(eventType, message)
+
+    def showEvent(self, event) -> None:  # noqa: N802
+        super().showEvent(event)
+        if not self._win_handle_ready:
+            self._win_handle_ready = True
+            self._apply_native_window_style()
+        QTimer.singleShot(0, self._sync_nav_indicator)
 
     def show_page(self, key: str) -> None:
         page = self.pages.get(key)
@@ -344,10 +614,6 @@ class MainWindow(QMainWindow):
     def _sync_nav_indicator(self) -> None:
         btn = next((b for b in self.nav_buttons.values() if b.isChecked()), None)
         self._move_nav_indicator(btn, animate=False)
-
-    def showEvent(self, event) -> None:  # noqa: N802
-        super().showEvent(event)
-        QTimer.singleShot(0, self._sync_nav_indicator)
 
     def _on_platform_changed(self, key: str) -> None:
         if key == self.platform:

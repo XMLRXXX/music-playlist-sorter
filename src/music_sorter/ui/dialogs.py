@@ -41,7 +41,8 @@ def _setup_table(table: QTableWidget, headers: list[str], stretch_col: int = 1) 
     header.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
     header.setSectionResizeMode(stretch_col, QHeaderView.ResizeMode.Stretch)
     table.setColumnWidth(0, 38)
-    from .widgets import install_auto_hide_scrollbar
+    from .widgets import install_auto_hide_scrollbar, install_clean_check_delegate
+    install_clean_check_delegate(table)
     install_auto_hide_scrollbar(table)
 
 

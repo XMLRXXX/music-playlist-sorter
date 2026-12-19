@@ -1064,32 +1064,11 @@ class SelectAllHeaderView(QHeaderView):
             state = Qt.CheckState(state) if state is not None else Qt.CheckState.Unchecked
         except Exception:
             state = Qt.CheckState.Unchecked
+        # 和曲目表复选框共用同一绘制器，高 DPI 下底框与对勾都不发虚。
         size = 16.0
-        x = rect.x() + (rect.width() - size) / 2.0
-        y = rect.y() + (rect.height() - size) / 2.0
-        box = QRectF(x, y, size, size)
-        painter.save()
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-        filled = state in (Qt.CheckState.Checked, Qt.CheckState.PartiallyChecked)
-        if filled:
-            painter.setBrush(theme.color_token("ACCENT"))
-            painter.setPen(QPen(theme.color_token("ACCENT"), 1.5))
-        else:
-            painter.setBrush(theme.color_token("GLASS_BG_STRONG"))
-            painter.setPen(QPen(theme.color_token("BORDER_STRONG"), 1.5))
-        painter.drawRoundedRect(box.adjusted(0.75, 0.75, -0.75, -0.75), 5.0, 5.0)
-        painter.setPen(QPen(QColor("#FFFFFF"), 1.8, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap,
-                            Qt.PenJoinStyle.RoundJoin))
-        if state == Qt.CheckState.Checked:
-            path = QPainterPath()
-            path.moveTo(x + 3.7, y + 8.2)
-            path.lineTo(x + 6.8, y + 11.2)
-            path.lineTo(x + 12.3, y + 5.0)
-            painter.setBrush(Qt.BrushStyle.NoBrush)
-            painter.drawPath(path)
-        elif state == Qt.CheckState.PartiallyChecked:
-            painter.drawLine(QPointF(x + 4.0, y + 8.0), QPointF(x + 12.0, y + 8.0))
-        painter.restore()
+        box = QRectF(rect.x() + (rect.width() - size) / 2.0,
+                     rect.y() + (rect.height() - size) / 2.0, size, size)
+        paint_clean_check_indicator(painter, box, state, enabled=self.isEnabled())
 
 
 def configure_table(table, headers: list[str], stretch_col: int = 1, checkable: bool = False) -> None:
@@ -1111,7 +1090,26 @@ def configure_table(table, headers: list[str], stretch_col: int = 1, checkable: 
         header.setSectionResizeMode(stretch_col, QHeaderView.ResizeMode.Stretch)
     if checkable:
         table.setColumnWidth(0, 38)
+    # 所有曲目表/可勾选表统一挂同一个清晰复选框委托：QSS 只保留 16px 点击热区，
+    # 底框和勾选态按设备像素自绘，避免 125%/150% 缩放下拉伸 16px 位图。
+    install_clean_check_delegate(table)
     install_auto_hide_scrollbar(table)
+
+
+def install_clean_check_delegate(table) -> None:
+    """给 QTableWidget / QTreeWidget 安装统一清晰复选框绘制。"""
+    try:
+        table.setProperty("cleanCheck", True)
+        delegate = table.itemDelegate()
+        if not isinstance(delegate, CleanCheckDelegate):
+            table.setItemDelegate(CleanCheckDelegate(table))
+        style = table.style()
+        if style is not None:
+            style.unpolish(table)
+            style.polish(table)
+        table.update()
+    except Exception:
+        pass
 
 
 class _ComboRowDelegate(QStyledItemDelegate):
@@ -1296,7 +1294,7 @@ def paint_clean_check_indicator(painter: QPainter, rect, state, *, enabled: bool
                                 hovered: bool = False) -> None:
     """按整数设备像素绘制 16px 复选框，避免 QSS 小数边框在 125%/150% 下发虚。
 
-    对勾、横杠继续复用 resources/ui 下现有 3x 原图，仅将底框改为 QPainter 绘制。
+    底框、对勾和半选横杠全部按当前 dpr 用矢量路径绘制，任意缩放下保持清晰。
     """
     try:
         state = Qt.CheckState(state)
@@ -1355,15 +1353,29 @@ def paint_clean_check_indicator(painter: QPainter, rect, state, *, enabled: bool
         painter.drawPath(border_path)
 
         if state in (Qt.CheckState.Checked, Qt.CheckState.PartiallyChecked):
-            pixmap = _check_indicator_pixmap("dash" if state == Qt.CheckState.PartiallyChecked else "check")
-            if not pixmap.isNull():
-                painter.drawPixmap(box, pixmap, QRectF(pixmap.rect()))
+            # 全部按 16px 逻辑网格换算到当前 box，避免位图拉伸产生毛边。
+            sx = box.width() / 16.0
+            sy = box.height() / 16.0
+            def _pt(px: float, py: float) -> QPointF:
+                return QPointF(box.x() + px * sx, box.y() + py * sy)
+            mark_pen = QPen(QColor("#FFFFFF"), max(1.0, 1.75 * min(sx, sy)),
+                            Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
+            painter.setPen(mark_pen)
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            if state == Qt.CheckState.Checked:
+                path = QPainterPath()
+                path.moveTo(_pt(3.6, 8.1))
+                path.lineTo(_pt(6.6, 11.0))
+                path.lineTo(_pt(12.4, 5.0))
+                painter.drawPath(path)
+            else:
+                painter.drawLine(_pt(4.0, 8.0), _pt(12.0, 8.0))
     finally:
         painter.restore()
 
 
-class GenreCheckDelegate(QStyledItemDelegate):
-    """第 3 步流派树专用：让 Qt 保留 16px 勾选热区，自绘清晰底框。"""
+class CleanCheckDelegate(QStyledItemDelegate):
+    """表格/树统一复选框委托：保留 Qt 的 16px 勾选热区，按设备像素自绘清晰底框与矢量对勾。"""
 
     def paint(self, painter, option, index):  # noqa: N802
         super().paint(painter, option, index)
@@ -1379,6 +1391,10 @@ class GenreCheckDelegate(QStyledItemDelegate):
         enabled = bool(opt.state & QStyle.StateFlag.State_Enabled)
         hovered = bool(opt.state & QStyle.StateFlag.State_MouseOver)
         paint_clean_check_indicator(painter, check_rect, opt.checkState, enabled=enabled, hovered=hovered)
+
+
+# 兼容旧测试与旧调用方：第 3 步流派树继续用同一个委托类。
+GenreCheckDelegate = CleanCheckDelegate
 
 
 class FilterEditorWidget(QWidget):

@@ -9,7 +9,10 @@ from bisect import bisect_right
 from urllib.parse import urlparse
 
 import requests
-from PySide6.QtCore import QObject, QPoint, QRectF, QSize, Qt, QTimer, QUrl, Signal
+from PySide6.QtCore import (
+    QEasingCurve, QElapsedTimer, QObject, QPoint, QPointF, QPropertyAnimation, QRect, QRectF, QSize, Qt,
+    QTimer, QUrl, Signal,
+)
 from PySide6.QtGui import (
     QColor, QDesktopServices, QFontMetrics, QGuiApplication, QLinearGradient,
     QPainter, QPainterPath, QPen, QPixmap,
@@ -64,6 +67,20 @@ PLAY_MODE_ICONS = {
     PLAY_MODE_SINGLE: "single_loop",
     PLAY_MODE_LOOP: "list_loop",
 }
+
+# 播放淡入淡出：与安卓端共用同一套节奏
+FADE_IN_MS = 220
+FADE_OUT_MS = 140
+FADE_TICK_MS = 16
+
+
+def smoothstep(t: float) -> float:
+    """0..1 平滑插值曲线，用于音量淡变。"""
+    try:
+        t = max(0.0, min(1.0, float(t)))
+    except (TypeError, ValueError):
+        return 1.0
+    return t * t * (3.0 - 2.0 * t)
 
 
 def normalize_play_mode(value, default: str = PLAY_MODE_ORDER) -> str:
@@ -347,6 +364,18 @@ class PlayerController(QObject):
         self._like_busy = False
         self._last_volume = 70
         self._volume = 70
+        self._fade_gain = 1.0
+        self._fade_from = 1.0
+        self._fade_to = 1.0
+        self._fade_epoch = 0
+        self._fade_clock = QElapsedTimer()
+        self._fade_duration = 0
+        self._fade_done_cb = None
+        self._fade_timer = QTimer(self)
+        self._fade_timer.setInterval(FADE_TICK_MS)
+        self._fade_timer.timeout.connect(self._on_fade_tick)
+        self._pending_fade_in = False
+        self._pending_pause = False
         self._liked_sets: dict[str, set[str]] = {}
         self._lyrics_cache: dict[tuple, list] = {}
         self._comment_cache: dict[tuple, dict] = {}
@@ -391,7 +420,7 @@ class PlayerController(QObject):
         if not MULTIMEDIA_AVAILABLE or QMediaPlayer is None or QAudioOutput is None:
             return False
         self._audio = QAudioOutput(self)
-        self._audio.setVolume(self._volume / 100.0)
+        self._apply_audio_volume()
         self._player = QMediaPlayer(self)
         self._player.setAudioOutput(self._audio)
         self._player.positionChanged.connect(self._on_player_position)
@@ -400,6 +429,131 @@ class PlayerController(QObject):
         self._player.mediaStatusChanged.connect(self._on_media_status)
         self._player.errorOccurred.connect(self._on_player_error)
         return True
+
+    # ---------- 音量淡入淡出 ----------
+    def _apply_audio_volume(self) -> None:
+        if self._audio is None:
+            return
+        try:
+            base = max(0, min(100, int(self._volume))) / 100.0
+            gain = max(0.0, min(1.0, float(self._fade_gain)))
+            self._audio.setVolume(base * gain)
+        except Exception:
+            pass
+
+    def _cancel_fade(self, clear_pending: bool = True) -> None:
+        self._fade_epoch += 1
+        try:
+            self._fade_timer.stop()
+        except Exception:
+            pass
+        self._fade_done_cb = None
+        self._fade_duration = 0
+        if clear_pending:
+            self._pending_pause = False
+
+    def _start_fade(self, target: float, duration_ms: int, done=None) -> None:
+        target = 1.0 if float(target) >= 0.5 else 0.0
+        if getattr(theme, "REDUCE_MOTION", False):
+            duration_ms = 0
+        self._cancel_fade(clear_pending=False)
+        self._fade_from = float(self._fade_gain)
+        self._fade_to = float(target)
+        if int(duration_ms) <= 0 or self._audio is None:
+            self._fade_gain = target
+            self._apply_audio_volume()
+            self._fade_done_cb = None
+            if done is not None:
+                try:
+                    done()
+                except Exception:
+                    pass
+            return
+        self._fade_duration = max(1, int(duration_ms))
+        self._fade_epoch += 1
+        epoch = self._fade_epoch
+        self._fade_done_cb = (epoch, done) if done is not None else None
+        self._fade_clock.restart()
+        self._fade_timer.start()
+        self._on_fade_tick()
+
+    def _on_fade_tick(self) -> None:
+        if self._fade_duration <= 0:
+            try:
+                self._fade_timer.stop()
+            except Exception:
+                pass
+            return
+        elapsed = max(0, int(self._fade_clock.elapsed())) if self._fade_clock.isValid() else self._fade_duration
+        raw = min(1.0, elapsed / float(self._fade_duration))
+        eased = smoothstep(raw)
+        self._fade_gain = self._fade_from + (self._fade_to - self._fade_from) * eased
+        self._apply_audio_volume()
+        if raw >= 1.0:
+            self._fade_gain = self._fade_to
+            self._apply_audio_volume()
+            try:
+                self._fade_timer.stop()
+            except Exception:
+                pass
+            self._fade_duration = 0
+            pending = self._fade_done_cb
+            self._fade_done_cb = None
+            if pending is not None:
+                epoch, cb = pending
+                if epoch == self._fade_epoch and cb is not None:
+                    try:
+                        cb()
+                    except Exception:
+                        pass
+
+    def _fade_out_then(self, callback) -> None:
+        """先淡出到 0 再执行下一步；无音频输出时直接执行。"""
+        if self._audio is None or self._fade_gain <= 0.001:
+            self._fade_gain = 0.0
+            self._apply_audio_volume()
+            try:
+                callback()
+            except Exception:
+                pass
+            return
+        self._start_fade(0.0, FADE_OUT_MS, callback)
+
+    def _prepare_fade_in(self) -> None:
+        """切源/重播前把增益归零，等播放真正开始后淡入。"""
+        self._cancel_fade()
+        self._pending_fade_in = True
+        self._fade_gain = 0.0
+        self._apply_audio_volume()
+
+    def _begin_fade_in(self) -> None:
+        self._pending_fade_in = False
+        self._start_fade(1.0, FADE_IN_MS)
+
+    def _maybe_start_pending_fade(self) -> None:
+        if not self._pending_fade_in or self._player is None:
+            return
+        try:
+            if self._player.playbackState() == QMediaPlayer.PlaybackState.PlayingState:
+                self._begin_fade_in()
+        except Exception:
+            pass
+
+    def _switch_with_fade_out(self, callback) -> None:
+        """手动切歌/切音质：正在有声播放时先淡出 140ms 再执行切换。"""
+        self._pending_pause = False
+        if self._audio is not None and self._player is not None and self._fade_gain > 0.001:
+            try:
+                playing = self._player.playbackState() == QMediaPlayer.PlaybackState.PlayingState
+            except Exception:
+                playing = False
+            if playing:
+                self._fade_out_then(callback)
+                return
+        try:
+            callback()
+        except Exception:
+            pass
 
     # ---------- 配置 ----------
     def _save_settings_later(self) -> None:
@@ -456,16 +610,21 @@ class PlayerController(QObject):
             return
         if not rows_list or idx < 0 or idx >= len(rows_list):
             return
-        self.platform = str(platform or self.platform)
-        self.stop()
-        self.queue = rows_list
-        self.index = idx
-        self._liked_all = bool(liked_all)
-        if liked_all:
-            self._liked_set(self.platform).update(song_key(r) for r in rows_list)
-        self._shuffle_history = []
-        self.queue_changed.emit(list(self.queue))
-        self._load_current(autoplay=True, resume_ms=0)
+        target_platform = str(platform or self.platform)
+
+        def start():
+            self.platform = target_platform
+            self.stop()
+            self.queue = rows_list
+            self.index = idx
+            self._liked_all = bool(liked_all)
+            if liked_all:
+                self._liked_set(self.platform).update(song_key(r) for r in rows_list)
+            self._shuffle_history = []
+            self.queue_changed.emit(list(self.queue))
+            self._load_current(autoplay=True, resume_ms=0)
+
+        self._switch_with_fade_out(start)
 
     def play_index(self, index: int, autoplay: bool = True) -> None:
         try:
@@ -473,10 +632,12 @@ class PlayerController(QObject):
         except (TypeError, ValueError):
             return
         if 0 <= idx < len(self.queue):
-            if self.play_mode == PLAY_MODE_RANDOM and self.index != idx and self.index >= 0:
-                self._shuffle_history.append(self.index)
-            self.index = idx
-            self._load_current(autoplay=autoplay, resume_ms=0)
+            def start():
+                if self.play_mode == PLAY_MODE_RANDOM and self.index != idx and self.index >= 0:
+                    self._shuffle_history.append(self.index)
+                self.index = idx
+                self._load_current(autoplay=autoplay, resume_ms=0)
+            self._switch_with_fade_out(start)
 
     def _next_random_index(self) -> int:
         if len(self.queue) <= 1:
@@ -494,8 +655,12 @@ class PlayerController(QObject):
             nxt = self._next_random_index()
         else:
             nxt = (self.index + 1) % len(self.queue)
-        self.index = nxt
-        self._load_current(autoplay=True, resume_ms=0)
+
+        def start():
+            self.index = nxt
+            self._load_current(autoplay=True, resume_ms=0)
+
+        self._switch_with_fade_out(start)
 
     def previous(self) -> None:
         if not self.queue:
@@ -504,8 +669,12 @@ class PlayerController(QObject):
             prev = self._shuffle_history.pop()
         else:
             prev = (self.index - 1) % len(self.queue)
-        self.index = prev
-        self._load_current(autoplay=True, resume_ms=0)
+
+        def start():
+            self.index = prev
+            self._load_current(autoplay=True, resume_ms=0)
+
+        self._switch_with_fade_out(start)
 
     def _replay_current(self) -> None:
         """单曲循环自然播完：当前音频从头再播，不重新请求播放地址。"""
@@ -513,7 +682,9 @@ class PlayerController(QObject):
         if player is not None:
             try:
                 player.setPosition(0)
+                self._prepare_fade_in()
                 player.play()
+                QTimer.singleShot(0, self._maybe_start_pending_fade)
                 return
             except Exception:
                 pass
@@ -732,9 +903,11 @@ class PlayerController(QObject):
         try:
             if self._duration_ms > 0:
                 self._resume_ms = min(self._resume_ms, self._duration_ms)
+            self._prepare_fade_in()
             self._player.setSource(source)
             if self._pending_autoplay:
                 self._player.play()
+                QTimer.singleShot(0, self._maybe_start_pending_fade)
             self.position_changed.emit(self._resume_ms, self._duration_ms)
         except Exception as e:  # noqa: BLE001
             self.error.emit(f"播放器启动失败：{e}")
@@ -745,13 +918,37 @@ class PlayerController(QObject):
         if self._player is None or self._info is None or not self._player.source().isValid():
             self._load_current(autoplay=True, resume_ms=0)
             return
+        if self._pending_pause:
+            # 淡出期间再次点击：取消暂停并淡回当前音量
+            self._pending_pause = False
+            self._pending_fade_in = False
+            self._start_fade(1.0, FADE_IN_MS)
+            return
         if self._player.playbackState() == QMediaPlayer.PlaybackState.PlayingState:
-            self._player.pause()
+            def pause_now():
+                self._pending_pause = False
+                self._fade_gain = 0.0
+                self._apply_audio_volume()
+                if self._player is not None:
+                    try:
+                        self._player.pause()
+                    except Exception:
+                        pass
+            if self._audio is not None and self._fade_gain > 0.001:
+                self._pending_pause = True
+                self._fade_out_then(pause_now)
+            else:
+                pause_now()
         else:
+            self._pending_pause = False
+            self._prepare_fade_in()
             self._player.play()
+            QTimer.singleShot(0, self._maybe_start_pending_fade)
 
     def stop(self) -> None:
         self._resolve_token += 1
+        self._cancel_fade()
+        self._pending_fade_in = False
         self._loading = False
         self.loading_changed.emit(False)
         if self._player is not None:
@@ -760,6 +957,8 @@ class PlayerController(QObject):
                 self._player.setSource(QUrl())
             except Exception:
                 pass
+        self._fade_gain = 0.0
+        self._apply_audio_volume()
         self._resume_ms = 0
         self.playback_changed.emit(False)
 
@@ -779,8 +978,7 @@ class PlayerController(QObject):
         self._volume = v
         if v > 0:
             self._last_volume = v
-        if self._audio is not None:
-            self._audio.setVolume(v / 100.0)
+        self._apply_audio_volume()
         self.volume_changed.emit(v)
         self._save_settings_later()
 
@@ -833,7 +1031,10 @@ class PlayerController(QObject):
                     pos = int(self._player.position() or 0)
                 except Exception:
                     was_playing, pos = False, 0
-            self._load_current(autoplay=was_playing, resume_ms=pos)
+            if was_playing:
+                self._switch_with_fade_out(lambda: self._load_current(autoplay=True, resume_ms=pos))
+            else:
+                self._load_current(autoplay=False, resume_ms=pos)
 
     # ---------- 媒体信号 ----------
     def _on_player_position(self, ms) -> None:
@@ -864,6 +1065,8 @@ class PlayerController(QObject):
 
     def _on_playback_state(self, state) -> None:
         playing = QMediaPlayer is not None and state == QMediaPlayer.PlaybackState.PlayingState
+        if playing and self._pending_fade_in:
+            self._begin_fade_in()
         self.playback_changed.emit(bool(playing))
 
     def _on_media_status(self, status) -> None:
@@ -986,9 +1189,11 @@ class PlayerController(QObject):
                 return
             self._resume_ms = old_resume
             try:
+                self._prepare_fade_in()
                 self._player.setSource(QUrl.fromLocalFile(path))
                 if self._pending_autoplay:
                     self._player.play()
+                    QTimer.singleShot(0, self._maybe_start_pending_fade)
             except Exception as e:  # noqa: BLE001
                 self.error.emit(f"播放失败：{e}")
 
@@ -1093,6 +1298,11 @@ class PlayerController(QObject):
         """关闭窗口时完整停止并销毁播放器，避免 QtMultimedia / FFmpeg 线程拖住进程退出。"""
         try:
             self.stop()
+        except Exception:
+            pass
+        try:
+            if self._fade_timer.isActive():
+                self._fade_timer.stop()
         except Exception:
             pass
         try:
@@ -1307,7 +1517,13 @@ class PlayModeButton(QPushButton):
     def _refresh(self) -> None:
         label = PLAY_MODE_LABELS.get(self._mode, "顺序播放")
         kind = PLAY_MODE_ICONS.get(self._mode, "play_order")
-        color = theme.ACCENT if (self._hovered and self.isEnabled()) else theme.TEXT_SECONDARY
+        if not self.isEnabled():
+            color = theme.TEXT_TERTIARY
+        elif self._mode == PLAY_MODE_ORDER:
+            # 顺序播放是默认态，保持次级灰；悬停才亮主题色。其余三模式常态用强调色。
+            color = theme.ACCENT if self._hovered else theme.TEXT_SECONDARY
+        else:
+            color = theme.ACCENT
         self._icon_color = color
         self.setIcon(self._icon_provider(kind, color, 18))
         self.setToolTip(label)
@@ -1326,7 +1542,7 @@ class PlayModeItem(QFrame):
         self.setObjectName("playModeItem")
         self.setProperty("selected", "true" if self.selected else "false")
         self.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.setFixedHeight(42)
+        self.setFixedHeight(40)
         hl = QHBoxLayout(self)
         hl.setContentsMargins(12, 0, 12, 0)
         hl.setSpacing(10)
@@ -1373,8 +1589,96 @@ class PlayModeItem(QFrame):
         super().mouseReleaseEvent(event)
 
 
+class GlassPopupCard(QFrame):
+    """播放模式弹层卡片：自绘应用内取样模糊背景、半透明染色、描边和顶部高光。"""
+
+    RADIUS = 14
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setObjectName("playModePopupCard")
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        self._backdrop: QPixmap | None = None
+
+    def set_backdrop(self, pixmap: QPixmap | None) -> None:
+        self._backdrop = pixmap if isinstance(pixmap, QPixmap) and not pixmap.isNull() else None
+        self.update()
+
+    def paintEvent(self, event) -> None:  # noqa: N802
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+        r = QRectF(self.rect())
+        path = QPainterPath()
+        path.addRoundedRect(r.adjusted(0.5, 0.5, -0.5, -0.5), self.RADIUS, self.RADIUS)
+        painter.save()
+        painter.setClipPath(path)
+        dark = theme.current_mode() == "dark"
+        if self._backdrop is not None:
+            painter.drawPixmap(self.rect(), self._backdrop)
+        else:
+            # 抓图失败兜底：半透明渐变底
+            grad = QLinearGradient(0, 0, 0, r.height())
+            if dark:
+                grad.setColorAt(0.0, QColor(28, 38, 68, 225))
+                grad.setColorAt(1.0, QColor(15, 22, 42, 225))
+            else:
+                grad.setColorAt(0.0, QColor(255, 255, 255, 218))
+                grad.setColorAt(1.0, QColor(244, 248, 255, 208))
+            painter.fillRect(r, grad)
+        # 半透明染色：浅色约 69% 白，深色约 70% 深蓝
+        tint = QColor(255, 255, 255, 176) if not dark else QColor(14, 21, 42, 178)
+        painter.fillRect(r, tint)
+        # 顶部高光
+        sheen = QLinearGradient(0, r.top(), 0, r.top() + r.height() * 0.46)
+        sheen.setColorAt(0.0, QColor(255, 255, 255, 34 if dark else 80))
+        sheen.setColorAt(1.0, QColor(255, 255, 255, 0))
+        painter.fillRect(r, sheen)
+        painter.restore()
+        # 1px 玻璃描边
+        border = QColor(theme.color_token("GLASS_LINE"))
+        if not dark:
+            border = QColor(255, 255, 255, 205)
+        else:
+            border = QColor(255, 255, 255, 42)
+        painter.setPen(QPen(border, 1.0))
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.drawPath(path)
+        # 顶部细亮边
+        edge = QColor(theme.color_token("GLASS_EDGE"))
+        edge.setAlpha(110 if dark else 235)
+        painter.setPen(QPen(edge, 1.0, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+        painter.drawLine(QPointF(self.RADIUS, 1.0), QPointF(r.width() - self.RADIUS, 1.0))
+        painter.end()
+
+
+def _blur_backdrop_pixmap(pixmap: QPixmap, target_size: QSize) -> QPixmap | None:
+    """把抓到的背景图降采样 4 倍、模糊后放大到目标尺寸，供毛玻璃弹层使用。"""
+    try:
+        if pixmap is None or pixmap.isNull():
+            return None
+        image = pixmap.toImage()
+        if image.isNull():
+            return None
+        w = max(4, int(target_size.width()))
+        h = max(4, int(target_size.height()))
+        small_w = max(1, w // 4)
+        small_h = max(1, h // 4)
+        small = image.scaled(small_w, small_h, Qt.AspectRatioMode.IgnoreAspectRatio,
+                             Qt.TransformationMode.SmoothTransformation)
+        # 再做一次极小缩放往返增强模糊，避免 4x 降采样后仍能看清文字边缘。
+        blur = small.scaled(max(1, small_w // 2), max(1, small_h // 2),
+                            Qt.AspectRatioMode.IgnoreAspectRatio, Qt.TransformationMode.SmoothTransformation)
+        blur = blur.scaled(w, h, Qt.AspectRatioMode.IgnoreAspectRatio,
+                           Qt.TransformationMode.SmoothTransformation)
+        out = QPixmap.fromImage(blur)
+        return out if not out.isNull() else None
+    except Exception:
+        return None
+
+
 class PlayModePopup(QFrame):
-    """类似 QQ 音乐桌面端的播放模式菜单：四项、当前高亮、点选即切换。"""
+    """类似 QQ 音乐桌面端的播放模式菜单：四项、当前高亮、点选即切换，卡片为毛玻璃。"""
 
     mode_selected = Signal(str)
 
@@ -1383,25 +1687,83 @@ class PlayModePopup(QFrame):
         self.setObjectName("playModePopup")
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self.item_widgets: dict[str, PlayModeItem] = {}
+        self._fade_anim: QPropertyAnimation | None = None
         outer = QVBoxLayout(self)
         outer.setContentsMargins(6, 6, 6, 6)
-        card = QFrame()
-        card.setObjectName("playModePopupCard")
-        outer.addWidget(card)
-        cl = QVBoxLayout(card)
-        cl.setContentsMargins(6, 6, 6, 6)
+        self.card = GlassPopupCard(self)
+        outer.addWidget(self.card)
+        cl = QVBoxLayout(self.card)
+        cl.setContentsMargins(5, 5, 5, 5)
         cl.setSpacing(2)
         current = normalize_play_mode(current_mode)
         for mode in PLAY_MODES:
-            item = PlayModeItem(mode, selected=(mode == current), parent=card)
+            item = PlayModeItem(mode, selected=(mode == current), parent=self.card)
             item.clicked.connect(self._choose)
             cl.addWidget(item)
             self.item_widgets[mode] = item
-        self.setFixedWidth(176)
+        self.setFixedWidth(180)
 
     def _choose(self, mode: str) -> None:
         self.mode_selected.emit(normalize_play_mode(mode))
         self.close()
+
+    def _capture_backdrop(self) -> None:
+        """显示前抓主窗口同位置画面并缓存为模糊底图；失败时回退渐变底。"""
+        self.card.set_backdrop(None)
+        try:
+            host = self.parentWidget()
+            win = host.window() if host is not None else None
+            if win is None or win is self or not win.isVisible():
+                return
+            shot = win.grab()
+            if shot.isNull():
+                return
+            dpr = float(shot.devicePixelRatio() or 1.0)
+            win_origin = win.mapToGlobal(QPoint(0, 0))
+            lx = int(round((self.x() - win_origin.x()) * dpr))
+            ly = int(round((self.y() - win_origin.y()) * dpr))
+            pw = max(1, int(round(self.width() * dpr)))
+            ph = max(1, int(round(self.height() * dpr)))
+            region = shot.copy(QRect(lx, ly, pw, ph))
+            if region.isNull() or region.width() < 4 or region.height() < 4:
+                return
+            blurred = _blur_backdrop_pixmap(region, QSize(pw, ph))
+            if blurred is not None:
+                blurred.setDevicePixelRatio(dpr)
+                self.card.set_backdrop(blurred)
+        except Exception:
+            self.card.set_backdrop(None)
+
+    def showEvent(self, event) -> None:  # noqa: N802
+        self._capture_backdrop()
+        super().showEvent(event)
+        if not getattr(theme, "REDUCE_MOTION", False):
+            try:
+                self.setWindowOpacity(0.0)
+                anim = QPropertyAnimation(self, b"windowOpacity", self)
+                anim.setDuration(120)
+                anim.setStartValue(0.0)
+                anim.setEndValue(1.0)
+                anim.setEasingCurve(QEasingCurve.Type.OutCubic)
+                anim.start()
+                self._fade_anim = anim
+            except Exception:
+                pass
+
+    def paintEvent(self, event) -> None:  # noqa: N802
+        # 在卡片外侧画柔和阴影（顶部弹层用透明 margin 承接）
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        geo = QRectF(self.card.geometry())
+        painter.setPen(Qt.PenStyle.NoPen)
+        for spread, dy, alpha in ((4.0, 4.0, 10), (2.5, 2.5, 16), (1.0, 1.0, 24)):
+            shadow_rect = geo.adjusted(-spread, -spread + dy, spread, spread + dy)
+            path = QPainterPath()
+            path.addRoundedRect(shadow_rect, GlassPopupCard.RADIUS + spread * 0.5,
+                                GlassPopupCard.RADIUS + spread * 0.5)
+            painter.setBrush(QColor(0, 0, 0, alpha))
+            painter.drawPath(path)
+        painter.end()
 
     def keyPressEvent(self, event) -> None:  # noqa: N802
         if event.key() == Qt.Key.Key_Escape:

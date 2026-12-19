@@ -486,54 +486,70 @@ def paint_glyph(painter: QPainter, kind: str, rect: QRectF, color: QColor) -> No
             painter.setBrush(Qt.BrushStyle.NoBrush)
         painter.drawPath(path)
     elif kind == "shuffle":
+        # 随机播放：两条交叉路线 + 右端箭头
+        mode_pen = QPen(color, 1.7, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap,
+                        Qt.PenJoinStyle.RoundJoin)
+        painter.setPen(mode_pen)
         p1 = QPainterPath()
-        p1.moveTo(3.0, 6.2)
-        p1.lineTo(6.2, 6.2)
-        p1.cubicTo(10.0, 6.2, 10.0, 13.8, 13.8, 13.8)
-        p1.lineTo(16.6, 13.8)
+        p1.moveTo(3.0, 5.8)
+        p1.lineTo(5.6, 5.8)
+        p1.cubicTo(9.2, 5.8, 10.6, 14.2, 14.2, 14.2)
+        p1.lineTo(16.6, 14.2)
         p2 = QPainterPath()
-        p2.moveTo(3.0, 13.8)
-        p2.lineTo(6.2, 13.8)
-        p2.cubicTo(10.0, 13.8, 10.0, 6.2, 13.8, 6.2)
-        p2.lineTo(16.6, 6.2)
+        p2.moveTo(3.0, 14.2)
+        p2.lineTo(5.6, 14.2)
+        p2.cubicTo(9.2, 14.2, 10.6, 5.8, 14.2, 5.8)
+        p2.lineTo(16.6, 5.8)
         painter.drawPath(p1)
         painter.drawPath(p2)
-        painter.drawLine(QPointF(14.3, 3.8), QPointF(17.0, 6.2))
-        painter.drawLine(QPointF(14.3, 8.6), QPointF(17.0, 6.2))
-        painter.drawLine(QPointF(14.3, 11.4), QPointF(17.0, 13.8))
-        painter.drawLine(QPointF(14.3, 16.2), QPointF(17.0, 13.8))
+        painter.drawLine(QPointF(14.4, 3.7), QPointF(16.8, 5.8))
+        painter.drawLine(QPointF(14.4, 7.9), QPointF(16.8, 5.8))
+        painter.drawLine(QPointF(14.4, 12.1), QPointF(16.8, 14.2))
+        painter.drawLine(QPointF(14.4, 16.3), QPointF(16.8, 14.2))
     elif kind == "play_order":
-        # 顺序播放：单向右回环箭头，走到队尾即停
-        path = QPainterPath()
-        path.moveTo(5.0, 15.2)
-        path.lineTo(5.0, 10.6)
-        path.cubicTo(5.0, 7.4, 7.5, 5.2, 10.5, 5.2)
-        path.lineTo(14.4, 5.2)
-        painter.drawPath(path)
-        painter.drawLine(QPointF(12.4, 3.0), QPointF(14.7, 5.2))
-        painter.drawLine(QPointF(12.4, 7.4), QPointF(14.7, 5.2))
+        # 顺序播放：三行列表 + 右下小播放三角，走到队尾即停
+        mode_pen = QPen(color, 1.7, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap,
+                        Qt.PenJoinStyle.RoundJoin)
+        painter.setPen(mode_pen)
+        painter.drawLine(QPointF(3.2, 5.2), QPointF(13.0, 5.2))
+        painter.drawLine(QPointF(3.2, 9.8), QPointF(11.2, 9.8))
+        painter.drawLine(QPointF(3.2, 14.4), QPointF(8.6, 14.4))
+        tri = QPainterPath()
+        tri.moveTo(13.4, 11.1)
+        tri.lineTo(17.4, 15.2)
+        tri.lineTo(13.4, 19.3)
+        tri.closeSubpath()
+        painter.setBrush(color)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.drawPath(tri)
     elif kind in ("list_loop", "single_loop"):
-        # 列表循环：上下双向回环；单曲循环：同一回环中间加数字 1
+        # 列表循环：双向闭环箭头；单曲循环：同一回环中间加数字 1
+        mode_pen = QPen(color, 1.7, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap,
+                        Qt.PenJoinStyle.RoundJoin)
+        painter.setPen(mode_pen)
         top = QPainterPath()
-        top.moveTo(5.2, 12.4)
-        top.lineTo(5.2, 9.4)
-        top.cubicTo(5.2, 6.7, 7.2, 5.0, 9.7, 5.0)
-        top.lineTo(14.6, 5.0)
+        top.moveTo(5.4, 11.6)
+        top.lineTo(5.4, 8.0)
+        top.cubicTo(5.4, 6.2, 6.9, 4.8, 8.7, 4.8)
+        top.lineTo(14.5, 4.8)
         painter.drawPath(top)
-        painter.drawLine(QPointF(12.6, 3.0), QPointF(14.8, 5.0))
-        painter.drawLine(QPointF(12.6, 7.0), QPointF(14.8, 5.0))
+        painter.drawLine(QPointF(12.4, 2.8), QPointF(15.0, 4.8))
+        painter.drawLine(QPointF(12.4, 6.8), QPointF(15.0, 4.8))
         bottom = QPainterPath()
-        bottom.moveTo(14.8, 7.6)
-        bottom.lineTo(14.8, 10.6)
-        bottom.cubicTo(14.8, 13.3, 12.8, 15.0, 10.3, 15.0)
-        bottom.lineTo(5.4, 15.0)
+        bottom.moveTo(14.6, 8.4)
+        bottom.lineTo(14.6, 12.0)
+        bottom.cubicTo(14.6, 13.8, 13.1, 15.2, 11.3, 15.2)
+        bottom.lineTo(5.5, 15.2)
         painter.drawPath(bottom)
-        painter.drawLine(QPointF(7.4, 13.0), QPointF(5.2, 15.0))
-        painter.drawLine(QPointF(7.4, 17.0), QPointF(5.2, 15.0))
+        painter.drawLine(QPointF(7.6, 13.2), QPointF(5.0, 15.2))
+        painter.drawLine(QPointF(7.6, 17.2), QPointF(5.0, 15.2))
         if kind == "single_loop":
-            painter.drawLine(QPointF(9.5, 8.5), QPointF(10.5, 7.8))
-            painter.drawLine(QPointF(10.5, 7.8), QPointF(10.5, 12.2))
-            painter.drawLine(QPointF(9.1, 12.2), QPointF(11.7, 12.2))
+            one_pen = QPen(color, 1.55, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap,
+                           Qt.PenJoinStyle.RoundJoin)
+            painter.setPen(one_pen)
+            painter.drawLine(QPointF(9.3, 8.7), QPointF(10.4, 7.9))
+            painter.drawLine(QPointF(10.4, 7.9), QPointF(10.4, 12.3))
+            painter.drawLine(QPointF(9.0, 12.3), QPointF(11.8, 12.3))
     elif kind == "prev":
         painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(color)
@@ -1077,29 +1093,18 @@ QCheckBox::indicator:checked:disabled {{
     border-color: #b9d8fa;
     image: url("{_CHECK_ICON}");
 }}
-QTableView::indicator, QTableWidget::indicator, QHeaderView::indicator {{
+/* 表格复选框统一由 CleanCheckDelegate 按设备像素自绘，QSS 只保留 16px 点击热区。 */
+QTableView::indicator, QTableWidget::indicator, QHeaderView::indicator,
+QTableView::indicator:hover, QTableWidget::indicator:hover, QHeaderView::indicator:hover,
+QTableView::indicator:checked, QTableWidget::indicator:checked, QHeaderView::indicator:checked,
+QTableView::indicator:indeterminate, QTableWidget::indicator:indeterminate, QHeaderView::indicator:indeterminate,
+QTableView::indicator:disabled, QTableWidget::indicator:disabled, QHeaderView::indicator:disabled {{
     width: 16px;
     height: 16px;
-    border-radius: 5px;
-    border: 1.5px solid #c7c7cc;
-    background: {SURFACE};
-}}
-QTableView::indicator:hover, QTableWidget::indicator:hover, QHeaderView::indicator:hover {{
-    border-color: {ACCENT};
-}}
-QTableView::indicator:checked, QTableWidget::indicator:checked, QHeaderView::indicator:checked {{
-    background: {ACCENT};
-    border-color: {ACCENT};
-    image: url("{_CHECK_ICON}");
-}}
-QTableView::indicator:indeterminate, QTableWidget::indicator:indeterminate, QHeaderView::indicator:indeterminate {{
-    background: {ACCENT};
-    border-color: {ACCENT};
-    image: url("{_DASH_ICON}");
-}}
-QTableView::indicator:disabled, QTableWidget::indicator:disabled, QHeaderView::indicator:disabled {{
-    background: #ececef;
-    border-color: #d8d8dd;
+    border: none;
+    border-radius: 0px;
+    background: transparent;
+    image: none;
 }}
 QTreeWidget, QTableWidget, QListWidget {{
     background: {SURFACE};
@@ -1778,6 +1783,26 @@ QPushButton#themeBtn {{
     min-width: 56px;
 }}
 QPushButton#topIconBtn:hover, QPushButton#themeBtn:hover {{ background: {SURFACE_SOLID}; border-color: {ACCENT}; }}
+QWidget#windowControls {{ background: transparent; border: none; }}
+QPushButton#winCtrlBtn, QPushButton#winCtrlClose {{
+    background: transparent;
+    border: 1px solid transparent;
+    border-radius: 8px;
+    padding: 0px;
+}}
+QPushButton#winCtrlBtn:hover {{
+    background: {SURFACE_ALT};
+    border-color: {GLASS_LINE};
+}}
+QPushButton#winCtrlBtn:pressed {{ background: {BORDER_STRONG}; }}
+QPushButton#winCtrlClose:hover {{
+    background: #E5484D;
+    border-color: #E5484D;
+}}
+QPushButton#winCtrlClose:pressed {{
+    background: #C93C40;
+    border-color: #C93C40;
+}}
 QFrame#segmented {{
     background: {SEG_TRACK};
     border: 1px solid {GLASS_LINE};
@@ -1843,29 +1868,18 @@ QCheckBox::indicator:hover {{ border-color: {ACCENT}; }}
 QCheckBox::indicator:checked {{ background: {ACCENT}; border-color: {ACCENT}; image: url("{_CHECK_ICON}"); }}
 QCheckBox::indicator:indeterminate {{ background: {ACCENT}; border-color: {ACCENT}; image: url("{_DASH_ICON}"); }}
 QCheckBox::indicator:disabled {{ background: {SURFACE_ALT}; border-color: {BORDER}; }}
-QTableView::indicator, QTableWidget::indicator, QHeaderView::indicator {{
+/* 表格复选框统一由 CleanCheckDelegate 按设备像素自绘，QSS 只保留 16px 点击热区。 */
+QTableView::indicator, QTableWidget::indicator, QHeaderView::indicator,
+QTableView::indicator:hover, QTableWidget::indicator:hover, QHeaderView::indicator:hover,
+QTableView::indicator:checked, QTableWidget::indicator:checked, QHeaderView::indicator:checked,
+QTableView::indicator:indeterminate, QTableWidget::indicator:indeterminate, QHeaderView::indicator:indeterminate,
+QTableView::indicator:disabled, QTableWidget::indicator:disabled, QHeaderView::indicator:disabled {{
     width: 16px;
     height: 16px;
-    border-radius: 5px;
-    border: 1.5px solid {BORDER_STRONG};
-    background: {GLASS_BG_STRONG};
-}}
-QTableView::indicator:hover, QTableWidget::indicator:hover, QHeaderView::indicator:hover {{
-    border-color: {ACCENT};
-}}
-QTableView::indicator:checked, QTableWidget::indicator:checked, QHeaderView::indicator:checked {{
-    background: {ACCENT};
-    border-color: {ACCENT};
-    image: url("{_CHECK_ICON}");
-}}
-QTableView::indicator:indeterminate, QTableWidget::indicator:indeterminate, QHeaderView::indicator:indeterminate {{
-    background: {ACCENT};
-    border-color: {ACCENT};
-    image: url("{_DASH_ICON}");
-}}
-QTableView::indicator:disabled, QTableWidget::indicator:disabled, QHeaderView::indicator:disabled {{
-    background: {SURFACE_ALT};
-    border-color: {BORDER};
+    border: none;
+    border-radius: 0px;
+    background: transparent;
+    image: none;
 }}
 QTreeWidget, QTableWidget, QListWidget {{
     background: transparent;
@@ -2092,17 +2106,18 @@ QPushButton#playerModeBtn:hover {{ background: {ACCENT_SOFT}; border-color: {GLA
 QPushButton#playerModeBtn:pressed {{ background: {ACCENT_SOFT}; border-color: {ACCENT}; }}
 QPushButton#playerModeBtn:disabled {{ background: transparent; border-color: transparent; }}
 QFrame#playModePopup {{ background: transparent; border: none; }}
+/* 卡片背景由 PlayModePopup 自绘：应用内背景取样模糊 + 半透明染色 + 描边；QSS 不再填实色 */
 QFrame#playModePopupCard {{
-    background: {SURFACE_SOLID};
-    border: 1px solid {GLASS_LINE};
-    border-radius: 16px;
+    background: transparent;
+    border: none;
+    border-radius: 14px;
 }}
 QFrame#playModeItem {{
     background: transparent;
-    border: none;
+    border: 1px solid transparent;
     border-radius: 10px;
 }}
-QFrame#playModeItem[hovered="true"] {{ background: {SURFACE_ALT}; }}
-QFrame#playModeItem[selected="true"] {{ background: {ACCENT_SOFT}; }}
+QFrame#playModeItem[hovered="true"] {{ background: {SURFACE_ALT}; border-color: {GLASS_LINE}; }}
+QFrame#playModeItem[selected="true"] {{ background: {ACCENT_SOFT}; border-color: {GLASS_LINE}; }}
 """
 

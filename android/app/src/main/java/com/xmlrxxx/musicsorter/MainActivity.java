@@ -1,8 +1,10 @@
 package com.xmlrxxx.musicsorter;
 
+import android.Manifest;
 import android.animation.ValueAnimator;
 import android.annotation.SuppressLint;
 import android.app.Activity;
+import android.content.pm.PackageManager;
 import android.content.ActivityNotFoundException;
 import android.content.Context;
 import android.content.Intent;
@@ -69,6 +71,7 @@ public class MainActivity extends Activity {
     private static final String START_URL = "file:///android_asset/www/index.html";
     private static final int REQ_OPEN_FILE = 4101;
     private static final int REQ_CREATE_FILE = 4102;
+    private static final int REQ_NOTIFICATIONS = 4103;
     private static final long MIN_SPLASH_MS = 760L;
     private static final long SPLASH_SAFETY_MS = 6000L;
     private static final int MAX_IMPORT_BYTES = 8 * 1024 * 1024;
@@ -128,6 +131,8 @@ public class MainActivity extends Activity {
     private WebView likeWebView;
     private boolean likeWebStarted = false;
     private Runnable likeWebTimeout;
+    private String pendingMediaAction = null;
+    private boolean notificationPermissionAsked = false;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
 
     private int dp(float value) {
@@ -176,6 +181,9 @@ public class MainActivity extends Activity {
 
         webView = new WebView(this);
         webView.setBackgroundColor(bg);
+        pendingMediaAction = getIntent() == null ? null : getIntent().getStringExtra("ms_action");
+        PlaybackService.setCommandListener(command -> callJs(
+                "window.__msMediaCommand && window.__msMediaCommand(" + JSONObject.quote(command) + ")"));
         FrameLayout.LayoutParams wlp = new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT);
         rootView.addView(webView, wlp);
@@ -428,6 +436,35 @@ public class MainActivity extends Activity {
     }
 
     @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        String action = intent == null ? null : intent.getStringExtra("ms_action");
+        if (action == null || action.isEmpty()) return;
+        collapseStatusBar();
+        if (webView != null) {
+            callJs("window.__msMediaCommand && window.__msMediaCommand(" + JSONObject.quote(action) + ")");
+        } else {
+            pendingMediaAction = action;
+        }
+    }
+
+    private void collapseStatusBar() {
+        try {
+            Object sbm = getSystemService("statusbar");
+            if (sbm != null) sbm.getClass().getMethod("collapsePanels").invoke(sbm);
+        } catch (Throwable ignored) {}
+    }
+
+    private void dispatchPendingMediaAction() {
+        if (pendingMediaAction == null || pendingMediaAction.isEmpty()) return;
+        final String action = pendingMediaAction;
+        pendingMediaAction = null;
+        collapseStatusBar();
+        callJs("window.__msMediaCommand && window.__msMediaCommand(" + JSONObject.quote(action) + ")");
+    }
+
+    @Override
     public void onBackPressed() {
         if (qqLoginOverlay != null) {
             closeQqLoginOverlay(true);
@@ -458,6 +495,8 @@ public class MainActivity extends Activity {
     @Override
     protected void onDestroy() {
         mainHandler.removeCallbacksAndMessages(null);
+        PlaybackService.setCommandListener(null);
+        PlaybackService.stop(this);
         if (loginPollRunnable != null) mainHandler.removeCallbacks(loginPollRunnable);
         closeQqLoginOverlay(false);
         neteaseQrFinished = true;
@@ -1209,6 +1248,15 @@ public class MainActivity extends Activity {
         callJs("window.__onNeteaseLibrary && window.__onNeteaseLibrary(" + JSONObject.quote(result.toString()) + ")");
     }
 
+    private void ensureNotificationPermission() {
+        if (Build.VERSION.SDK_INT < 33 || notificationPermissionAsked) return;
+        if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) return;
+        notificationPermissionAsked = true;
+        try {
+            requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, REQ_NOTIFICATIONS);
+        } catch (Exception ignored) {}
+    }
+
     private void callJs(final String script) {
         final String safe = script.replace("\u2028", "\\u2028").replace("\u2029", "\\u2029");
         runOnUiThread(() -> {
@@ -1344,6 +1392,7 @@ public class MainActivity extends Activity {
         public void onPageFinished(WebView view, String url) {
             super.onPageFinished(view, url);
             view.evaluateJavascript("window.__pageLoaded && window.__pageLoaded()", null);
+            dispatchPendingMediaAction();
         }
     }
 
@@ -1490,6 +1539,18 @@ public class MainActivity extends Activity {
             runOnUiThread(() -> {
                 webReady = true;
                 maybeHideSplash();
+            });
+        }
+
+        @JavascriptInterface
+        public void updateMediaSession(final String json) {
+            runOnUiThread(() -> {
+                if (json == null) return;
+                try {
+                    JSONObject state = new JSONObject(json);
+                    if (state.optBoolean("active", false)) ensureNotificationPermission();
+                } catch (Exception ignored) {}
+                PlaybackService.pushState(MainActivity.this, json);
             });
         }
 
