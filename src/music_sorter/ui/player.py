@@ -46,6 +46,48 @@ except Exception:  # pragma: no cover - 缺少 QtMultimedia 时界面仍可打�
 _LRC_TIME_RE = re.compile(r"\[(\d{1,3}):(\d{1,2})(?:[.:](\d{1,3}))?\]")
 _LRC_TAG_RE = re.compile(r"<[^>]+>")
 
+# 播放模式：与 QQ 音乐桌面端一致的四项；顺序 / 随机沿用同一颗主按钮展示当前模式
+PLAY_MODE_RANDOM = "random"
+PLAY_MODE_ORDER = "order"
+PLAY_MODE_SINGLE = "single"
+PLAY_MODE_LOOP = "loop"
+PLAY_MODES = (PLAY_MODE_RANDOM, PLAY_MODE_ORDER, PLAY_MODE_SINGLE, PLAY_MODE_LOOP)
+PLAY_MODE_LABELS = {
+    PLAY_MODE_RANDOM: "随机播放",
+    PLAY_MODE_ORDER: "顺序播放",
+    PLAY_MODE_SINGLE: "单曲循环",
+    PLAY_MODE_LOOP: "列表循环",
+}
+PLAY_MODE_ICONS = {
+    PLAY_MODE_RANDOM: "shuffle",
+    PLAY_MODE_ORDER: "play_order",
+    PLAY_MODE_SINGLE: "single_loop",
+    PLAY_MODE_LOOP: "list_loop",
+}
+
+
+def normalize_play_mode(value, default: str = PLAY_MODE_ORDER) -> str:
+    text = str(value or "").strip().lower()
+    if text == "shuffle":
+        text = PLAY_MODE_RANDOM
+    if text == "repeat":
+        text = PLAY_MODE_LOOP
+    if text == "repeat_one":
+        text = PLAY_MODE_SINGLE
+    if text == "sequential":
+        text = PLAY_MODE_ORDER
+    return text if text in PLAY_MODES else default
+
+
+def play_mode_from_config(player_cfg) -> str:
+    """读取播放模式；旧版只有布尔 shuffle（false=顺序，true=随机）。"""
+    cfg = player_cfg if isinstance(player_cfg, dict) else {}
+    if "play_mode" in cfg:
+        mode = normalize_play_mode(cfg.get("play_mode"), "")
+        if mode:
+            return mode
+    return PLAY_MODE_RANDOM if bool(cfg.get("shuffle", False)) else PLAY_MODE_ORDER
+
 
 def format_time(ms) -> str:
     try:
@@ -275,6 +317,8 @@ class PlayerController(QObject):
     lyrics_loaded = Signal(object)
     queue_changed = Signal(object)
     shuffle_changed = Signal(bool)
+    play_mode_changed = Signal(str)
+    vip_corrected = Signal(str, bool)
     message = Signal(str)
     error = Signal(str)
 
@@ -288,7 +332,7 @@ class PlayerController(QObject):
         self.quality_mode = "standard"
         self.available_qualities: list[dict] = []
         self.actual_quality_mode = ""
-        self.shuffle = False
+        self.play_mode = PLAY_MODE_ORDER
         self._shuffle_history: list[int] = []
         self._resolve_token = 0
         self._current_row: dict | None = None
@@ -317,7 +361,7 @@ class PlayerController(QObject):
             cfg = {}
         player_cfg = cfg.get("player") if isinstance(cfg.get("player"), dict) else {}
         self.quality_mode = normalize_quality(player_cfg.get("quality"))
-        self.shuffle = bool(player_cfg.get("shuffle", False))
+        self.play_mode = play_mode_from_config(player_cfg)
         try:
             self._volume = int(player_cfg.get("volume", 70))
         except (TypeError, ValueError):
@@ -369,7 +413,9 @@ class PlayerController(QObject):
             cfg = load_config(self.state.data_dir) or {}
             cfg["player"] = {
                 "quality": self.quality_mode,
-                "shuffle": bool(self.shuffle),
+                "play_mode": self.play_mode,
+                # 保留旧字段，方便回退旧版本时仍知道当时是否为随机播放
+                "shuffle": self.play_mode == PLAY_MODE_RANDOM,
                 "volume": int(self._volume),
             }
             save_config(cfg, self.state.data_dir)
@@ -398,6 +444,7 @@ class PlayerController(QObject):
         self.cover_changed.emit(None)
         self.liked_changed.emit(False)
         self.quality_changed.emit(self.quality_mode, "")
+        self.play_mode_changed.emit(self.play_mode)
         self.shuffle_changed.emit(self.shuffle)
         self.playback_changed.emit(False)
 
@@ -426,33 +473,64 @@ class PlayerController(QObject):
         except (TypeError, ValueError):
             return
         if 0 <= idx < len(self.queue):
-            if self.shuffle and self.index != idx and self.index >= 0:
+            if self.play_mode == PLAY_MODE_RANDOM and self.index != idx and self.index >= 0:
                 self._shuffle_history.append(self.index)
             self.index = idx
             self._load_current(autoplay=autoplay, resume_ms=0)
 
+    def _next_random_index(self) -> int:
+        if len(self.queue) <= 1:
+            return 0 if self.queue else -1
+        choices = [i for i in range(len(self.queue)) if i != self.index]
+        return random.choice(choices) if choices else 0
+
     def next(self) -> None:
+        """手动「下一首」：任何模式都立即切歌；顺序模式仅影响自然播完的末尾行为。"""
         if not self.queue:
             return
-        if self.shuffle and len(self.queue) > 1:
-            choices = [i for i in range(len(self.queue)) if i != self.index]
-            nxt = random.choice(choices)
+        if self.play_mode == PLAY_MODE_RANDOM:
+            if self.index >= 0:
+                self._shuffle_history.append(self.index)
+            nxt = self._next_random_index()
         else:
             nxt = (self.index + 1) % len(self.queue)
-        if self.shuffle and self.index >= 0:
-            self._shuffle_history.append(self.index)
         self.index = nxt
         self._load_current(autoplay=True, resume_ms=0)
 
     def previous(self) -> None:
         if not self.queue:
             return
-        if self.shuffle and self._shuffle_history:
+        if self.play_mode == PLAY_MODE_RANDOM and self._shuffle_history:
             prev = self._shuffle_history.pop()
         else:
             prev = (self.index - 1) % len(self.queue)
         self.index = prev
         self._load_current(autoplay=True, resume_ms=0)
+
+    def _replay_current(self) -> None:
+        """单曲循环自然播完：当前音频从头再播，不重新请求播放地址。"""
+        player = self._player
+        if player is not None:
+            try:
+                player.setPosition(0)
+                player.play()
+                return
+            except Exception:
+                pass
+        self._load_current(autoplay=True, resume_ms=0)
+
+    def _on_track_finished(self) -> None:
+        """自然播完一首后的动作：单曲重播 / 顺序停住 / 其余交给 next()。"""
+        if not self.queue or self.index < 0 or self.index >= len(self.queue):
+            return
+        mode = self.play_mode
+        if mode == PLAY_MODE_SINGLE:
+            self._replay_current()
+            return
+        if mode == PLAY_MODE_ORDER and self.index >= len(self.queue) - 1:
+            self.stop()
+            return
+        self.next()
 
     # ---------- 播放 ----------
     def _load_current(self, autoplay: bool = True, resume_ms: int = 0) -> None:
@@ -604,6 +682,15 @@ class PlayerController(QObject):
             "vip": bool(info.get("vip")), "trial": bool(info.get("trial")),
             "quality_label": quality_label, "duration_ms": self._duration_ms,
         })
+        if info.get("trial"):
+            # 试听片段是账号没有会员权益的直接证据：同步校正 provider 与顶栏/登录卡片状态
+            provider = self.state.platform(platform)
+            try:
+                if hasattr(provider, "mark_vip_status"):
+                    provider.mark_vip_status(False)
+                self.vip_corrected.emit(platform, False)
+            except Exception:
+                pass
         if QUALITY_RANK.get(actual_mode, 0) < QUALITY_RANK.get(self.quality_mode, 0) and quality_label:
             wanted = QUALITY_DESCS.get(self.quality_mode, self.quality_mode)
             self.message.emit(f"当前歌曲没有可用的 {QUALITY_LABELS.get(self.quality_mode, self.quality_mode)} 音质，已自动降级为 {quality_label} 播放")
@@ -703,15 +790,31 @@ class PlayerController(QObject):
         else:
             self.set_volume(self._last_volume or 70)
 
-    def set_shuffle(self, enabled: bool) -> None:
-        enabled = bool(enabled)
-        if enabled == self.shuffle:
+    @property
+    def shuffle(self) -> bool:
+        """旧接口兼容：随机播放是四种模式之一。"""
+        return self.play_mode == PLAY_MODE_RANDOM
+
+    @shuffle.setter
+    def shuffle(self, enabled: bool) -> None:
+        self.play_mode = PLAY_MODE_RANDOM if bool(enabled) else PLAY_MODE_ORDER
+
+    def set_play_mode(self, mode: str) -> None:
+        mode = normalize_play_mode(mode, "")
+        if not mode:
+            return
+        if mode == self.play_mode:
+            self.play_mode_changed.emit(self.play_mode)
             self.shuffle_changed.emit(self.shuffle)
             return
-        self.shuffle = enabled
+        self.play_mode = mode
         self._shuffle_history = []
+        self.play_mode_changed.emit(self.play_mode)
         self.shuffle_changed.emit(self.shuffle)
         self._save_settings_later()
+
+    def set_shuffle(self, enabled: bool) -> None:
+        self.set_play_mode(PLAY_MODE_RANDOM if bool(enabled) else PLAY_MODE_ORDER)
 
     def set_quality(self, mode: str) -> None:
         mode = normalize_quality(mode)
@@ -767,7 +870,7 @@ class PlayerController(QObject):
         if QMediaPlayer is None:
             return
         if status == QMediaPlayer.MediaStatus.EndOfMedia:
-            QTimer.singleShot(0, self.next)
+            QTimer.singleShot(0, self._on_track_finished)
         elif status in (QMediaPlayer.MediaStatus.LoadedMedia, QMediaPlayer.MediaStatus.BufferedMedia):
             if self._player is not None and self._resume_ms > 0:
                 resume = int(self._resume_ms)
@@ -1143,6 +1246,171 @@ class QualityPopup(QFrame):
         self.close()
 
 
+class ModeGlyph(QWidget):
+    """播放模式矢量小图标；直接实时绘制，任意 DPI 都清晰。"""
+
+    def __init__(self, mode: str, color: str, size: int = 18, parent=None):
+        super().__init__(parent)
+        self._mode = normalize_play_mode(mode)
+        self._color = str(color)
+        self.setFixedSize(size, size)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+
+    def set_color(self, color: str) -> None:
+        if str(color) != self._color:
+            self._color = str(color)
+            self.update()
+
+    def paintEvent(self, event) -> None:  # noqa: N802
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        theme.paint_glyph(
+            painter, PLAY_MODE_ICONS.get(self._mode, "shuffle"),
+            QRectF(0, 0, self.width(), self.height()), QColor(self._color),
+        )
+        painter.end()
+
+
+class PlayModeButton(QPushButton):
+    """底部播放栏的播放模式主按钮：常态灰色，悬停变主题蓝并显示当前模式名，点击打开菜单。"""
+
+    def __init__(self, icon_provider, parent=None):
+        super().__init__(parent)
+        self._icon_provider = icon_provider
+        self._mode = PLAY_MODE_ORDER
+        self._hovered = False
+        self._icon_color = ""
+        self.setObjectName("playerModeBtn")
+        self.setFixedSize(30, 30)
+        self.setIconSize(QSize(18, 18))
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._refresh()
+
+    def mode(self) -> str:
+        return self._mode
+
+    def set_mode(self, mode: str) -> None:
+        self._mode = normalize_play_mode(mode)
+        self._refresh()
+
+    def enterEvent(self, event) -> None:  # noqa: N802
+        self._hovered = True
+        self._refresh()
+        super().enterEvent(event)
+
+    def leaveEvent(self, event) -> None:  # noqa: N802
+        self._hovered = False
+        self._refresh()
+        super().leaveEvent(event)
+
+    def _refresh(self) -> None:
+        label = PLAY_MODE_LABELS.get(self._mode, "顺序播放")
+        kind = PLAY_MODE_ICONS.get(self._mode, "play_order")
+        color = theme.ACCENT if (self._hovered and self.isEnabled()) else theme.TEXT_SECONDARY
+        self._icon_color = color
+        self.setIcon(self._icon_provider(kind, color, 18))
+        self.setToolTip(label)
+
+
+class PlayModeItem(QFrame):
+    """播放模式菜单单行：图标 + 文字，当前模式主题蓝高亮，悬停同样高亮。"""
+
+    clicked = Signal(str)
+
+    def __init__(self, mode: str, selected: bool = False, parent=None):
+        super().__init__(parent)
+        self.mode = normalize_play_mode(mode)
+        self.selected = bool(selected)
+        self._hovered = False
+        self.setObjectName("playModeItem")
+        self.setProperty("selected", "true" if self.selected else "false")
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setFixedHeight(42)
+        hl = QHBoxLayout(self)
+        hl.setContentsMargins(12, 0, 12, 0)
+        hl.setSpacing(10)
+        self.icon = ModeGlyph(self.mode, theme.TEXT_SECONDARY, 18, self)
+        self.label = QLabel(PLAY_MODE_LABELS.get(self.mode, self.mode))
+        self.label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        hl.addWidget(self.icon, 0, Qt.AlignmentFlag.AlignVCenter)
+        hl.addWidget(self.label, 1, Qt.AlignmentFlag.AlignVCenter)
+        self._apply_colors()
+
+    def _apply_colors(self) -> None:
+        active = self.selected or self._hovered
+        color = theme.ACCENT if active else theme.TEXT
+        icon_color = theme.ACCENT if active else theme.TEXT_SECONDARY
+        self.icon.set_color(icon_color)
+        weight = 700 if self.selected else 400
+        self.label.setStyleSheet(
+            f"background: transparent; color: {color}; font-size: {theme.fs(10)}; "
+            f"font-weight: {weight};"
+        )
+        self.setProperty("selected", "true" if self.selected else "false")
+        self.setProperty("hovered", "true" if self._hovered else "false")
+        style = self.style()
+        if style is not None:
+            style.unpolish(self)
+            style.polish(self)
+        self.update()
+
+    def enterEvent(self, event) -> None:  # noqa: N802
+        self._hovered = True
+        self._apply_colors()
+        super().enterEvent(event)
+
+    def leaveEvent(self, event) -> None:  # noqa: N802
+        self._hovered = False
+        self._apply_colors()
+        super().leaveEvent(event)
+
+    def mouseReleaseEvent(self, event) -> None:  # noqa: N802
+        if event.button() == Qt.MouseButton.LeftButton and self.rect().contains(event.position().toPoint()):
+            self.clicked.emit(self.mode)
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
+
+
+class PlayModePopup(QFrame):
+    """类似 QQ 音乐桌面端的播放模式菜单：四项、当前高亮、点选即切换。"""
+
+    mode_selected = Signal(str)
+
+    def __init__(self, current_mode: str = PLAY_MODE_ORDER, parent=None):
+        super().__init__(parent, Qt.WindowType.Popup | Qt.WindowType.FramelessWindowHint)
+        self.setObjectName("playModePopup")
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        self.item_widgets: dict[str, PlayModeItem] = {}
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(6, 6, 6, 6)
+        card = QFrame()
+        card.setObjectName("playModePopupCard")
+        outer.addWidget(card)
+        cl = QVBoxLayout(card)
+        cl.setContentsMargins(6, 6, 6, 6)
+        cl.setSpacing(2)
+        current = normalize_play_mode(current_mode)
+        for mode in PLAY_MODES:
+            item = PlayModeItem(mode, selected=(mode == current), parent=card)
+            item.clicked.connect(self._choose)
+            cl.addWidget(item)
+            self.item_widgets[mode] = item
+        self.setFixedWidth(176)
+
+    def _choose(self, mode: str) -> None:
+        self.mode_selected.emit(normalize_play_mode(mode))
+        self.close()
+
+    def keyPressEvent(self, event) -> None:  # noqa: N802
+        if event.key() == Qt.Key.Key_Escape:
+            self.close()
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
+
 class PlayerBar(QFrame):
     toggle_lyrics_requested = Signal()
     toggle_queue_requested = Signal()
@@ -1170,6 +1438,7 @@ class PlayerBar(QFrame):
         self._comment_dialog: CommentsDialog | None = None
         self._quality_state: dict = {}
         self._quality_popup: QualityPopup | None = None
+        self._mode_popup: PlayModePopup | None = None
         self._build()
         self._connect()
         self._apply_initial_state()
@@ -1248,7 +1517,7 @@ class PlayerBar(QFrame):
         info.addStretch(1)
         ll.addLayout(info, 1)
 
-        # ---------- 中：随机/上一首/播放/下一首 + 进度 ----------
+        # ---------- 中：播放模式/上一首/播放/下一首 + 进度 ----------
         # 固定宽度 + 左右等弹性列，保证整个中区严格居中于播放栏；播放键与进度条共用同一中轴。
         center = QWidget()
         center.setFixedWidth(460)
@@ -1262,7 +1531,9 @@ class PlayerBar(QFrame):
         ctrl = QHBoxLayout(ctrl_wrap)
         ctrl.setContentsMargins(0, 0, 0, 0)
         ctrl.setSpacing(10)
-        self.shuffle_btn = self._icon_button("shuffle", "随机播放", 18, checkable=True)
+        # 顺序/随机/单曲/列表共用这一颗模式按钮；旧属性名 shuffle_btn 保留兼容
+        self.mode_btn = PlayModeButton(self._icon)
+        self.shuffle_btn = self.mode_btn
         self.prev_btn = self._icon_button("prev", "上一首", 19)
         self.play_btn = QPushButton()
         self.play_btn.setObjectName("playBtn")
@@ -1273,15 +1544,16 @@ class PlayerBar(QFrame):
         self.play_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.play_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.next_btn = self._icon_button("next", "下一首", 19)
-        # 右侧占位与「随机」等宽，使播放键精确落在中轴上，而不是被左侧多出的按钮推偏。
-        self._shuffle_balance = QWidget()
-        self._shuffle_balance.setFixedSize(30, 30)
+        # 右侧等宽占位，使播放键精确落在中轴上，而不是被左侧多出的模式按钮推偏。
+        self._mode_balance = QWidget()
+        self._mode_balance.setFixedSize(30, 30)
+        self._shuffle_balance = self._mode_balance
         ctrl.addStretch(1)
-        ctrl.addWidget(self.shuffle_btn, 0, Qt.AlignmentFlag.AlignVCenter)
+        ctrl.addWidget(self.mode_btn, 0, Qt.AlignmentFlag.AlignVCenter)
         ctrl.addWidget(self.prev_btn, 0, Qt.AlignmentFlag.AlignVCenter)
         ctrl.addWidget(self.play_btn, 0, Qt.AlignmentFlag.AlignVCenter)
         ctrl.addWidget(self.next_btn, 0, Qt.AlignmentFlag.AlignVCenter)
-        ctrl.addWidget(self._shuffle_balance, 0, Qt.AlignmentFlag.AlignVCenter)
+        ctrl.addWidget(self._mode_balance, 0, Qt.AlignmentFlag.AlignVCenter)
         ctrl.addStretch(1)
         cl.addWidget(ctrl_wrap)
 
@@ -1361,7 +1633,7 @@ class PlayerBar(QFrame):
 
     def _connect(self) -> None:
         c = self.controller
-        self.shuffle_btn.clicked.connect(lambda checked: c.set_shuffle(bool(checked)))
+        self.mode_btn.clicked.connect(lambda _checked=False: self._open_mode_popup())
         self.prev_btn.clicked.connect(c.previous)
         self.play_btn.clicked.connect(c.toggle_play)
         self.next_btn.clicked.connect(c.next)
@@ -1388,7 +1660,10 @@ class PlayerBar(QFrame):
         c.liked_changed.connect(self._on_liked_changed)
         c.comments_ready.connect(self._on_comments_ready)
         c.cover_changed.connect(self._on_cover)
-        c.shuffle_changed.connect(self._on_shuffle_changed)
+        if hasattr(c, "play_mode_changed"):
+            c.play_mode_changed.connect(self._on_play_mode_changed)
+        else:
+            c.shuffle_changed.connect(self._on_shuffle_changed)
         c.message.connect(self._toast)
         c.error.connect(self._on_error)
 
@@ -1399,10 +1674,18 @@ class PlayerBar(QFrame):
         self.volume_slider.blockSignals(False)
         self._on_volume_changed(c.volume())
         self._on_quality_changed(c.quality_mode, "")
-        self._on_shuffle_changed(c.shuffle)
+        self._on_play_mode_changed(self._controller_play_mode())
         self._reset_ui()
 
+    def _controller_play_mode(self) -> str:
+        c = self.controller
+        mode = getattr(c, "play_mode", None)
+        if mode:
+            return normalize_play_mode(mode)
+        return PLAY_MODE_RANDOM if bool(getattr(c, "shuffle", False)) else PLAY_MODE_ORDER
+
     def _reset_ui(self) -> None:
+        self._close_mode_popup()
         self._meta = None
         self._for_row = False
         self._duration_ms = 0
@@ -1417,6 +1700,7 @@ class PlayerBar(QFrame):
         self.prev_btn.setEnabled(False)
         self.next_btn.setEnabled(False)
         self._playing = False
+        self.mode_btn.setEnabled(False)
         self.play_btn.setEnabled(False)
         self._refresh_play_icon()
         self.play_btn.setToolTip("播放")
@@ -1453,20 +1737,23 @@ class PlayerBar(QFrame):
             self.vip_badge.hide()
         else:
             if meta.get("trial"):
-                self.vip_badge.setText("试听")
+                self.vip_badge.setText("试听片段")
+                self.vip_badge.setToolTip("当前账号无会员，仅播放试听片段")
                 self.vip_badge.show()
             elif meta.get("vip"):
                 self.vip_badge.setText("VIP")
+                self.vip_badge.setToolTip("会员歌曲")
                 self.vip_badge.show()
             else:
                 self.vip_badge.hide()
+                self.vip_badge.setToolTip("")
         total = int(meta.get("total") or 0)
         has_queue = total > 0
         self.prev_btn.setEnabled(has_queue)
         self.next_btn.setEnabled(has_queue)
         self.play_btn.setEnabled(has_queue and not bool(meta.get("loading")))
         self._refresh_play_icon()
-        self.shuffle_btn.setEnabled(has_queue)
+        self.mode_btn.setEnabled(has_queue)
         self.heart_btn.setEnabled(True)
         self.comment_btn.setEnabled(True)
         self.more_btn.setEnabled(True)
@@ -1682,13 +1969,72 @@ class PlayerBar(QFrame):
         src = pixmap if isinstance(pixmap, QPixmap) and not pixmap.isNull() else None
         self.cover_label.setPixmap(_rounded_cover(src, 48, 10, dpr))
 
+    def _on_play_mode_changed(self, mode: str) -> None:
+        mode = normalize_play_mode(mode)
+        self.mode_btn.set_mode(mode)
+        if self._mode_popup is not None:
+            try:
+                if self._mode_popup.isVisible():
+                    self._mode_popup.close()
+            except RuntimeError:
+                pass
+            self._mode_popup = None
+
     def _on_shuffle_changed(self, enabled: bool) -> None:
-        self.shuffle_btn.blockSignals(True)
-        self.shuffle_btn.setChecked(bool(enabled))
-        self.shuffle_btn.blockSignals(False)
-        color = theme.ACCENT if enabled else theme.TEXT_SECONDARY
-        self.shuffle_btn.setIcon(self._icon("shuffle", color, 18))
-        self.shuffle_btn.setToolTip("随机播放：开（点击关闭）" if enabled else "随机播放：关（点击开启）")
+        """兼容旧版只有布尔 shuffle 信号的测试桩。"""
+        self._on_play_mode_changed(PLAY_MODE_RANDOM if enabled else PLAY_MODE_ORDER)
+
+    def _close_mode_popup(self) -> None:
+        popup, self._mode_popup = self._mode_popup, None
+        if popup is not None:
+            try:
+                popup.close()
+            except RuntimeError:
+                pass
+
+    def _open_mode_popup(self) -> None:
+        if not self.mode_btn.isEnabled():
+            return
+        self._close_mode_popup()
+        popup = PlayModePopup(self._controller_play_mode(), parent=self)
+        popup.mode_selected.connect(self._select_play_mode)
+        self._mode_popup = popup
+        popup.adjustSize()
+        self._position_mode_popup(popup)
+        popup.show()
+        popup.raise_()
+
+    def _position_mode_popup(self, popup: PlayModePopup) -> None:
+        btn = self.mode_btn
+        pos = btn.mapToGlobal(QPoint(0, 0))
+        w, h = popup.width(), popup.height()
+        x = pos.x() + (btn.width() - w) // 2
+        y = pos.y() - h + 8
+        win = self.window()
+        if win is not None:
+            win_pos = win.mapToGlobal(QPoint(0, 0))
+            win_w, win_h = win.width(), win.height()
+            x = max(win_pos.x() + 6, min(x, win_pos.x() + win_w - w - 6))
+            if y < win_pos.y() + 6:
+                below_y = pos.y() + btn.height() - 6
+                y = below_y if below_y + h <= win_pos.y() + win_h - 6 else win_pos.y() + 6
+        screen = QGuiApplication.screenAt(pos) or QGuiApplication.primaryScreen()
+        if screen is not None:
+            geo = screen.availableGeometry()
+            x = max(geo.left() + 6, min(x, geo.right() - w - 6))
+            y = max(geo.top() + 6, min(y, geo.bottom() - h - 6))
+        popup.move(int(x), int(y))
+
+    def _select_play_mode(self, mode: str) -> None:
+        mode = normalize_play_mode(mode, "")
+        if not mode:
+            return
+        c = self.controller
+        if hasattr(c, "set_play_mode"):
+            c.set_play_mode(mode)
+        else:
+            c.set_shuffle(mode == PLAY_MODE_RANDOM)
+        self._on_play_mode_changed(self._controller_play_mode())
 
     def _toast(self, msg: str) -> None:
         if not msg:
@@ -1948,17 +2294,34 @@ class QueuePanel(QFrame):
 
         self._rows: list[dict] = []
         self._current_index = -1
+        self._play_mode = "random" if bool(getattr(controller, "shuffle", False)) else PLAY_MODE_ORDER
+        if getattr(controller, "play_mode", None):
+            self._play_mode = normalize_play_mode(controller.play_mode)
         controller.queue_changed.connect(self._on_queue)
         controller.track_changed.connect(self._on_track)
+        if hasattr(controller, "play_mode_changed"):
+            controller.play_mode_changed.connect(self._on_play_mode_changed)
+        elif hasattr(controller, "shuffle_changed"):
+            controller.shuffle_changed.connect(self._on_shuffle_changed)
         self._on_queue(controller.queue)
 
     def _close(self) -> None:
         self.hide()
         self.closed.emit()
 
+    def _subtitle_text(self) -> str:
+        return f"{len(self._rows)} 首 · {PLAY_MODE_LABELS.get(self._play_mode, '顺序播放')}"
+
+    def _on_play_mode_changed(self, mode: str) -> None:
+        self._play_mode = normalize_play_mode(mode)
+        self.sub_label.setText(self._subtitle_text())
+
+    def _on_shuffle_changed(self, enabled: bool) -> None:
+        self._on_play_mode_changed(PLAY_MODE_RANDOM if enabled else PLAY_MODE_ORDER)
+
     def _on_queue(self, rows) -> None:
         self._rows = list(rows or [])
-        self.sub_label.setText(f"{len(self._rows)} 首")
+        self.sub_label.setText(self._subtitle_text())
         self.list.clear()
         if not self._rows:
             item = QListWidgetItem("当前没有播放队列\n在歌单管理中双击歌曲即可开始播放")

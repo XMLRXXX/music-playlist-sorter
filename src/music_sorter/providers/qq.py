@@ -9,6 +9,7 @@ from typing import Callable, Iterable
 
 from .base import BaseProvider, ProviderError, format_comment_count, format_release_time
 from ..storage import read_csv, read_json
+from ..vip import empty_vip, parse_qq_vip_info, vip_payload
 
 
 class QQProvider(BaseProvider):
@@ -28,6 +29,9 @@ class QQProvider(BaseProvider):
         self._cancel = threading.Event()
         self._thread: threading.Thread | None = None
         self._status_cache: tuple[float, dict] | None = None
+        self._vip_known: dict = empty_vip()
+        self._vip_override: bool | None = None
+        self._vip_fetched_at: float = 0.0
         self._detail_id_map: dict[str, str] = {}
         self._play_detail_cache: dict[str, tuple[float, object]] = {}
 
@@ -35,6 +39,34 @@ class QQProvider(BaseProvider):
     def _save_credential(self, cred) -> None:
         data = cred.model_dump(by_alias=True)
         self.cred_path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+        self._status_cache = None
+        self._vip_known = empty_vip()
+        self._vip_override = None
+        self._vip_fetched_at = 0.0
+
+    def _vip_fields(self, parsed: dict | None = None) -> dict:
+        """合并本次会员结果与上次已知状态；未知时保留旧值，不误判成非会员。"""
+        if self._vip_override is not None:
+            return {
+                "vip": bool(self._vip_override),
+                "vip_tier": "" if not self._vip_override else str(self._vip_known.get("tier") or "VIP"),
+                "vip_expire": 0 if not self._vip_override else int(self._vip_known.get("expire_ms") or 0),
+            }
+        if isinstance(parsed, dict) and parsed.get("vip") is not None:
+            self._vip_known = vip_payload(parsed.get("vip"), parsed.get("tier"), parsed.get("expire_ms"))
+            self._vip_fetched_at = time.time()
+        known = self._vip_known or empty_vip()
+        return {
+            "vip": known.get("vip"),
+            "vip_tier": str(known.get("tier") or ""),
+            "vip_expire": int(known.get("expire_ms") or 0),
+        }
+
+    def mark_vip_status(self, vip: bool) -> None:
+        """播放到试听片段时由播放器校正账号会员状态；退出登录时清除。"""
+        self._vip_override = bool(vip)
+        self._vip_known = vip_payload(bool(vip))
+        self._vip_fetched_at = time.time()
         self._status_cache = None
 
     def _load_credential(self):
@@ -87,29 +119,54 @@ class QQProvider(BaseProvider):
         if cached and time.time() - cached[0] < 3:
             return dict(cached[1])
         if not self.cred_path.exists():
-            result = {"platform": self.platform, "logged_in": False, "account": "", "user_id": ""}
+            result = {
+                "platform": self.platform, "logged_in": False, "account": "", "user_id": "",
+                **self._vip_fields(empty_vip()),
+            }
+            result["vip"], result["vip_tier"], result["vip_expire"] = None, "", 0
             self._status_cache = (time.time(), result)
             return dict(result)
         try:
+            need_vip = (
+                self._vip_override is None
+                and (self._vip_known.get("vip") is None or time.time() - self._vip_fetched_at >= 60)
+            )
+
             async def probe():
                 cred = self._load_credential()
                 if cred is None:
-                    return False, ""
+                    return False, "", empty_vip()
                 client = self._make_client(cred)
                 try:
                     expired = await client.login.check_expired(cred)
                 except Exception:
                     expired = False
-                return (not expired), str(getattr(cred, "musicid", "") or "")
-            ok, uid = asyncio.run(probe())
+                uid = str(getattr(cred, "musicid", "") or "")
+                if expired:
+                    return False, uid, empty_vip()
+                # 专用会员接口 VipLogin.VipLoginInter / vip_login_base；
+                # 拉取失败时返回未知，由 _vip_fields 保留上次已知状态。
+                parsed = empty_vip()
+                if need_vip:
+                    try:
+                        resp = await client.user.get_vip_info(credential=cred)
+                        parsed = parse_qq_vip_info(resp)
+                    except Exception:
+                        parsed = empty_vip()
+                return True, uid, parsed
+            ok, uid, parsed = asyncio.run(probe())
             result = {
                 "platform": self.platform,
                 "logged_in": bool(ok),
                 "account": f"QQ 音乐账号 {uid}" if uid else "",
                 "user_id": uid,
+                **self._vip_fields(parsed if ok else empty_vip()),
             }
+            if not ok:
+                result["vip"], result["vip_tier"], result["vip_expire"] = None, "", 0
         except Exception as e:
             result = {"platform": self.platform, "logged_in": False, "account": "", "user_id": "", "error": str(e)}
+            result.update(self._vip_fields(empty_vip()))
         self._status_cache = (time.time(), result)
         return dict(result)
 
@@ -140,6 +197,9 @@ class QQProvider(BaseProvider):
         except Exception:
             pass
         self._status_cache = None
+        self._vip_known = empty_vip()
+        self._vip_override = None
+        self._vip_fetched_at = 0.0
         self._set_state(status="idle", message="已退出登录", account="", qr_version=int(time.time() * 1000))
 
     # ---------------- 扫码登录 ----------------

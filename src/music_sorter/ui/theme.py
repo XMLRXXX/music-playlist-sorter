@@ -502,6 +502,38 @@ def paint_glyph(painter: QPainter, kind: str, rect: QRectF, color: QColor) -> No
         painter.drawLine(QPointF(14.3, 8.6), QPointF(17.0, 6.2))
         painter.drawLine(QPointF(14.3, 11.4), QPointF(17.0, 13.8))
         painter.drawLine(QPointF(14.3, 16.2), QPointF(17.0, 13.8))
+    elif kind == "play_order":
+        # 顺序播放：单向右回环箭头，走到队尾即停
+        path = QPainterPath()
+        path.moveTo(5.0, 15.2)
+        path.lineTo(5.0, 10.6)
+        path.cubicTo(5.0, 7.4, 7.5, 5.2, 10.5, 5.2)
+        path.lineTo(14.4, 5.2)
+        painter.drawPath(path)
+        painter.drawLine(QPointF(12.4, 3.0), QPointF(14.7, 5.2))
+        painter.drawLine(QPointF(12.4, 7.4), QPointF(14.7, 5.2))
+    elif kind in ("list_loop", "single_loop"):
+        # 列表循环：上下双向回环；单曲循环：同一回环中间加数字 1
+        top = QPainterPath()
+        top.moveTo(5.2, 12.4)
+        top.lineTo(5.2, 9.4)
+        top.cubicTo(5.2, 6.7, 7.2, 5.0, 9.7, 5.0)
+        top.lineTo(14.6, 5.0)
+        painter.drawPath(top)
+        painter.drawLine(QPointF(12.6, 3.0), QPointF(14.8, 5.0))
+        painter.drawLine(QPointF(12.6, 7.0), QPointF(14.8, 5.0))
+        bottom = QPainterPath()
+        bottom.moveTo(14.8, 7.6)
+        bottom.lineTo(14.8, 10.6)
+        bottom.cubicTo(14.8, 13.3, 12.8, 15.0, 10.3, 15.0)
+        bottom.lineTo(5.4, 15.0)
+        painter.drawPath(bottom)
+        painter.drawLine(QPointF(7.4, 13.0), QPointF(5.2, 15.0))
+        painter.drawLine(QPointF(7.4, 17.0), QPointF(5.2, 15.0))
+        if kind == "single_loop":
+            painter.drawLine(QPointF(9.5, 8.5), QPointF(10.5, 7.8))
+            painter.drawLine(QPointF(10.5, 7.8), QPointF(10.5, 12.2))
+            painter.drawLine(QPointF(9.1, 12.2), QPointF(11.7, 12.2))
     elif kind == "prev":
         painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(color)
@@ -2048,5 +2080,29 @@ QTreeWidget#genreTree::indicator:disabled {{
     background: transparent;
     image: none;
 }}
+/* 播放模式主按钮：无选中圆框，常态透明，悬停柔光底，图标由 PlayModeButton 切换为 ACCENT */
+QPushButton#playerModeBtn {{
+    background: transparent;
+    border: 1px solid transparent;
+    border-radius: 15px;
+    padding: 0px;
+    min-width: 30px; max-width: 30px; min-height: 30px; max-height: 30px;
+}}
+QPushButton#playerModeBtn:hover {{ background: {ACCENT_SOFT}; border-color: {GLASS_LINE}; }}
+QPushButton#playerModeBtn:pressed {{ background: {ACCENT_SOFT}; border-color: {ACCENT}; }}
+QPushButton#playerModeBtn:disabled {{ background: transparent; border-color: transparent; }}
+QFrame#playModePopup {{ background: transparent; border: none; }}
+QFrame#playModePopupCard {{
+    background: {SURFACE_SOLID};
+    border: 1px solid {GLASS_LINE};
+    border-radius: 16px;
+}}
+QFrame#playModeItem {{
+    background: transparent;
+    border: none;
+    border-radius: 10px;
+}}
+QFrame#playModeItem[hovered="true"] {{ background: {SURFACE_ALT}; }}
+QFrame#playModeItem[selected="true"] {{ background: {ACCENT_SOFT}; }}
 """
 

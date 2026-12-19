@@ -96,6 +96,7 @@ class MainWindow(QMainWindow):
         self.queue_panel.closed.connect(lambda: self.player_bar.set_external_toggle("queue", False))
         self.player_bar.toggle_lyrics_requested.connect(self._toggle_lyrics_panel)
         self.player_bar.toggle_queue_requested.connect(self._toggle_queue_panel)
+        self.player.vip_corrected.connect(self._on_vip_corrected)
 
         self.nav_buttons["wizard"].setChecked(True)
         self.stack.setCurrentWidget(self.wizard)
@@ -259,13 +260,27 @@ class MainWindow(QMainWindow):
         hint = make_label("本地桌面应用 · 数据只存本机", "tinyMuted")
         l.addWidget(hint)
         l.addStretch(1)
+        self.account_wrap = QFrame()
+        self.account_wrap.setObjectName("accountPill")
+        self.account_wrap.setStyleSheet(
+            f"QFrame#accountPill {{ background: {theme.GLASS_BG_STRONG}; "
+            f"border: 1px solid {theme.GLASS_LINE}; border-radius: 16px; }}"
+        )
+        al = QHBoxLayout(self.account_wrap)
+        al.setContentsMargins(12, 4, 10, 4)
+        al.setSpacing(6)
         self.account_pill = QLabel("● 未登录")
         self.account_pill.setTextFormat(Qt.TextFormat.RichText)
         self.account_pill.setStyleSheet(
-            f"background: {theme.GLASS_BG_STRONG}; border: 1px solid {theme.GLASS_LINE}; border-radius: 16px; "
-            f"padding: 6px 13px; font-size: {theme.fs(9)}; color: {theme.TEXT_SECONDARY};"
+            f"background: transparent; border: none; font-size: {theme.fs(9)}; color: {theme.TEXT_SECONDARY};"
         )
-        l.addWidget(self.account_pill)
+        self.account_vip_badge = QLabel("")
+        self.account_vip_badge.setObjectName("accountVipBadge")
+        self.account_vip_badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.account_vip_badge.hide()
+        al.addWidget(self.account_pill)
+        al.addWidget(self.account_vip_badge)
+        l.addWidget(self.account_wrap)
         self.platform_seg = SegmentedControl([("qq", "QQ 音乐"), ("netease", "网易云音乐")])
         self.platform_seg.setFixedWidth(216)
         self.platform_seg.changed.connect(self._on_platform_changed)
@@ -375,9 +390,35 @@ class MainWindow(QMainWindow):
 
         run_task(self, work, done, failed)
 
+    def _set_account_vip_badge(self, vip_value, logged: bool) -> None:
+        """顶栏会员徽标：会员橙色 VIP，非会员灰色非会员，未知/未登录不显示。"""
+        if not logged or vip_value is None:
+            self.account_vip_badge.hide()
+            self.account_vip_badge.setText("")
+            tip = ""
+        elif bool(vip_value):
+            tip = "当前账号：会员，可完整播放会员歌曲"
+            self.account_vip_badge.setText("VIP")
+            self.account_vip_badge.setStyleSheet(
+                f"background: {theme.WARNING_SOFT}; color: {theme.WARNING}; border: 1px solid {theme.WARNING}; "
+                f"border-radius: 8px; padding: 1px 7px; font-size: {theme.fs(8)}; font-weight: 700;"
+            )
+            self.account_vip_badge.show()
+        else:
+            tip = "当前账号：非会员，仅可试听会员歌曲"
+            self.account_vip_badge.setText("非会员")
+            self.account_vip_badge.setStyleSheet(
+                f"background: transparent; color: {theme.TEXT_TERTIARY}; border: 1px solid {theme.BORDER_STRONG}; "
+                f"border-radius: 8px; padding: 1px 7px; font-size: {theme.fs(8)}; font-weight: 700;"
+            )
+            self.account_vip_badge.show()
+        for widget in (self.account_wrap, self.account_pill, self.account_vip_badge):
+            widget.setToolTip(tip)
+
     def _set_account_pill(self, st: dict) -> None:
         if st.get("loading"):
             self.account_pill.setText(f"<span style='color:{theme.TEXT_TERTIARY}'>●</span> 正在检查登录状态…")
+            self._set_account_vip_badge(None, False)
             return
         if st.get("risk_cooldown"):
             info = st.get("risk") or {}
@@ -386,17 +427,30 @@ class MainWindow(QMainWindow):
             self.account_pill.setText(
                 f"<span style='color:{theme.WARNING}'>●</span> {acct} · 风控冷却中（约剩 {hours:.1f} 小时）"
             )
+            self._set_account_vip_badge(st.get("vip"), bool(st.get("logged_in")))
             return
         if st.get("logged_in"):
             acct = st.get("account") or f"{PLATFORM_NAMES.get(self.platform, '')} 账号"
             if st.get("pending_profile"):
                 acct = f"{acct} · 资料刷新中"
             self.account_pill.setText(f"<span style='color:#34c759'>●</span> {acct}")
+            self._set_account_vip_badge(st.get("vip"), True)
         else:
             self.account_pill.setText(f"<span style='color:{theme.TEXT_TERTIARY}'>●</span> 未登录")
+            self._set_account_vip_badge(None, False)
 
     def _update_account_pill(self, st: dict) -> None:
         self._set_account_pill(st or {})
+
+    def _on_vip_corrected(self, platform: str, _is_vip: bool) -> None:
+        """播放到试听片段后，立即把顶栏与登录卡片的会员状态刷新为非会员。"""
+        if platform != self.platform:
+            return
+        self.refresh_account_async()
+        try:
+            self.wizard._refresh_status_async()
+        except Exception:
+            pass
 
     # ---------------- 播放栏 ----------------
     def _on_play_requested(self, platform: str, rows, index: int, liked_all: bool) -> None:

@@ -681,6 +681,16 @@ class WizardPage(QWidget):
         right.setSpacing(8)
         self.login_platform_title = make_label("登录 QQ 音乐", "sectionTitle")
         self.login_status_title = make_label("未登录", "cardTitle")
+        self.login_vip_badge = QLabel("")
+        self.login_vip_badge.setObjectName("loginVipBadge")
+        self.login_vip_badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.login_vip_badge.hide()
+        status_row = QHBoxLayout()
+        status_row.setContentsMargins(0, 0, 0, 0)
+        status_row.setSpacing(8)
+        status_row.addWidget(self.login_status_title)
+        status_row.addWidget(self.login_vip_badge, 0, Qt.AlignmentFlag.AlignVCenter)
+        status_row.addStretch(1)
         self.login_status_msg = make_label(
             "点击「扫码登录」，用手机 QQ 或 QQ 音乐 App 扫描二维码并确认。", "muted", wrap=True)
         self.login_status_msg.setMinimumHeight(40)
@@ -711,7 +721,7 @@ class WizardPage(QWidget):
         btns.addLayout(alt_row)
         right.addWidget(self.login_platform_title)
         right.addSpacing(2)
-        right.addWidget(self.login_status_title)
+        right.addLayout(status_row)
         right.addWidget(self.login_status_msg)
         right.addWidget(hint)
         right.addStretch(1)
@@ -953,10 +963,40 @@ class WizardPage(QWidget):
             if self.account_status.get("pending_profile"):
                 acct = f"{acct}（资料稍后刷新）"
             self.login_status_title.setText(acct)
-            self.login_status_msg.setText("登录状态有效。可以点击右下角「下一步」继续同步「我喜欢的音乐」。")
+            vip = self.account_status.get("vip")
+            if vip is True:
+                self.login_vip_badge.setText("VIP")
+                self.login_vip_badge.setStyleSheet(
+                    f"background: {theme.WARNING_SOFT}; color: {theme.WARNING}; border: 1px solid {theme.WARNING}; "
+                    f"border-radius: 8px; padding: 1px 8px; font-size: {theme.fs(8)}; font-weight: 700;"
+                )
+                self.login_vip_badge.show()
+                msg = "当前账号：会员，可完整播放会员歌曲。可以点击右下角「下一步」继续同步「我喜欢的音乐」。"
+                tip = "当前账号：会员，可完整播放会员歌曲"
+            elif vip is False:
+                self.login_vip_badge.setText("非会员")
+                self.login_vip_badge.setStyleSheet(
+                    f"background: transparent; color: {theme.TEXT_TERTIARY}; border: 1px solid {theme.BORDER_STRONG}; "
+                    f"border-radius: 8px; padding: 1px 8px; font-size: {theme.fs(8)}; font-weight: 700;"
+                )
+                self.login_vip_badge.show()
+                msg = "当前账号：非会员，仅可试听会员歌曲。可以点击右下角「下一步」继续同步「我喜欢的音乐」。"
+                tip = "当前账号：非会员，仅可试听会员歌曲"
+            else:
+                self.login_vip_badge.hide()
+                self.login_vip_badge.setText("")
+                msg = "登录状态有效。可以点击右下角「下一步」继续同步「我喜欢的音乐」。"
+                tip = ""
+            self.login_status_msg.setText(msg)
+            for widget in (self.login_status_title, self.login_vip_badge, self.login_status_msg):
+                widget.setToolTip(tip)
             self.login_btn.setText("重新打开官方网页登录" if is_netease else "重新扫码登录")
             self.cancel_login_btn.setVisible(False)
             return
+        self.login_vip_badge.hide()
+        self.login_vip_badge.setText("")
+        for widget in (self.login_status_title, self.login_vip_badge, self.login_status_msg):
+            widget.setToolTip("")
         self.qr_label.setStyleSheet(f"color: {theme.TEXT_SECONDARY}; font-size: {theme.fs(10)};")
         default_msg = (
             "点击「打开官方网页登录（推荐）」，在网易云官方页面里扫码，避开接口二维码风控。"

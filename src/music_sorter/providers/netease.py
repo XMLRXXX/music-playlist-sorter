@@ -20,6 +20,7 @@ from .base import (
     format_comment_count, format_release_time,
 )
 from .netease_crypto import eapi_encrypt, weapi_encrypt
+from ..vip import empty_vip, parse_netease_vip_info, vip_payload
 
 EAPI_BASE = "https://interface.music.163.com"
 WEAPI_BASE = "https://music.163.com"
@@ -130,6 +131,9 @@ class NeteaseProvider(BaseProvider):
         self.cookies: dict[str, str] = {}
         self._status_cache: tuple[float, dict] | None = None
         self._last_good_account: dict | None = None
+        self._vip_known: dict = empty_vip()
+        self._vip_override: bool | None = None
+        self._vip_fetched_at: float = 0.0
         self._track_index_cache: dict[str, tuple[float, list[int], dict]] = {}
         self._load_cookies()
 
@@ -395,6 +399,41 @@ class NeteaseProvider(BaseProvider):
             return {"logged_in": False, "user_id": "", "nickname": ""}
         return {"logged_in": True, "user_id": str(uid), "nickname": profile.get("nickname") or account.get("userName") or ""}
 
+    def _vip_fields(self, parsed: dict | None = None) -> dict:
+        """合并本次会员结果与上次已知状态；未知时保留旧值，不误判成非会员。"""
+        if self._vip_override is not None:
+            return {
+                "vip": bool(self._vip_override),
+                "vip_tier": "" if not self._vip_override else str(self._vip_known.get("tier") or "VIP"),
+                "vip_expire": 0 if not self._vip_override else int(self._vip_known.get("expire_ms") or 0),
+            }
+        if isinstance(parsed, dict) and parsed.get("vip") is not None:
+            self._vip_known = vip_payload(parsed.get("vip"), parsed.get("tier"), parsed.get("expire_ms"))
+            self._vip_fetched_at = time.time()
+        known = self._vip_known or empty_vip()
+        return {
+            "vip": known.get("vip"),
+            "vip_tier": str(known.get("tier") or ""),
+            "vip_expire": int(known.get("expire_ms") or 0),
+        }
+
+    def _fetch_vip(self, user_id: str) -> dict:
+        """读取网易云专用会员接口；普通网络失败返回未知，风控异常交给 status() 统一处理。"""
+        try:
+            resp = self._weapi("/api/music-vip-membership/client/vip/info", {"userId": str(user_id or "")})
+        except RiskControlError:
+            raise
+        except Exception:
+            return empty_vip()
+        return parse_netease_vip_info(resp)
+
+    def mark_vip_status(self, vip: bool) -> None:
+        """播放到试听片段时由播放器校正账号会员状态；退出登录时清除。"""
+        self._vip_override = bool(vip)
+        self._vip_known = vip_payload(bool(vip))
+        self._vip_fetched_at = time.time()
+        self._status_cache = None
+
     def _status_extra(self) -> dict:
         info = self.risk_info()
         return {
@@ -411,7 +450,10 @@ class NeteaseProvider(BaseProvider):
             out.update(extra)
             return out
         if not self.has_session():
-            result = {"platform": self.platform, "logged_in": False, "account": "", "user_id": "", **extra}
+            result = {
+                "platform": self.platform, "logged_in": False, "account": "", "user_id": "",
+                "vip": None, "vip_tier": "", "vip_expire": 0, **extra,
+            }
             self._status_cache = (time.time(), result)
             return dict(result)
         if extra.get("risk_cooldown"):
@@ -422,6 +464,7 @@ class NeteaseProvider(BaseProvider):
                 "account": acct.get("nickname") or "网易云用户",
                 "user_id": str(acct.get("user_id") or ""),
                 "pending_profile": not bool(acct),
+                **self._vip_fields(),
                 **extra,
             }
             return dict(result)
@@ -429,12 +472,18 @@ class NeteaseProvider(BaseProvider):
             acct = self._account()
             if acct.get("logged_in"):
                 self._last_good_account = dict(acct)
+                need_vip = (
+                    self._vip_override is None
+                    and (self._vip_known.get("vip") is None or time.time() - self._vip_fetched_at >= 60)
+                )
+                vip_info = self._fetch_vip(acct["user_id"]) if need_vip else empty_vip()
                 result = {
                     "platform": self.platform,
                     "logged_in": True,
                     "account": acct["nickname"] or (f"网易云账号 {acct['user_id']}" if acct["user_id"] else ""),
                     "user_id": acct["user_id"],
                     "pending_profile": False,
+                    **self._vip_fields(vip_info),
                     **extra,
                 }
             else:
@@ -446,6 +495,7 @@ class NeteaseProvider(BaseProvider):
                     "account": last.get("nickname") or "网易云用户",
                     "user_id": str(last.get("user_id") or ""),
                     "pending_profile": True,
+                    **self._vip_fields(),
                     **extra,
                 }
         except RiskControlError as e:
@@ -455,7 +505,7 @@ class NeteaseProvider(BaseProvider):
                 "platform": self.platform, "logged_in": True,
                 "account": last.get("nickname") or "网易云用户",
                 "user_id": str(last.get("user_id") or ""),
-                "pending_profile": True, "error": str(e), **extra,
+                "pending_profile": True, "error": str(e), **self._vip_fields(), **extra,
             }
         except Exception as e:
             last = self._last_good_account or {}
@@ -463,7 +513,7 @@ class NeteaseProvider(BaseProvider):
                 "platform": self.platform, "logged_in": True,
                 "account": last.get("nickname") or "网易云用户",
                 "user_id": str(last.get("user_id") or ""),
-                "pending_profile": True, "error": str(e), **extra,
+                "pending_profile": True, "error": str(e), **self._vip_fields(), **extra,
             }
         self._status_cache = (time.time(), result)
         return dict(result)
@@ -472,6 +522,9 @@ class NeteaseProvider(BaseProvider):
         self.cancel_login()
         self.cookies = {}
         self._last_good_account = None
+        self._vip_known = empty_vip()
+        self._vip_override = None
+        self._vip_fetched_at = 0.0
         try:
             if self.cookie_path.exists():
                 self.cookie_path.unlink()
@@ -493,11 +546,17 @@ class NeteaseProvider(BaseProvider):
             raise ProviderError("网易云 Cookie 缺少 MUSIC_U，请从 music.163.com 的登录会话重新复制。")
         self.cookies = pairs
         self._last_good_account = None
+        self._vip_known = empty_vip()
+        self._vip_override = None
+        self._vip_fetched_at = 0.0
         return self._finish_login("已保存网易云网页会话", verify=verify)
 
     def _finish_login(self, success_message: str = "网易云音乐登录成功", verify: bool = True) -> dict:
         self._save_cookies()
         self._status_cache = None
+        self._vip_known = empty_vip()
+        self._vip_override = None
+        self._vip_fetched_at = 0.0
         uid, nick = "", ""
         pending = False
         if verify:
