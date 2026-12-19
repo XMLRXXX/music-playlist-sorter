@@ -1,6 +1,7 @@
 package com.xmlrxxx.musicsorter;
 
 import android.content.Context;
+import android.icu.text.Transliterator;
 import android.net.Uri;
 import android.os.Build;
 import android.provider.Settings;
@@ -20,11 +21,13 @@ import java.net.URL;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
+import java.text.Normalizer;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
@@ -59,6 +62,8 @@ public class QqClient {
     private static final int PAGE_SIZE = 100;
     private static final int WRITE_BATCH = 50;
     private static final long WRITE_GAP_MS = 800L;
+    private final Map<String, JSONObject> placeholderResolveCache = new HashMap<>();
+    private String searchQimei36 = "";
 
     private final Context context;
     private final File credFile;
@@ -1172,6 +1177,242 @@ public class QqClient {
         sleepCancellable(Math.round(baseMs * factor), cancel);
     }
 
+    // ---------------- QQ 旧版占位歌曲恢复（v0.5.19） ----------------
+    // QQ「我喜欢」等旧数据里会保留 type=5 / mid 为空的旧版占位记录，但同名歌曲
+    // 往往已用新的 songId 重新上架。这里用歌名+歌手搜索 QQ 当前曲库，严格校验
+    // 歌名和歌手后替换为新版本，避免把仍有版权的歌曲误标成「QQ 已失效」。
+
+    private String searchQimei36() {
+        if (searchQimei36 == null || searchQimei36.isEmpty()) {
+            searchQimei36 = sha1Hex(deviceGuid() + "|musicsorter-search").substring(0, 36);
+        }
+        return searchQimei36;
+    }
+
+    private JSONArray searchRemapCandidates(String query, JSONObject cred) throws QqException {
+        try {
+            JSONObject param = new JSONObject();
+            param.put("searchid", String.valueOf(System.currentTimeMillis()) + String.valueOf(1000 + (int) (Math.random() * 9000)));
+            param.put("query", query);
+            param.put("search_type", 0);
+            param.put("num_per_page", 6);
+            param.put("page_num", 1);
+            param.put("highlight", 1);
+            param.put("grp", 1);
+            param.put("selectors", new JSONObject());
+            param.put("vec_selectors", new JSONArray());
+            // QQ 搜索接口要求非空 QIMEI36；普通同步接口不强制，所以只在搜索请求中覆盖。
+            JSONObject overrideComm = new JSONObject();
+            overrideComm.put("QIMEI36", searchQimei36());
+            CgiResp resp = cgi("music.search.SearchCgiService", "DoSearchForQQMusicMobile", param, overrideComm, cred, false);
+            if (resp.data == null) return new JSONArray();
+            if (toInt(resp.data.opt("code"), 0) != 0) return new JSONArray();
+            JSONObject body = resp.data.optJSONObject("body");
+            JSONArray list = body == null ? null : body.optJSONArray("item_song");
+            return list == null ? new JSONArray() : list;
+        } catch (QqException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new QqException("搜索 QQ 旧版歌曲失败：" + (e.getMessage() == null ? "未知错误" : e.getMessage()));
+        }
+    }
+
+    private static String unifyMatchText(String v) {
+        if (v == null) return "";
+        String t;
+        try {
+            t = Normalizer.normalize(v, Normalizer.Form.NFKC);
+        } catch (Exception e) {
+            t = v;
+        }
+        try {
+            t = Transliterator.getInstance("Traditional-Simplified").transliterate(t);
+        } catch (Throwable ignored) {}
+        return t.toLowerCase(Locale.ROOT);
+    }
+
+    private static String stripAnnotationBrackets(String v) {
+        if (v == null) return "";
+        return v.replaceAll("[（(【\\[「『].*?[）)】\\]」』]", " ");
+    }
+
+    private static String stripLeadingTrackNo(String v) {
+        if (v == null) return "";
+        return v.replaceFirst("^\\s*\\d+\\s*[.、．\\-]\\s*", "");
+    }
+
+    private static String normalizeForMatch(String v) {
+        if (v == null) return "";
+        String u = stripLeadingTrackNo(unifyMatchText(v));
+        return u.replaceAll("[\\s\\p{Punct}·•・，。！？、；“”‘’《》〈〉「」『』【】（）]", "");
+    }
+
+    private static String coreTitleForMatch(String v) {
+        if (v == null) return "";
+        String u = stripLeadingTrackNo(stripAnnotationBrackets(unifyMatchText(v)));
+        return u.replaceAll("[\\s\\p{Punct}·•・，。！？、；“”‘’《》〈〉「」『』【】（）]", "");
+    }
+
+    private static String cleanQueryTitle(String v) {
+        if (v == null) return "";
+        return stripLeadingTrackNo(stripAnnotationBrackets(unifyMatchText(v))).trim();
+    }
+
+    private static String cleanQueryArtist(String v) {
+        if (v == null) return "";
+        String a = stripAnnotationBrackets(unifyMatchText(v)).trim();
+        if ("未知歌手".equals(a)) return "";
+        return a;
+    }
+
+    private static List<String> artistTokens(String artist) {
+        List<String> out = new ArrayList<>();
+        String a = stripAnnotationBrackets(unifyMatchText(artist));
+        String[] parts = a.split("[/、,&，；;]|\\bfeat\\.?\\b");
+        for (String p : parts) {
+            String n = normalizeForMatch(p);
+            if (!n.isEmpty()) out.add(n);
+        }
+        return out;
+    }
+
+    private static int editDistance(String a, String b) {
+        if (a == null) a = "";
+        if (b == null) b = "";
+        int n = a.length();
+        int m = b.length();
+        int[] prev = new int[m + 1];
+        int[] cur = new int[m + 1];
+        for (int j = 0; j <= m; j++) prev[j] = j;
+        for (int i = 1; i <= n; i++) {
+            cur[0] = i;
+            for (int j = 1; j <= m; j++) {
+                int cost = a.charAt(i - 1) == b.charAt(j - 1) ? 0 : 1;
+                cur[j] = Math.min(Math.min(cur[j - 1] + 1, prev[j] + 1), prev[j - 1] + cost);
+            }
+            int[] tmp = prev;
+            prev = cur;
+            cur = tmp;
+        }
+        return prev[m];
+    }
+
+    private static double textSimilarity(String a, String b) {
+        if (a == null) a = "";
+        if (b == null) b = "";
+        if (a.isEmpty() && b.isEmpty()) return 1.0;
+        if (a.isEmpty() || b.isEmpty()) return 0.0;
+        int max = Math.max(a.length(), b.length());
+        return 1.0 - ((double) editDistance(a, b) / (double) max);
+    }
+
+    private static boolean artistMatches(String targetArtist, String candidateArtist) {
+        String a = normalizeForMatch(stripAnnotationBrackets(unifyMatchText(targetArtist)));
+        String b = normalizeForMatch(stripAnnotationBrackets(unifyMatchText(candidateArtist)));
+        if (a.isEmpty() || b.isEmpty()) return false;
+        if (a.contains(b) || b.contains(a)) return true;
+        if (textSimilarity(a, b) >= 0.6) return true;
+        List<String> ta = artistTokens(targetArtist);
+        List<String> ca = artistTokens(candidateArtist);
+        for (String x : ta) {
+            if (x.length() < 2) continue;
+            for (String y : ca) {
+                if (y.length() < 2) continue;
+                if (x.contains(y) || y.contains(x) || textSimilarity(x, y) >= 0.75) return true;
+            }
+        }
+        return false;
+    }
+
+    private static double titleSimilarity(String targetTitle, String candidateTitle) {
+        String n1 = normalizeForMatch(targetTitle);
+        String n2 = normalizeForMatch(candidateTitle);
+        String c1 = coreTitleForMatch(targetTitle);
+        String c2 = coreTitleForMatch(candidateTitle);
+        double sim = Math.max(textSimilarity(n1, n2), textSimilarity(c1, c2));
+        if (n1.equals(n2) || c1.equals(c2)) sim = 1.0;
+        else if ((n1.length() > 0 && n2.length() > 0 && (n1.startsWith(n2) || n2.startsWith(n1)) && Math.abs(n1.length() - n2.length()) <= 4)
+                || (c1.length() > 0 && c2.length() > 0 && (c1.startsWith(c2) || c2.startsWith(c1)) && Math.abs(c1.length() - c2.length()) <= 4)) {
+            sim = Math.max(sim, 0.86);
+        }
+        if (sim < 0.75) {
+            int minLen = Math.min(n1.length(), n2.length());
+            int maxLen = Math.max(n1.length(), n2.length());
+            if (minLen > 0 && minLen <= 2 && maxLen <= 3 && editDistance(n1, n2) <= 1) sim = 0.8;
+        }
+        return sim;
+    }
+
+    private JSONObject resolvePlaceholderCandidate(JSONObject row, JSONObject cred, CancelCheck cancel) throws QqException {
+        String title = s(row, "title").trim();
+        String artist = s(row, "artist").trim();
+        if (title.isEmpty()) return null;
+        String cacheKey = title + "\u0001" + artist;
+        if (placeholderResolveCache.containsKey(cacheKey)) {
+            JSONObject cached = placeholderResolveCache.get(cacheKey);
+            if (cached == null) return null;
+            try { return new JSONObject(cached.toString()); } catch (Exception e) { return cached; }
+        }
+        JSONObject result = null;
+        Set<String> tried = new HashSet<>();
+        List<String> queries = new ArrayList<>();
+        queries.add((title + " " + artist).trim());
+        String cleanArtist = cleanQueryArtist(artist);
+        String cleanTitle = cleanQueryTitle(title);
+        if (!cleanArtist.isEmpty() && !cleanArtist.equals(artist)) queries.add((title + " " + cleanArtist).trim());
+        if (!cleanTitle.isEmpty() && !cleanTitle.equalsIgnoreCase(title)) {
+            queries.add((cleanTitle + " " + artist).trim());
+            if (!cleanArtist.isEmpty()) queries.add((cleanTitle + " " + cleanArtist).trim());
+        }
+        for (String q : queries) {
+            checkCancel(cancel);
+            if (q.isEmpty() || !tried.add(q)) continue;
+            JSONArray songs;
+            try {
+                songs = searchRemapCandidates(q, cred);
+            } catch (QqException e) {
+                if (e.cancelled || e.expired) throw e;
+                continue;
+            }
+            JSONObject best = null;
+            double bestScore = -1.0;
+            for (int i = 0; i < songs.length(); i++) {
+                JSONObject song = songs.optJSONObject(i);
+                if (song == null) continue;
+                JSONObject cand;
+                try {
+                    cand = songRow(song);
+                } catch (Exception e) {
+                    continue;
+                }
+                String candId = s(cand, "songId");
+                String candMid = s(cand, "mid");
+                int candType = toInt(cand.opt("songType"), 0);
+                if (!isDigits(candId) || candMid.trim().isEmpty() || candType == 5 || candType > 1) continue;
+                String candArtist = s(cand, "artist");
+                if (!artistMatches(artist, candArtist)) continue;
+                double ts = titleSimilarity(title, s(cand, "title"));
+                if (ts < 0.75) continue;
+                double score = ts * 2.0 + (1.0 - Math.min(1.0, i * 0.05));
+                if (score > bestScore) {
+                    bestScore = score;
+                    best = cand;
+                }
+            }
+            if (best != null) {
+                result = best;
+                break;
+            }
+            sleepCancellable(120L, cancel);
+        }
+        JSONObject cacheCopy = null;
+        if (result != null) {
+            try { cacheCopy = new JSONObject(result.toString()); } catch (Exception e) { cacheCopy = result; }
+        }
+        placeholderResolveCache.put(cacheKey, cacheCopy);
+        return result;
+    }
+
     /** 读取完整歌单歌曲；liked 模式使用 dirid=201 + enc_host_uin。 */
     private JSONObject fetchAllDiss(String playId, String dirId, String encHostUin, String playTitle, Progress progress, CancelCheck cancel, JSONObject cred, String progressLabel) throws Exception {
         JSONArray tracks = new JSONArray();
@@ -1213,11 +1454,63 @@ public class QqClient {
             if (total > 0L && begin >= total) break;
             sleepCancellable(120L, cancel);
         }
+        // v0.5.19：把旧版占位记录恢复成 QQ 当前可播放版本（成功后才替换，匹配不到仍保留失效标记）。
+        int remapped = 0;
+        int pendingResolve = 0;
+        for (int i = 0; i < tracks.length(); i++) {
+            JSONObject row = tracks.optJSONObject(i);
+            if (row != null && isUnavailablePlaceholder(toInt(row.opt("songType"), 0), s(row, "mid"))) pendingResolve++;
+        }
+        if (pendingResolve > 0) {
+            String label = (progressLabel == null || progressLabel.isEmpty()) ? "正在处理 QQ 旧版歌曲" : progressLabel;
+            int done = 0;
+            for (int i = 0; i < tracks.length(); i++) {
+                checkCancel(cancel);
+                JSONObject row = tracks.optJSONObject(i);
+                if (row == null) continue;
+                int rowType = toInt(row.opt("songType"), 0);
+                String rowMid = s(row, "mid");
+                if (!isUnavailablePlaceholder(rowType, rowMid)) continue;
+                done++;
+                if (progress != null) progress.onProgress(label + "：正在恢复旧版歌曲 " + done + "/" + pendingResolve + "…");
+                JSONObject cand = resolvePlaceholderCandidate(row, cred, cancel);
+                if (cand != null) {
+                    String oldSid = s(row, "songId");
+                    String oldTitle = s(row, "title");
+                    String oldArtist = s(row, "artist");
+                    row.put("previousSongId", oldSid);
+                    row.put("previousTitle", oldTitle);
+                    row.put("previousArtist", oldArtist);
+                    row.put("songId", s(cand, "songId"));
+                    row.put("title", s(cand, "title"));
+                    row.put("artist", s(cand, "artist"));
+                    row.put("album", s(cand, "album"));
+                    row.put("year", s(cand, "year"));
+                    row.put("songType", toInt(cand.opt("songType"), 0));
+                    row.put("mid", s(cand, "mid"));
+                    remapped++;
+                }
+                sleepCancellable(120L, cancel);
+            }
+        }
+        // 恢复后可能出现新旧版本指向同一 songId，按最终 ID 去重并重建 trackIds。
+        JSONArray finalTracks = new JSONArray();
+        JSONArray finalIds = new JSONArray();
+        Set<String> finalSeen = new HashSet<>();
+        for (int i = 0; i < tracks.length(); i++) {
+            JSONObject row = tracks.optJSONObject(i);
+            if (row == null) continue;
+            String sid = s(row, "songId");
+            if (sid.isEmpty() || !finalSeen.add(sid)) continue;
+            finalTracks.put(row);
+            finalIds.put(sid);
+        }
         JSONObject out = new JSONObject();
         out.put("name", title);
-        out.put("count", total > 0L ? total : tracks.length());
-        out.put("tracks", tracks);
-        out.put("trackIds", trackIds);
+        out.put("count", total > 0L ? total : finalTracks.length());
+        out.put("tracks", finalTracks);
+        out.put("trackIds", finalIds);
+        out.put("remapped", remapped);
         return out;
     }
 
@@ -1229,6 +1522,7 @@ public class QqClient {
     public JSONObject fetchLibrary(Progress progress, CancelCheck cancel) throws QqException {
         JSONObject cred = requireCredential();
         try {
+            placeholderResolveCache.clear();
             if (progress != null) progress.onProgress("正在验证 QQ 音乐账号…");
             JSONObject p = new JSONObject();
             p.put("uin", s(cred, "musicid"));
@@ -1241,6 +1535,7 @@ public class QqClient {
             JSONObject liked = fetchAllDiss("0", "201", encUin(cred), "我喜欢的音乐", progress, cancel, cred, "正在读取「我喜欢的音乐」");
             JSONArray likes = liked.optJSONArray("tracks");
             JSONArray likedIds = liked.optJSONArray("trackIds");
+            int remappedTotal = liked.optInt("remapped", 0);
 
             // 过滤出自建歌单（排除 dirId 201 / 我喜欢）
             List<JSONObject> metas = new ArrayList<>();
@@ -1277,6 +1572,7 @@ public class QqClient {
                 String name = s(meta, "name");
                 if (progress != null) progress.onProgress("正在读取歌单 " + (i + 1) + "/" + metas.size() + "：" + name);
                 JSONObject detail = fetchPlaylistDetail(id, songlistId, name, null, cancel, cred, null);
+                remappedTotal += detail.optInt("remapped", 0);
                 JSONObject pl = new JSONObject();
                 pl.put("id", id);
                 pl.put("songlistId", songlistId);
@@ -1304,6 +1600,7 @@ public class QqClient {
             result.put("account", account);
             result.put("likes", likes == null ? new JSONArray() : likes);
             result.put("playlists", playlists);
+            result.put("remapped", remappedTotal);
             return result;
         } catch (QqException e) {
             throw e;

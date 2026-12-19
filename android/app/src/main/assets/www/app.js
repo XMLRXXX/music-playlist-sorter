@@ -2,7 +2,7 @@
 (function () {
   'use strict';
 
-  const APP_VERSION = '0.5.18';
+  const APP_VERSION = '0.5.19';
   const STORAGE_KEY = 'musicsorter_android_v1';
   const AUTO_CLASSIFY_VERSION = 8;
   const UNCLS_BIG = '其他 / 未分类';
@@ -7195,7 +7195,9 @@
       const key = String(s.key || ((syncPlatform === 'qq' && songId) ? (title + '|' + artist + '|' + songId) : (title + '|' + artist)));
       if (seenKeys.has(key)) return;
       seenKeys.add(key);
-      const prev = oldByKey.get(key) || (songId ? oldBySongId.get(songId) : null);
+      // v0.5.19：QQ 旧版占位歌曲被替换成新版 songId 后，按旧 songId 找回原分类。
+      const prevKey = s.previousSongId ? (String(s.previousTitle || title) + '|' + String(s.previousArtist || artist) + '|' + String(s.previousSongId)) : '';
+      const prev = oldByKey.get(key) || (prevKey ? oldByKey.get(prevKey) : null) || (songId ? oldBySongId.get(songId) : null) || (s.previousSongId ? oldBySongId.get(String(s.previousSongId)) : null);
       const labels = prev && Array.isArray(prev.labels) && prev.labels.length ? clone(prev.labels) : [{ big: UNCLS_BIG, small: UNCLS_SMALL }];
       likes.push({
         key: key,
@@ -7291,7 +7293,8 @@
     }
     render();
     window.scrollTo(0, 0);
-    showToast('已从' + pname + '同步 ' + likes.length + ' 首喜欢 · ' + playlists.length + ' 个歌单' + (removedMappings ? ' · 已清理 ' + removedMappings + ' 条失效映射' : ''));
+    const restored = Number(res.remapped) || 0;
+    showToast('已从' + pname + '同步 ' + likes.length + ' 首喜欢 · ' + playlists.length + ' 个歌单' + (restored ? ' · 已恢复 ' + restored + ' 首旧版歌曲' : '') + (removedMappings ? ' · 已清理 ' + removedMappings + ' 条失效映射' : ''));
     haptic();
     if (afterSync) setTimeout(function () { try { afterSync(); } catch (e) {} }, 30);
   }
