@@ -1,4 +1,4 @@
-/* MusicSorter：在 music.163.com 官方网页环境内执行喜欢/取消喜欢，
+/* MusicSorter：在 music.163.com 官方网页环境内执行喜欢/取消喜欢，以及只读同步/歌单详情读取，
  * 复用 WebView 的官方会话与同源请求，避免原生 HTTP 客户端触发「网络环境风险」。 */
 (function () {
   var PRESET_KEY = '0CoJUm6Qyw8W8jud';
@@ -153,12 +153,235 @@
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: body
     });
     var text = await resp.text();
-    try { return JSON.parse(text); } catch (e) { return { code: resp.status, message: '网页接口返回异常：' + text.slice(0, 80) }; }
+    try { return JSON.parse(text); } catch (e) { return { code: -1, message: '网页接口返回异常：' + text.slice(0, 80) }; }
   }
   function looksRisk(code, msg) {
     return ['-460', '403', '405', '429'].indexOf(String(code)) >= 0 || /风险|频繁|稍后再试|拦截|异常|安全限制/.test(String(msg || ''));
   }
   function sleep(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
+
+
+  // ── 只读：用已登录的官方网页会话读取账号歌单、喜欢与歌单详情（v0.5.25） ──
+  function readMsg(data) {
+    return String((data && (data.message || data.msg || data.error)) || '');
+  }
+  function readEnsureOk(data, fallback) {
+    var code = Number(data && data.code != null ? data.code : 0);
+    var msg = readMsg(data);
+    if (code === 200) return data;
+    var err = new Error(msg || (fallback + '（code=' + code + '）'));
+    if (looksRisk(code, msg)) { err.risk = true; err.message = '网易云风控拦截：' + (msg || ('code=' + code)); }
+    throw err;
+  }
+  function readArtistNames(s) {
+    var ar = (s && (s.ar || s.artists)) || [];
+    var names = [];
+    for (var i = 0; i < ar.length; i++) {
+      var n = ar[i] && ar[i].name ? String(ar[i].name) : '';
+      if (n) names.push(n);
+    }
+    return names.join(' / ');
+  }
+  function readSongRow(s) {
+    var pub = Number(s && s.publishTime || 0);
+    var al = s && (s.al || s.album);
+    if (pub <= 0 && al) pub = Number(al.publishTime || 0);
+    var year = '';
+    if (pub > 0) { try { year = String(new Date(pub).getUTCFullYear()); } catch (e) {} }
+    return {
+      songId: String(s && s.id != null ? s.id : ''),
+      title: String(s && s.name != null ? s.name : ''),
+      artist: readArtistNames(s) || '未知歌手',
+      album: String(al && al.name != null ? al.name : ''),
+      year: year
+    };
+  }
+  function readTrackIds(pl) {
+    var out = [], ids = (pl && pl.trackIds) || [];
+    for (var i = 0; i < ids.length; i++) {
+      var item = ids[i];
+      var id = item && typeof item === 'object' ? item.id : item;
+      if (id != null && String(id) !== '') out.push(String(id));
+    }
+    if (!out.length && pl && Array.isArray(pl.tracks)) {
+      for (var j = 0; j < pl.tracks.length; j++) {
+        var t = pl.tracks[j];
+        if (t && t.id != null) out.push(String(t.id));
+      }
+    }
+    return out;
+  }
+  function readEmbeddedTracks(pl) {
+    var out = [];
+    var arr = (pl && pl.tracks) || [];
+    for (var i = 0; i < arr.length; i++) {
+      var t = arr[i];
+      if (!t) continue;
+      var title = String(t.name != null ? t.name : '').trim();
+      if (!title) continue;
+      out.push({ title: title, artist: readArtistNames(t) });
+    }
+    return out;
+  }
+  async function readPlaylistDetail(id) {
+    var data = readEnsureOk(await weapiFetch('v6/playlist/detail', { id: String(id), n: 100000, s: 8 }), '读取网易云歌单详情失败');
+    var pl = data && data.playlist;
+    if (!pl) throw new Error('读取网易云歌单详情失败：返回为空');
+    return pl;
+  }
+  async function readMissingSongs(ids, songs, onProgress) {
+    for (var i = 0; i < ids.length; i += 200) {
+      if (window.__msReadCancel || window.__msPlaylistReadCancel) return false;
+      var chunk = [];
+      for (var j = i; j < Math.min(i + 200, ids.length); j++) {
+        if (!songs[ids[j]]) chunk.push(ids[j]);
+      }
+      if (chunk.length) {
+        var c = [];
+        for (var k = 0; k < chunk.length; k++) {
+          c.push({ id: /^\d+$/.test(chunk[k]) ? Number(chunk[k]) : chunk[k] });
+        }
+        var data = readEnsureOk(await weapiFetch('v3/song/detail', { c: JSON.stringify(c) }), '读取网易云歌曲详情失败');
+        var arr = (data && data.songs) || [];
+        for (var m = 0; m < arr.length; m++) {
+          var s = arr[m];
+          if (s && s.id != null) songs[String(s.id)] = s;
+        }
+      }
+      if (onProgress) onProgress(Math.min(i + 200, ids.length), ids.length);
+      if (i + 200 < ids.length) await sleep(50);
+    }
+    return true;
+  }
+  function readBridgeProgress(msg) {
+    try { if (window.MSReadBridge && MSReadBridge.progress) MSReadBridge.progress(String(msg || '')); } catch (e) {}
+  }
+  function readBridgeDone(out) {
+    try { if (window.MSReadBridge && MSReadBridge.done) MSReadBridge.done(JSON.stringify(out)); } catch (e) {}
+    return out;
+  }
+
+  window.__msReadVer = 'web-read-1';
+  window.msRunNeteaseLibraryRead = async function () {
+    window.__msReadCancel = false;
+    window.__msPlaylistReadCancel = false;
+    try {
+      readBridgeProgress('正在通过官方网页会话验证账号…');
+      var accData = readEnsureOk(await weapiFetch('nuser/account/get', {}), '验证网易云账号失败');
+      var account = (accData && accData.account) || {};
+      var profile = (accData && accData.profile) || {};
+      var uid = String(account.id || profile.userId || '');
+      if (!uid) return readBridgeDone({ ok: false, expired: true, message: '网易云登录会话已失效，请重新扫码登录' });
+      var nickname = String(profile.nickname || account.userName || '网易云用户');
+
+      var metas = [], seen = {}, offset = 0, limit = 200;
+      for (var page = 0; page < 60; page++) {
+        if (window.__msReadCancel) return readBridgeDone({ ok: false, cancelled: true, message: '已停止' });
+        readBridgeProgress('正在通过官方网页会话读取歌单列表…');
+        var pdata = readEnsureOk(await weapiFetch('user/playlist', { uid: uid, limit: limit, offset: offset, includeVideo: true }), '读取网易云歌单失败');
+        var rows = (pdata && Array.isArray(pdata.playlist)) ? pdata.playlist : [];
+        for (var i = 0; i < rows.length; i++) {
+          var pl = rows[i]; if (!pl) continue;
+          var pid = String(pl.id != null ? pl.id : '');
+          if (!pid || seen[pid]) continue;
+          seen[pid] = true;
+          metas.push({ id: pid, name: String(pl.name || ''), count: Number(pl.trackCount || 0), specialType: Number(pl.specialType || 0), subscribed: !!pl.subscribed });
+        }
+        var hasMore = !!(pdata && (pdata.more === true || Number(pdata.more) === 1));
+        if (rows.length < limit || !hasMore) break;
+        offset += rows.length;
+      }
+
+      var likedMeta = null;
+      for (var li = 0; li < metas.length; li++) { if (metas[li].specialType === 5) { likedMeta = metas[li]; break; } }
+      if (!likedMeta) { for (var lj = 0; lj < metas.length; lj++) { if (metas[lj].name.indexOf('喜欢的音乐') >= 0) { likedMeta = metas[lj]; break; } } }
+      if (!likedMeta) throw new Error('找不到网易云「我喜欢的音乐」歌单');
+      var likedId = likedMeta.id;
+
+      readBridgeProgress('正在读取「' + (likedMeta.name || '我喜欢的音乐') + '」…');
+      var details = {};
+      var likedDetail = await readPlaylistDetail(likedId);
+      details[likedId] = likedDetail;
+      var likedIds = readTrackIds(likedDetail);
+      readBridgeProgress('喜欢的音乐共 ' + likedIds.length + ' 首，正在读取歌曲信息…');
+      var songs = {}, embedded = (likedDetail && likedDetail.tracks) || [];
+      for (var ei = 0; ei < embedded.length; ei++) {
+        var es = embedded[ei]; if (es && es.id != null) songs[String(es.id)] = es;
+      }
+      var likedOk = await readMissingSongs(likedIds, songs, function (done, total) { readBridgeProgress('正在读取喜欢歌曲 ' + done + '/' + total); });
+      if (!likedOk) return readBridgeDone({ ok: false, cancelled: true, message: '已停止' });
+      var likes = [];
+      for (var si = 0; si < likedIds.length; si++) {
+        var ls = songs[likedIds[si]];
+        if (ls) likes.push(readSongRow(ls));
+      }
+
+      var playlists = [];
+      for (var pi = 0; pi < metas.length; pi++) {
+        if (window.__msReadCancel) return readBridgeDone({ ok: false, cancelled: true, message: '已停止' });
+        var m = metas[pi];
+        var detail = details[m.id];
+        if (!detail) {
+          readBridgeProgress('正在读取歌单 ' + (pi + 1) + '/' + metas.length + '：' + m.name);
+          detail = await readPlaylistDetail(m.id);
+          details[m.id] = detail;
+          if (pi + 1 < metas.length) await sleep(120);
+        }
+        var ids = readTrackIds(detail);
+        playlists.push({
+          id: m.id, name: m.name,
+          count: ids.length ? ids.length : (m.count || 0),
+          specialType: m.specialType || 0, subscribed: !!m.subscribed,
+          trackIds: ids, tracks: readEmbeddedTracks(detail)
+        });
+      }
+      return readBridgeDone({
+        ok: true,
+        account: { userId: uid, nickname: nickname, vip: false },
+        likes: likes,
+        playlists: playlists
+      });
+    } catch (e) {
+      var errMsg = (e && e.message) ? e.message : '通过官方网页会话读取网易云数据失败';
+      return readBridgeDone({ ok: false, message: errMsg, risk: !!(e && e.risk) });
+    }
+  };
+
+  window.msRunNeteasePlaylistRead = async function (job) {
+    window.__msReadCancel = false;
+    window.__msPlaylistReadCancel = false;
+    try {
+      job = job || {};
+      var pid = String(job.playlistId || job.songlistId || '').trim();
+      if (!/^\d+$/.test(pid)) return readBridgeDone({ ok: false, message: '歌单 ID 无效' });
+      readBridgeProgress('正在通过官方网页会话读取歌单详情…');
+      var detail = await readPlaylistDetail(pid);
+      var ids = readTrackIds(detail);
+      var songs = {}, embedded = (detail && detail.tracks) || [];
+      for (var i = 0; i < embedded.length; i++) {
+        var s = embedded[i]; if (s && s.id != null) songs[String(s.id)] = s;
+      }
+      var ok = await readMissingSongs(ids, songs, function (done, total) { readBridgeProgress('正在读取歌单歌曲 ' + done + '/' + total); });
+      if (!ok) return readBridgeDone({ ok: false, cancelled: true, message: '已停止' });
+      var tracks = [], trackIds = [];
+      for (var j = 0; j < ids.length; j++) {
+        var song = songs[ids[j]];
+        if (!song) continue;
+        var row = readSongRow(song);
+        row.key = row.title + '|' + row.artist;
+        tracks.push(row); trackIds.push(ids[j]);
+      }
+      return readBridgeDone({
+        ok: true, playlistId: pid,
+        name: String(detail.name || ''),
+        count: Math.max(ids.length, tracks.length),
+        tracks: tracks, trackIds: trackIds
+      });
+    } catch (e) {
+      var errMsg = (e && e.message) ? e.message : '通过官方网页会话读取歌单失败';
+      return readBridgeDone({ ok: false, message: errMsg, risk: !!(e && e.risk) });
+    }
+  };
 
   window.__msLikeVer = 'web-like-3';
   window.msRunWeapiLikes = async function (job) {

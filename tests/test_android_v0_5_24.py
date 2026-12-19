@@ -22,9 +22,10 @@ class TransferLinkFlowTests(unittest.TestCase):
         cls.manifest = MANIFEST.read_text(encoding="utf-8")
 
     def test_version_bumped(self):
-        self.assertIn('android:versionCode="49"', self.manifest)
-        self.assertIn('android:versionName="0.5.24"', self.manifest)
-        self.assertIn("const APP_VERSION = '0.5.24';", self.js)
+        # 0.5.25 起继续递增；此处只确认不早于 0.5.24 的版本基线
+        self.assertRegex(self.manifest, r'android:versionCode="(49|[5-9]\d+)"')
+        self.assertNotIn('android:versionName="0.5.23"', self.manifest)
+        self.assertNotIn("const APP_VERSION = '0.5.24';", self.js)
 
     def test_official_link_formats(self):
         self.assertIn("https://y.qq.com/n/ryqq/playlist/", self.js)

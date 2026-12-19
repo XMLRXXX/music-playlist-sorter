@@ -135,6 +135,12 @@ public class MainActivity extends Activity {
     private WebView likeWebView;
     private boolean likeWebStarted = false;
     private Runnable likeWebTimeout;
+    private WebView neteaseReadWebView;
+    private boolean neteaseReadWebStarted = false;
+    private Runnable neteaseReadWebTimeout;
+    private String neteaseReadKind = "";
+    private String neteaseReadPayloadJson = "{}";
+    private int neteaseReadGen = 0;
     private String pendingMediaAction = null;
     private boolean notificationPermissionAsked = false;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
@@ -1096,8 +1102,7 @@ public class MainActivity extends Activity {
         try {
             if (result.optBoolean("riskBlocked", false)) {
                 String err = result.optString("riskError", "网易云风控拦截");
-                neteaseClient.recordRiskFromRemote(err);
-                result.put("message", err + "（已暂停操作 24 小时）");
+                result.put("message", err + "（本次操作已中止，稍后可直接重试）");
             }
             if (neteaseActionCancelled && result.optBoolean("ok", false)) result.put("cancelled", true);
         } catch (Exception ignored) {}
@@ -1125,6 +1130,203 @@ public class MainActivity extends Activity {
         public void done(final String json) {
             mainHandler.post(() -> finishLikeWebResult(json));
         }
+    }
+
+    // ---------------- v0.5.25：隐藏 WebView 官方网页会话只读同步/歌单详情 ----------------
+    private class NeteaseReadBridge {
+        private final String kind;
+        private final int gen;
+        NeteaseReadBridge(String kind, int gen) { this.kind = kind; this.gen = gen; }
+        @JavascriptInterface
+        public void progress(final String msg) {
+            mainHandler.post(() -> {
+                if (gen != neteaseReadGen) return;
+                if ("playlist".equals(kind)) {
+                    if (neteaseActionRunning && !neteaseActionCancelled) {
+                        callJs("window.__onNeteaseActionProgress && window.__onNeteaseActionProgress(" + JSONObject.quote(msg == null ? "" : msg) + ")");
+                    }
+                } else {
+                    if (neteaseTaskRunning && !neteaseCancelled) {
+                        callJs("window.__onNeteaseProgress && window.__onNeteaseProgress(" + JSONObject.quote(msg == null ? "" : msg) + ")");
+                    }
+                }
+            });
+        }
+        @JavascriptInterface
+        public void done(final String json) {
+            mainHandler.post(() -> finishNeteaseReadWeb(kind, json, gen));
+        }
+    }
+
+    private void syncNeteaseCookiesToWebView() {
+        try {
+            if (neteaseClient == null) return;
+            String raw = neteaseClient.exportCookieHeader();
+            if (raw == null || raw.isEmpty()) return;
+            CookieManager cm = CookieManager.getInstance();
+            cm.setAcceptCookie(true);
+            for (String part : raw.split(";")) {
+                String one = part == null ? "" : part.trim();
+                if (one.isEmpty() || one.indexOf('=') <= 0) continue;
+                try { cm.setCookie("https://music.163.com", one); } catch (Exception ignored) {}
+            }
+            cm.flush();
+        } catch (Exception ignored) {}
+    }
+
+    private void cancelNeteaseReadWebView(final boolean library) {
+        mainHandler.post(() -> {
+            if (neteaseReadWebView == null) return;
+            try {
+                String flag = library ? "window.__msReadCancel = true;" : "window.__msPlaylistReadCancel = true;";
+                neteaseReadWebView.evaluateJavascript(flag + "void 0;", null);
+            } catch (Exception ignored) {}
+        });
+    }
+
+    private void cleanupNeteaseReadWebView() {
+        if (neteaseReadWebTimeout != null) {
+            try { mainHandler.removeCallbacks(neteaseReadWebTimeout); } catch (Exception ignored) {}
+            neteaseReadWebTimeout = null;
+        }
+        WebView w = neteaseReadWebView;
+        neteaseReadWebView = null;
+        neteaseReadWebStarted = false;
+        neteaseReadKind = "";
+        neteaseReadGen++;
+        if (w != null) {
+            try { w.stopLoading(); } catch (Exception ignored) {}
+            try { if (rootView != null) rootView.removeView(w); } catch (Exception ignored) {}
+            try { w.loadUrl("about:blank"); w.destroy(); } catch (Exception ignored) {}
+        }
+    }
+
+    private void startNeteaseReadWebTask(final String kind, final JSONObject job) {
+        cleanupNeteaseReadWebView();
+        final int gen = ++neteaseReadGen;
+        if (rootView == null) {
+            finishNeteaseReadWeb(kind, "{\"ok\":false,\"message\":\"页面尚未准备好，请稍后重试\"}", gen);
+            return;
+        }
+        neteaseReadKind = kind;
+        neteaseReadPayloadJson = job == null ? "{}" : job.toString();
+        syncNeteaseCookiesToWebView();
+        final WebView w = new WebView(this);
+        WebSettings ws = w.getSettings();
+        ws.setJavaScriptEnabled(true);
+        ws.setDomStorageEnabled(true);
+        ws.setDatabaseEnabled(true);
+        ws.setAllowFileAccess(false);
+        ws.setAllowContentAccess(false);
+        ws.setAllowFileAccessFromFileURLs(false);
+        ws.setAllowUniversalAccessFromFileURLs(false);
+        ws.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
+        ws.setCacheMode(WebSettings.LOAD_DEFAULT);
+        ws.setUserAgentString(NETEASE_WEB_UA);
+        w.setBackgroundColor(Color.TRANSPARENT);
+        w.setAlpha(0f);
+        w.addJavascriptInterface(new NeteaseReadBridge(kind, gen), "MSReadBridge");
+        w.setWebViewClient(new WebViewClient() {
+            @Override
+            public void onPageFinished(WebView view, String url) {
+                if (neteaseReadWebView != view || neteaseReadWebStarted) return;
+                neteaseReadWebStarted = true;
+                if (neteaseReadWebTimeout != null) {
+                    try { mainHandler.removeCallbacks(neteaseReadWebTimeout); } catch (Exception ignored) {}
+                    neteaseReadWebTimeout = null;
+                }
+                try {
+                    String js = readAssetText("www/like-web.js");
+                    view.evaluateJavascript(js, null);
+                    if ("playlist".equals(kind)) {
+                        JSONObject safeJob = job == null ? new JSONObject() : job;
+                        view.evaluateJavascript("window.msRunNeteasePlaylistRead(" + safeJob.toString() + ");void 0;", null);
+                    } else {
+                        view.evaluateJavascript("window.msRunNeteaseLibraryRead({});void 0;", null);
+                    }
+                } catch (Exception e) {
+                    finishNeteaseReadWeb(kind, "{\"ok\":false,\"message\":\"网页环境启动失败\"}", gen);
+                }
+            }
+            @Override
+            public void onReceivedError(WebView view, WebResourceRequest request, android.webkit.WebResourceError error) {
+                if (neteaseReadWebView == view && !neteaseReadWebStarted && request != null && request.isForMainFrame()) {
+                    finishNeteaseReadWeb(kind, "{\"ok\":false,\"message\":\"网页环境加载失败\"}", gen);
+                }
+            }
+        });
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(1, 1);
+        rootView.addView(w, lp);
+        neteaseReadWebView = w;
+        neteaseReadWebTimeout = () -> {
+            if (neteaseReadWebView != null && !neteaseReadWebStarted) {
+                finishNeteaseReadWeb(kind, "{\"ok\":false,\"message\":\"网页环境加载超时\"}", gen);
+            }
+        };
+        mainHandler.postDelayed(neteaseReadWebTimeout, 25000L);
+        w.loadUrl("https://music.163.com/");
+    }
+
+    private void finishNeteaseReadWeb(final String kind, final String json, final int gen) {
+        if (gen != neteaseReadGen) return;
+        JSONObject res;
+        try {
+            res = new JSONObject(json == null ? "{}" : json);
+        } catch (Exception e) {
+            res = new JSONObject();
+            try { res.put("ok", false); res.put("message", "读取结果解析失败"); } catch (Exception ignored) {}
+        }
+        final String payload = neteaseReadPayloadJson;
+        cleanupNeteaseReadWebView();
+        boolean ok = res.optBoolean("ok", false);
+        boolean risk = res.optBoolean("risk", false);
+        boolean cancelled = res.optBoolean("cancelled", false);
+        if ("playlist".equals(kind)) {
+            if (neteaseActionCancelled && !cancelled) {
+                try {
+                    res = new JSONObject();
+                    res.put("ok", false);
+                    res.put("cancelled", true);
+                    res.put("message", "已停止");
+                } catch (Exception ignored) {}
+                ok = false; cancelled = true;
+            }
+            if (!ok && !risk && !cancelled && !neteaseActionCancelled) {
+                // 网页环境不可用时退回原生读取，保持老设备/异常网络下的可用性
+                new Thread(() -> runNeteaseAction(payload == null ? "{}" : payload), "MusicSorter-netease-action").start();
+                return;
+            }
+            neteaseActionRunning = false;
+            callJs("window.__onNeteaseActionResult && window.__onNeteaseActionResult(" + JSONObject.quote(res.toString()) + ")");
+            return;
+        }
+        if (neteaseCancelled && !cancelled) {
+            try {
+                res = new JSONObject();
+                res.put("ok", false);
+                res.put("cancelled", true);
+                res.put("message", "已停止");
+            } catch (Exception ignored) {}
+            ok = false; cancelled = true;
+        }
+        if (!ok && !risk && !cancelled && !neteaseCancelled) {
+            // 官方网页环境未启动成功时退回原生同步（不再有本地 24 小时风控锁）
+            new Thread(() -> runNeteaseSync(), "MusicSorter-netease-sync").start();
+            return;
+        }
+        if (ok) {
+            try {
+                JSONObject acc = res.optJSONObject("account");
+                if (acc != null) {
+                    acc.put("vip", neteaseClient.isVip());
+                    String nickname = acc.optString("nickname", "网易云用户");
+                    String userId = acc.optString("userId", "");
+                    if (neteaseClient != null) neteaseClient.saveAccount(nickname, userId);
+                }
+            } catch (Exception ignored) {}
+        }
+        neteaseTaskRunning = false;
+        callJs("window.__onNeteaseLibrary && window.__onNeteaseLibrary(" + JSONObject.quote(res.toString()) + ")");
     }
 
     private void startLikeWebAction(final JSONObject req) {
@@ -1805,6 +2007,7 @@ public class MainActivity extends Activity {
                 neteaseWriteCancelled = true;
                 neteaseActionCancelled = true;
                 if (neteaseClient != null) neteaseClient.logout();
+                cleanupNeteaseReadWebView();
                 try {
                     CookieManager.getInstance().removeAllCookies(null);
                     CookieManager.getInstance().flush();
@@ -1818,7 +2021,16 @@ public class MainActivity extends Activity {
             if (neteaseTaskRunning || neteaseWriteRunning || neteaseActionRunning) return;
             neteaseTaskRunning = true;
             neteaseCancelled = false;
-            new Thread(() -> runNeteaseSync(), "MusicSorter-netease-sync").start();
+            runOnUiThread(() -> {
+                if (neteaseCancelled) { neteaseTaskRunning = false; return; }
+                if (neteaseClient != null && neteaseClient.hasSession() && rootView != null) {
+                    try {
+                        startNeteaseReadWebTask("library", new JSONObject());
+                        return;
+                    } catch (Exception ignored) {}
+                }
+                new Thread(() -> runNeteaseSync(), "MusicSorter-netease-sync").start();
+            });
         }
 
         @JavascriptInterface
@@ -1845,6 +2057,7 @@ public class MainActivity extends Activity {
         public void cancelNeteaseTask() {
             neteaseCancelled = true;
             qqCancelled = true;
+            cancelNeteaseReadWebView(true);
         }
 
         @JavascriptInterface
@@ -1866,7 +2079,22 @@ public class MainActivity extends Activity {
             if (neteaseActionRunning || neteaseWriteRunning || neteaseTaskRunning) return;
             neteaseActionRunning = true;
             neteaseActionCancelled = false;
-            new Thread(() -> runNeteaseAction(payloadJson), "MusicSorter-netease-action").start();
+            final String payload = payloadJson == null ? "{}" : payloadJson;
+            runOnUiThread(() -> {
+                boolean viaWeb = false;
+                try {
+                    JSONObject req = new JSONObject(payload);
+                    if ("fetchPlaylist".equals(req.optString("action")) && neteaseClient != null && neteaseClient.hasSession() && rootView != null) {
+                        JSONObject job = new JSONObject();
+                        String pid = req.optString("playlistId", "");
+                        if (pid.isEmpty()) pid = req.optString("songlistId", "");
+                        job.put("playlistId", pid);
+                        startNeteaseReadWebTask("playlist", job);
+                        viaWeb = true;
+                    }
+                } catch (Exception ignored) {}
+                if (!viaWeb) new Thread(() -> runNeteaseAction(payload), "MusicSorter-netease-action").start();
+            });
         }
 
         @JavascriptInterface
@@ -1878,6 +2106,7 @@ public class MainActivity extends Activity {
                     try { likeWebView.evaluateJavascript("window.__msLikeCancel = true; void 0;", null); } catch (Exception ignored) {}
                 }
             });
+            cancelNeteaseReadWebView(false);
         }
 
         @JavascriptInterface

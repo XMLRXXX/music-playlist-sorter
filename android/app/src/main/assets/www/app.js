@@ -2,7 +2,7 @@
 (function () {
   'use strict';
 
-  const APP_VERSION = '0.5.24';
+  const APP_VERSION = '0.5.25';
   const STORAGE_KEY = 'musicsorter_android_v1';
   const AUTO_CLASSIFY_VERSION = 8;
   const UNCLS_BIG = '其他 / 未分类';
@@ -6986,7 +6986,7 @@
     if (plan.groups.length > 8) detailText += '\n…… 另有 ' + (plan.groups.length - 8) + ' 个方案';
     const batchNote = isQq
       ? '每批最多 50 首、间隔约 1 秒；可随时停止；QQ 音乐接口不支持重命名歌单或清空整个歌单。'
-      : '每批最多 20 首、间隔约 2–3 秒；可随时停止，触发网易云风控会立即中止并暂停 24 小时。';
+      : '每批最多 20 首、间隔约 2–3 秒；可随时停止，触发网易云风控会立即中止当前写入，稍后可直接重试。';
     const skippedLocal = w.schemes.reduce(function (n, sc) { return n + (evaluateScheme(sc).invalidRows || []).length; }, 0);
     openConfirm({
       title: '确认写入' + pn() + '歌单？',
@@ -8708,7 +8708,7 @@
     if (plan.groups.length > 8) detailText += '\n…… 另有 ' + (plan.groups.length - 8) + ' 个分类';
     const batchNote = isQq
       ? '每批最多 50 首、间隔约 1 秒；可随时停止；QQ 音乐接口不支持重命名歌单或清空整个歌单。'
-      : '每批最多 20 首、间隔约 2–3 秒；可随时停止，触发网易云风控会立即中止并暂停 24 小时。';
+      : '每批最多 20 首、间隔约 2–3 秒；可随时停止，触发网易云风控会立即中止当前写入，稍后可直接重试。';
     openConfirm({
       title: '确认写入' + pn() + '歌单？',
       sub: total + ' 首 · ' + plan.groups.length + ' 个歌单',
@@ -8940,7 +8940,7 @@
     let sub = '已将 ' + (res.totalOk || 0) + ' 首新增到目标歌单。' + (skippedInvalid ? '已跳过 ' + skippedInvalid + ' 首失效曲。' : '');
     if (res.riskBlocked) {
       iconName = 'alert'; iconCls = 'danger'; title = '已因风控停止写入';
-      sub = '已成功写入 ' + (res.totalOk || 0) + ' 首，其余未提交。24 小时内暂停写入，请稍后再试。';
+      sub = '已成功写入 ' + (res.totalOk || 0) + ' 首，其余未提交。本次写入已停止，稍后可直接重试。';
     } else if (res.cancelled) {
       iconName = 'alert'; iconCls = 'warn'; title = '已停止写入';
       sub = '已成功写入 ' + (res.totalOk || 0) + ' 首，未提交的歌曲没有改动。';

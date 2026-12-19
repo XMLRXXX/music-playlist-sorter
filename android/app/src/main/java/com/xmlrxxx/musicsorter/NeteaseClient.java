@@ -74,6 +74,13 @@ public class NeteaseClient {
 
     public NeteaseClient(Context context) {
         this.prefs = context.getApplicationContext().getSharedPreferences("musicsorter_netease", Context.MODE_PRIVATE);
+        // 清理旧版（<=0.5.24）留下的 24 小时本地风控锁：旧逻辑会把一次普通风控提示写成整天不可用，
+        // 导致同步/去核对在本地就被拦截，实际连一个网络请求都没发。
+        try {
+            if (prefs.contains("risk_until") || prefs.contains("risk_reason")) {
+                prefs.edit().remove("risk_until").remove("risk_reason").apply();
+            }
+        } catch (Exception ignored) {}
         loadCookies();
     }
 
@@ -170,6 +177,11 @@ public class NeteaseClient {
     public boolean hasSession() {
         String v = cookies.get("MUSIC_U");
         return v != null && !v.trim().isEmpty();
+    }
+
+    /** 导出当前官方会话 Cookie，供隐藏 WebView 同源读取歌单时复用。 */
+    public String exportCookieHeader() {
+        return normalizeCookies();
     }
 
     public void logout() {
@@ -324,23 +336,14 @@ public class NeteaseClient {
     private NeteaseException riskError(String message) {
         String text = message == null ? "网易云风控拦截" : message;
         if (!text.startsWith("网易云风控拦截")) text = "网易云风控拦截：" + text;
-        long until = System.currentTimeMillis() + 24L * 60L * 60L * 1000L;
-        prefs.edit().putLong("risk_until", until).putString("risk_reason", text).apply();
-        return new NeteaseException(text + "（已暂停操作 24 小时）", true);
-    }
-
-    public void recordRiskFromRemote(String message) {
-        try { riskError(message); } catch (Exception ignored) {}
-    }
-
-    private void checkRiskCooldown() throws NeteaseException {
-        long until = prefs.getLong("risk_until", 0L);
-        long now = System.currentTimeMillis();
-        if (until > now) {
-            long mins = (until - now + 59999L) / 60000L;
-            String reason = prefs.getString("risk_reason", "");
-            throw new NeteaseException("网易云风控冷却中，约 " + mins + " 分钟后再试" + (reason.isEmpty() ? "" : "（" + reason + "）"), true);
-        }
+        // 只中止当前这一批操作并返回提示，不再写入 24 小时本地冷却锁；
+        // 是否再次请求由用户下一次主动点击决定，避免服务端已解除而本地仍被锁整天。
+        try {
+            if (prefs.contains("risk_until") || prefs.contains("risk_reason")) {
+                prefs.edit().remove("risk_until").remove("risk_reason").apply();
+            }
+        } catch (Exception ignored) {}
+        return new NeteaseException(text + "（本次操作已中止，稍后可直接重试）", true);
     }
 
     private static boolean isDigits(String s) {
@@ -526,7 +529,7 @@ public class NeteaseClient {
     }
 
     // ---------------- v0.5.2：App 内登录（扫码 / 手机号验证码） ----------------
-    // 登录阶段专用请求（weapi 正式登录链路）：Cookie 不追加 os=pc（携带会被判 -462 风险），不触发 24 小时风控冷却，也不因接口提示“风险/验证”而中断，
+    // 登录阶段专用请求（weapi 正式登录链路）：Cookie 不追加 os=pc（携带会被判 -462 风险），不触发风控中止，也不因接口提示“风险/验证”而中断，
     // 统一把网易云返回的 code / message 交给上层决定提示或引导到网页兜底。
     private JSONObject loginPost(String apiPath, JSONObject data) throws NeteaseException {
         try {
@@ -598,7 +601,7 @@ public class NeteaseClient {
     }
 
     // 明文 /api 表单请求：部分登录接口（如二维码 unikey）走 /api 不经过 weapi 风控网关；
-    // 同样不触发 24 小时风控冷却。
+    // 同样不触发风控中止。
     private JSONObject loginPostPlain(String apiPath, JSONObject data) throws NeteaseException {
         try {
             StringBuilder form = new StringBuilder();
@@ -828,7 +831,7 @@ public class NeteaseClient {
         return out;
     }
 
-    /** 登录成功后读取账号资料（不触发风控冷却；拿不到资料时按已登录兜底） */
+    /** 登录成功后读取账号资料（不触发风控中止；拿不到资料时按已登录兜底） */
     public JSONObject accountAfterLogin() {
         JSONObject out = new JSONObject();
         try {
@@ -963,7 +966,6 @@ public class NeteaseClient {
 
     public JSONObject fetchLibrary(Progress progress, CancelCheck cancel) throws NeteaseException {
         if (!hasSession()) throw new NeteaseException("还没有登录网易云音乐，请先登录");
-        checkRiskCooldown();
         if (progress != null) progress.onProgress("正在验证网易云账号…");
         JSONObject acct = account();
         if (!acct.optBoolean("loggedIn", false)) {
@@ -1205,11 +1207,10 @@ public class NeteaseClient {
 
     /**
      * 把分类映射方案写入真实歌单：只追加、不删除；每批 20 首，批次间约 2.0–3.0 秒；
-     * 遇到风控立即停止并记录 24 小时冷却；其它批次失败标记后继续。
+     * 遇到风控立即停止当前批次并返回提示；其它批次失败标记后继续。
      */
     public JSONObject writePlan(JSONObject plan, Progress progress, CancelCheck cancel) throws NeteaseException {
         if (!hasSession()) throw new NeteaseException("还没有登录网易云音乐，请先登录");
-        checkRiskCooldown();
         try {
             JSONObject user = account();
             if (!user.optBoolean("loggedIn", false)) throw new NeteaseException("网易云登录会话已失效，请重新登录");
@@ -1543,7 +1544,6 @@ public class NeteaseClient {
     /** 读取指定歌单的完整曲目信息（用于歌单管理页）。 */
     public JSONObject fetchPlaylistRows(String playlistId, Progress progress, CancelCheck cancel) throws NeteaseException, JSONException {
         if (!hasSession()) throw new NeteaseException("还没有登录网易云音乐，请先登录");
-        checkRiskCooldown();
         if (!isDigits(playlistId)) throw new NeteaseException("歌单 ID 无效");
         try {
             if (progress != null) progress.onProgress("正在读取歌单详情…");
@@ -1620,7 +1620,6 @@ public class NeteaseClient {
     /** 批量加入/移除歌单曲目（每批 20 首，批间约 2–3 秒，可停止、遇风控中止）。 */
     public JSONObject changePlaylistTracks(String op, String playlistId, JSONArray songs, Progress progress, CancelCheck cancel) throws NeteaseException, JSONException {
         if (!hasSession()) throw new NeteaseException("还没有登录网易云音乐，请先登录");
-        checkRiskCooldown();
         if (!isDigits(playlistId)) throw new NeteaseException("歌单 ID 无效");
         boolean adding = "add".equals(op);
         List<SongTask> items = new ArrayList<>();
@@ -1759,7 +1758,6 @@ public class NeteaseClient {
     /** 批量喜欢 / 取消喜欢（逐首约 1.5–2.5 秒，每 20 首额外间隔）。 */
     public JSONObject changeLikes(boolean like, JSONArray songs, Progress progress, CancelCheck cancel) throws NeteaseException, JSONException {
         if (!hasSession()) throw new NeteaseException("还没有登录网易云音乐，请先登录");
-        checkRiskCooldown();
         List<SongTask> items = new ArrayList<>();
         Set<String> seen = new HashSet<>();
         JSONArray failed = new JSONArray();
@@ -2031,7 +2029,6 @@ public class NeteaseClient {
     /** 跨平台歌单搬家：在网易云搜索歌曲，返回候选（songId/title/artist/album/year）。 */
     public JSONArray searchSongsForTransfer(String query, int limit, CancelCheck cancel) throws NeteaseException {
         if (!hasSession()) throw new NeteaseException("还没有登录网易云音乐，请先登录");
-        checkRiskCooldown();
         if (cancel != null && cancel.isCancelled()) throw new CancelledException();
         String q = query == null ? "" : query.trim();
         JSONArray out = new JSONArray();
