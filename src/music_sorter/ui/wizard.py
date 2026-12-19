@@ -21,7 +21,7 @@ from .widgets import (
 )
 from .workers import run_task
 from .. import schemes as schemes_mod
-from ..labels import row_labels
+from ..labels import is_pending_review, row_labels
 from ..schemes import (
     cross_playlist_stats, empty_filter, filter_enabled, filter_rows, normalize_scheme,
     preview_scheme, preview_schemes, validate_scheme,
@@ -256,8 +256,8 @@ class SuggestionCard(QFrame):
         self.btn.clicked.connect(callback)
         layout.addWidget(self.btn)
         self.setStyleSheet(
-            "QFrame#suggestionCard { background: #ffffff; border: 1px solid #e5e5ea; border-radius: 14px; }"
-            "QFrame#suggestionCard:hover { border-color: #b9d9ff; background: #fbfdff; }"
+            f"QFrame#suggestionCard {{ background: {theme.GLASS_BG_STRONG}; border: 1px solid {theme.GLASS_LINE}; border-radius: 14px; }}"
+            f"QFrame#suggestionCard:hover {{ border-color: {theme.ACCENT}; background: {theme.SURFACE_ALT}; }}"
         )
 
     def set_badge(self, text: str, kind: str = "accent") -> None:
@@ -333,7 +333,7 @@ class WizardPage(QWidget):
         self.cancel_btn.setVisible(False)
         self.cancel_btn.clicked.connect(self._cancel_job)
         self.next_btn = primary_button("下一步")
-        theme.apply_button_icon(self.next_btn, "arrow-right", "#ffffff")
+        theme.apply_button_icon(self.next_btn, "arrow-right", theme.ON_ACCENT)
         self.next_btn.setLayoutDirection(Qt.LayoutDirection.RightToLeft)
         self.next_btn.clicked.connect(self._go_next)
         footer.addWidget(self.footer_hint, 1)
@@ -687,7 +687,7 @@ class WizardPage(QWidget):
         btns = hbox()
         btns.setSpacing(8)
         self.login_btn = primary_button("扫码登录")
-        theme.apply_button_icon(self.login_btn, "message-circle", "#ffffff")
+        theme.apply_button_icon(self.login_btn, "message-circle", theme.ON_ACCENT)
         self.login_btn.clicked.connect(self._on_login_primary_clicked)
         self.qr_login_btn = secondary_button("二维码登录（备用）")
         self.qr_login_btn.clicked.connect(self._start_login)
@@ -1018,7 +1018,7 @@ class WizardPage(QWidget):
         btn_col = QVBoxLayout()
         btn_col.setSpacing(8)
         self.sync_btn = primary_button("拉取最新我喜欢")
-        theme.apply_button_icon(self.sync_btn, "refresh", "#ffffff")
+        theme.apply_button_icon(self.sync_btn, "refresh", theme.ON_ACCENT)
         self.sync_btn.clicked.connect(self._start_sync)
         self.import_btn = secondary_button("导入 CSV")
         theme.apply_button_icon(self.import_btn, "cloud-download", theme.TEXT)
@@ -1192,11 +1192,19 @@ class WizardPage(QWidget):
         head.addLayout(hleft, 1)
         rl.addLayout(head)
 
+        self.result_scroll = QScrollArea()
+        self.result_scroll.setObjectName("resultScroll")
+        self.result_scroll.setWidgetResizable(True)
+        self.result_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self.result_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.result_list_host = QWidget()
+        self.result_list_host.setObjectName("resultListHost")
         self.result_list_layout = QVBoxLayout(self.result_list_host)
-        self.result_list_layout.setContentsMargins(0, 2, 0, 2)
+        self.result_list_layout.setContentsMargins(0, 2, 4, 2)
         self.result_list_layout.setSpacing(6)
-        rl.addWidget(self.result_list_host, 1)
+        self.result_scroll.setWidget(self.result_list_host)
+        install_auto_hide_scrollbar(self.result_scroll)
+        rl.addWidget(self.result_scroll, 1)
 
         rfoot = hbox()
         self.result_foot_hint = make_label("", "tinyMuted")
@@ -1312,7 +1320,7 @@ class WizardPage(QWidget):
                 hl.addWidget(TagChip(f"+{len(labels) - 1}", "neutral"), 0, Qt.AlignmentFlag.AlignVCenter)
         else:
             hl.addWidget(TagChip("未分类", "warning"), 0, Qt.AlignmentFlag.AlignVCenter)
-        if str(row.get("待复核") or "").strip():
+        if is_pending_review(row):
             hl.addWidget(TagChip("待复核", "warning"), 0, Qt.AlignmentFlag.AlignVCenter)
         edit_btn = ghost_button("改分类")
         edit_btn.setFixedHeight(28)
@@ -1376,7 +1384,7 @@ class WizardPage(QWidget):
         desc.addWidget(make_label("每个歌单自己命名；可新建、追加到已有歌单（保留旧名）或跳过。方案会自动保存，刷新后仍在。", "muted", wrap=True))
         row1.addLayout(desc, 1)
         self.add_scheme_btn = primary_button("添加歌单方案")
-        theme.apply_button_icon(self.add_scheme_btn, "plus", "#ffffff")
+        theme.apply_button_icon(self.add_scheme_btn, "plus", theme.ON_ACCENT)
         self.add_scheme_btn.clicked.connect(self._add_scheme_from_current)
         row1.addWidget(self.add_scheme_btn, 0, Qt.AlignmentFlag.AlignTop)
         tl.addLayout(row1)
@@ -1428,7 +1436,7 @@ class WizardPage(QWidget):
         cleft.addWidget(self.current_filter_label)
         cl.addLayout(cleft, 1)
         self.add_current_btn = primary_button("添加为歌单方案")
-        theme.apply_button_icon(self.add_current_btn, "plus", "#ffffff")
+        theme.apply_button_icon(self.add_current_btn, "plus", theme.ON_ACCENT)
         self.add_current_btn.clicked.connect(self._add_scheme_from_current)
         cl.addWidget(self.add_current_btn)
         self.gen_stack.addWidget(cur_page)
@@ -1860,7 +1868,7 @@ class WizardPage(QWidget):
         self.stop_btn.clicked.connect(self._cancel_job)
         self.stop_btn.setVisible(False)
         self.apply_btn = primary_button("开始同步")
-        theme.apply_button_icon(self.apply_btn, "play", "#ffffff", 16)
+        theme.apply_button_icon(self.apply_btn, "play", theme.ON_ACCENT, 16)
         self.apply_btn.clicked.connect(self._start_apply)
         self.apply_btn.setEnabled(False)
         log_head.addWidget(self.stop_btn)
@@ -2233,7 +2241,7 @@ class WizardPage(QWidget):
         right_col = QVBoxLayout()
         right_col.setSpacing(8)
         self.fix_btn = primary_button("补齐差异")
-        theme.apply_button_icon(self.fix_btn, "check", "#ffffff", 16)
+        theme.apply_button_icon(self.fix_btn, "check", theme.ON_ACCENT, 16)
         self.fix_btn.setToolTip("按原方案重新读取歌单，只补上缺少的曲目，不会删除已有歌曲")
         self.fix_btn.clicked.connect(self._repair_verify_diffs)
         self.fix_btn.setVisible(False)
@@ -2243,7 +2251,7 @@ class WizardPage(QWidget):
         self.verify_btn.clicked.connect(self._enter_verify_step)
         right_col.addWidget(self.verify_btn)
         self.finish_btn = primary_button("完成，去歌单管理")
-        theme.apply_button_icon(self.finish_btn, "playlist", "#ffffff")
+        theme.apply_button_icon(self.finish_btn, "playlist", theme.ON_ACCENT)
         self.finish_btn.clicked.connect(self._finish_wizard)
         self.finish_btn.setEnabled(False)
         right_col.addWidget(self.finish_btn)

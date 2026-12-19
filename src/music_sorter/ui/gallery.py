@@ -46,7 +46,7 @@ def _row(*widgets, spacing: int = 10, stretch_end: bool = True) -> QHBoxLayout:
 class GalleryWindow(QMainWindow):
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setWindowTitle("MusicSorter v2.2 组件画廊")
+        self.setWindowTitle("MusicSorter 组件画廊")
         self.resize(1360, 860)
         self.setMinimumSize(1180, 760)
         root = QWidget()
@@ -63,7 +63,7 @@ class GalleryWindow(QMainWindow):
         hl.setSpacing(12)
         hl.addWidget(make_label("MusicSorter · v2.2 组件画廊", "pageTitle"))
         hl.addStretch(1)
-        hl.addWidget(make_label("Apple 浅色 · 8pt 栅格 · 蓝 #0A84FF", "muted"))
+        hl.addWidget(make_label("Liquid Glass · 浅色 / 深色 · 蓝 #0A84FF", "muted"))
         outer.addWidget(header)
 
         scroll = QScrollArea()
@@ -254,7 +254,7 @@ def main(argv: list[str] | None = None) -> int:
     app = QApplication.instance() or QApplication(argv[:1])
     theme.configure_typography()
     app.setFont(theme.font(10))
-    app.setStyleSheet(theme.build_stylesheet())
+    theme.apply_theme(app)
     win = GalleryWindow()
     win.show()
     return int(app.exec())

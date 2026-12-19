@@ -1,4 +1,4 @@
 """MusicSorter — QQ 音乐 / 网易云音乐歌单分类器。"""
 
-__version__ = "2.4.3"
+__version__ = "2.4.6"
 APP_NAME = "MusicSorter"

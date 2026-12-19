@@ -8,7 +8,7 @@ import platform as pyplatform
 import subprocess
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QUrl, Signal
+from PySide6.QtCore import Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QColor, QDesktopServices, QFont
 from PySide6.QtWidgets import (
     QAbstractItemView, QCheckBox, QComboBox, QFileDialog, QFrame, QHBoxLayout, QHeaderView, QInputDialog,
@@ -131,7 +131,7 @@ class PlaylistPage(QWidget):
 
         bar = hbox()
         self.new_btn = primary_button("新建歌单")
-        theme.apply_button_icon(self.new_btn, "plus", "#ffffff")
+        theme.apply_button_icon(self.new_btn, "plus", theme.ON_ACCENT)
         self.new_btn.clicked.connect(self._new_playlist)
         self.rename_btn = secondary_button("重命名")
         theme.apply_button_icon(self.rename_btn, "edit", theme.TEXT, 16)
@@ -909,6 +909,7 @@ class LikesPage(QWidget):
         root.addLayout(metrics)
 
         bar = hbox()
+        bar.setSpacing(8)
         self.search = QLineEdit()
         self.search.setObjectName("searchInput")
         self.search.setPlaceholderText("搜索歌名 / 歌手 / 专辑 / 分类标签…")
@@ -919,28 +920,33 @@ class LikesPage(QWidget):
         self.mode_tabs.setFixedWidth(312)
         self.mode_tabs.changed.connect(self._on_filter_mode_changed)
         bar.addWidget(self.mode_tabs)
+        root.addLayout(bar)
+
+        actions = hbox()
+        actions.setSpacing(8)
         self.batch_edit_btn = secondary_button("批量改分类")
         theme.apply_button_icon(self.batch_edit_btn, "tags", theme.TEXT, 16)
         self.batch_edit_btn.clicked.connect(self._batch_edit_labels)
-        bar.addWidget(self.batch_edit_btn)
+        actions.addWidget(self.batch_edit_btn)
         self.join_btn = secondary_button("加入已有歌单…")
         theme.apply_button_icon(self.join_btn, "playlist", theme.TEXT, 16)
         self.join_btn.clicked.connect(self._join_selected_to_existing)
-        bar.addWidget(self.join_btn)
+        actions.addWidget(self.join_btn)
         self.restore_btn = ghost_button("恢复规则分类")
         self.restore_btn.clicked.connect(self._reset_selected_labels)
-        bar.addWidget(self.restore_btn)
+        actions.addWidget(self.restore_btn)
         self.refresh_btn = secondary_button("刷新")
         theme.apply_button_icon(self.refresh_btn, "refresh", theme.TEXT, 16)
         self.refresh_btn.clicked.connect(self.on_show)
-        bar.addWidget(self.refresh_btn)
+        actions.addWidget(self.refresh_btn)
         self.relike_btn = secondary_button("重新喜欢…")
         self.relike_btn.clicked.connect(self._relike)
         self.unlike_btn = danger_button("取消喜欢选中")
         self.unlike_btn.clicked.connect(self._unlike_selected)
-        bar.addWidget(self.relike_btn)
-        bar.addWidget(self.unlike_btn)
-        root.addLayout(bar)
+        actions.addStretch(1)
+        actions.addWidget(self.relike_btn)
+        actions.addWidget(self.unlike_btn)
+        root.addLayout(actions)
 
         self.hint_label = make_label(
             "提示：双击任意歌曲可直接播放；切到「未分类」筛出待补分类的歌曲，勾选后批量改分类（最多 3 个标签），"
@@ -1790,9 +1796,21 @@ class SettingsPage(QWidget):
         anim_card = make_card()
         ac = vbox(anim_card, (20, 16, 20, 16), 8)
         ac.addWidget(make_label("外观与动效", "cardTitle"))
+        appearance_row = hbox()
+        appearance_row.setSpacing(8)
+        appearance_row.addWidget(make_label("外观主题", "muted"))
+        self.theme_combo = QComboBox()
+        self.theme_combo.addItem("跟随系统", "system")
+        self.theme_combo.addItem("浅色", "light")
+        self.theme_combo.addItem("深色", "dark")
+        self.theme_combo.currentIndexChanged.connect(self._on_theme_changed)
+        appearance_row.addWidget(self.theme_combo)
+        self.theme_status = make_label("", "tinyMuted")
+        appearance_row.addWidget(self.theme_status, 1)
+        ac.addLayout(appearance_row)
         ac.addWidget(make_label(
-            "默认开启 Apple 浅色风格下的轻动效：按钮点击涟漪、分段控件滑动胶囊、运行中状态。"
-            "关闭后立即生效，适合低配设备或不喜欢动态效果时使用。", "muted", wrap=True))
+            "Liquid Glass 玻璃视觉支持浅色与深色，可跟随系统自动切换，也可在这里或顶栏按钮手动指定。"
+            "按钮点击涟漪、分段控件滑动胶囊等轻动效默认开启，关闭后立即生效，适合低配设备或不喜欢动态效果时使用。", "muted", wrap=True))
         self.reduce_motion_check = QCheckBox("减少动效（关闭按钮涟漪与滑动过渡）")
         self.reduce_motion_check.toggled.connect(self._on_reduce_motion_toggled)
         ac.addWidget(self.reduce_motion_check)
@@ -1898,6 +1916,17 @@ class SettingsPage(QWidget):
             self.reduce_motion_check.setChecked(bool(cfg.get("reduce_motion", False)))
             self.reduce_motion_check.blockSignals(False)
             self.motion_status.setText("当前：减少动效" if self.reduce_motion_check.isChecked() else "当前：默认轻动效")
+        if hasattr(self, "theme_combo"):
+            ui_cfg = cfg.get("ui") if isinstance(cfg.get("ui"), dict) else {}
+            pref = str(ui_cfg.get("theme") or "system").strip().lower()
+            if pref not in ("system", "light", "dark"):
+                pref = "system"
+            idx = self.theme_combo.findData(pref)
+            if idx >= 0:
+                self.theme_combo.blockSignals(True)
+                self.theme_combo.setCurrentIndex(idx)
+                self.theme_combo.blockSignals(False)
+            self.theme_status.setText("当前：" + self.theme_combo.currentText() + ("" if pref != "system" else f"（{ '深色' if theme.current_mode() == 'dark' else '浅色' }）"))
         if hasattr(self, "ui_scale_combo"):
             ui_cfg = cfg.get("ui") if isinstance(cfg.get("ui"), dict) else {}
             val = str(ui_cfg.get("scale") or "auto")
@@ -1961,6 +1990,35 @@ class SettingsPage(QWidget):
             QMessageBox.warning(self, "退出失败", msg)
 
         run_task(self, work, done, failed)
+
+    def _on_theme_changed(self, _idx: int) -> None:
+        pref = str(self.theme_combo.currentData() or "system")
+        win = self.window()
+        try:
+            if win is not None and hasattr(win, "wizard") and win.wizard.is_busy():
+                raise RuntimeError("busy")
+        except RuntimeError:
+            QMessageBox.information(self, "任务正在运行", "有任务正在进行（同步或核对），请等待完成或先停止，再切换外观。")
+            idx = self.theme_combo.findData(theme.preferred_mode())
+            if idx >= 0:
+                self.theme_combo.blockSignals(True)
+                self.theme_combo.setCurrentIndex(idx)
+                self.theme_combo.blockSignals(False)
+            return
+        except Exception:
+            pass
+        cfg = load_config(self.state.data_dir)
+        ui_cfg = cfg.get("ui") if isinstance(cfg.get("ui"), dict) else {}
+        ui_cfg["theme"] = pref
+        cfg["ui"] = ui_cfg
+        try:
+            save_config(cfg, self.state.data_dir)
+        except Exception as e:  # noqa: BLE001
+            QMessageBox.warning(self, "保存失败", str(e))
+            return
+        self.theme_status.setText("已切换：" + self.theme_combo.currentText())
+        if win is not None and hasattr(win, "apply_theme_preference"):
+            QTimer.singleShot(0, lambda p=pref: win.apply_theme_preference(p))
 
     def _on_ui_scale_changed(self, _idx: int) -> None:
         val = str(self.ui_scale_combo.currentData() or "auto")

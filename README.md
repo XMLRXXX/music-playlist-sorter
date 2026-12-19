@@ -19,7 +19,8 @@
 > **TinyTools 系列**：[MusicSorter 歌单整理（桌面 / 安卓）](https://github.com/XMLRXXX/music-playlist-sorter) · [FrameToolbox 本地工具箱](https://github.com/XMLRXXX/frame-toolbox) · [FrameGrab 视频抽帧](https://github.com/XMLRXXX/frame-grab) · [ChatClean 对话清洗](https://github.com/XMLRXXX/chat-clean) · [PhoneRemote 手机遥控](https://github.com/XMLRXXX/phone-remote) · [旧版存档](https://github.com/XMLRXXX/tinytools-archive)
 
 <p align="center">
-  <img src="docs/screenshot-main.png" width="520" alt="Windows 桌面版主界面">
+  <img src="docs/screenshot-main.png" width="410" alt="Windows 桌面版浅色主界面">
+  <img src="docs/screenshot-dark.png" width="410" alt="Windows 桌面版深色主界面">
 </p>
 <p align="center">
   <img src="docs/android-home.png" width="170" alt="Android 手机版开始整理">
@@ -32,6 +33,7 @@
 MusicSorter 把「我喜欢的音乐」按流派、歌手、上线时间自动分类，再用六步向导生成、写入和核对歌单。
 
 - **双平台**：支持 QQ 音乐 / 网易云音乐；Windows 桌面版和 Android 手机版共用同一套整理流程与分类词库。
+- **同系列视觉**：Windows 桌面版与 Android 端采用同一套 Liquid Glass 柔光玻璃视觉，支持浅色 / 深色 / 跟随系统，桌面端保留宽屏双栏、键鼠与右键效率。
 - **自动分类**：默认 9 个大类、33 个小类，一首歌最多 3 个标签；可随时手动改分类、补分类。
 - **按条件挑歌**：按流派（大类 / 小类）、歌手、上线时间筛选，同类多选为「或」、不同类之间为「且」。
 - **歌单管理**：新建、合并、多选删除歌单，向已有歌单追加歌曲；喜欢管理支持批量取消 / 恢复喜欢、筛选未分类并加入已有歌单。QQ 音乐同步时会自动把旧版「我喜欢的音乐」里的失效占位记录反查替换为当前可播放版本，并保留原有分类。

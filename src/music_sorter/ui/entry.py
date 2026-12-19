@@ -138,17 +138,20 @@ def _prepare_app():
     app.setStyle("Fusion")
     theme.configure_typography()
     app.setFont(theme.font(10))
-    app.setStyleSheet(theme.build_stylesheet())
+    theme.apply_theme(app)
     app.setWindowIcon(theme.app_icon())
     return app
 
 
 def _apply_app_config(state) -> None:
     try:
+        from PySide6.QtWidgets import QApplication
         from ..config import load_config
         from . import theme
         cfg = load_config(state.data_dir)
         theme.set_reduce_motion(bool(cfg.get("reduce_motion", False)))
+        ui = cfg.get("ui") if isinstance(cfg.get("ui"), dict) else {}
+        theme.apply_theme(QApplication.instance(), str(ui.get("theme") or "system"))
     except Exception:
         pass
 

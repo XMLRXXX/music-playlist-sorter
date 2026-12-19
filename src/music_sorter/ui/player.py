@@ -110,12 +110,13 @@ def _rounded_cover(src: QPixmap | None, size: int = 52, radius: int = 10, dpr: f
         dw, dh = sw * scale, sh * scale
         p.drawPixmap(QRectF((w - dw) / 2, (h - dh) / 2, dw, dh), src, QRectF(0, 0, sw, sh))
     else:
+        dark = theme.current_mode() == "dark"
         grad = QLinearGradient(0, 0, w, h)
-        grad.setColorAt(0.0, QColor("#eaf3ff"))
-        grad.setColorAt(1.0, QColor("#d6e5fb"))
+        grad.setColorAt(0.0, QColor("#223258" if dark else "#eaf3ff"))
+        grad.setColorAt(1.0, QColor("#1A2744" if dark else "#d6e5fb"))
         p.fillRect(0, 0, w, h, grad)
         gsize = w * 0.54
-        theme.paint_glyph(p, "wizard", QRectF((w - gsize) / 2, (h - gsize) / 2, gsize, gsize), QColor("#8ab4ee"))
+        theme.paint_glyph(p, "wizard", QRectF((w - gsize) / 2, (h - gsize) / 2, gsize, gsize), QColor("#7FB0F2" if dark else "#8ab4ee"))
     p.end()
     out.setDevicePixelRatio(dpr)
     return out
@@ -200,8 +201,12 @@ class SeekSlider(QSlider):
         track_h = float(self.TRACK_HEIGHT)
         track = QRectF(inset, (h - track_h) / 2.0, max(0.0, w - 2.0 * inset), track_h)
         enabled = self.isEnabled()
+        dark = theme.current_mode() == "dark"
         p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(QColor("#e5e5ea" if enabled else "#ececf0"))
+        if enabled:
+            p.setBrush(QColor(theme.TRACK_BG if dark else "#e5e5ea"))
+        else:
+            p.setBrush(QColor("#2A3348" if dark else "#ececf0"))
         p.drawRoundedRect(track, track_h / 2.0, track_h / 2.0)
 
         span = self.maximum() - self.minimum()
@@ -224,8 +229,8 @@ class SeekSlider(QSlider):
             p.setBrush(QColor(theme.ACCENT))
             p.drawEllipse(knob_rect.adjusted(1.5, 1.5, -1.5, -1.5))
         else:
-            p.setBrush(QColor("#ffffff"))
-            p.setPen(QPen(QColor("#d2d2d7" if span > 0 else "#dcdce2"), 1.2))
+            p.setBrush(QColor("#2A3348" if dark else "#ffffff"))
+            p.setPen(QPen(QColor("#566784" if dark else ("#d2d2d7" if span > 0 else "#dcdce2")), 1.2))
             p.drawEllipse(knob_rect)
         p.end()
 
@@ -1051,11 +1056,11 @@ class QualityItem(QFrame):
         mark.setAlignment(Qt.AlignmentFlag.AlignCenter)
         if selected:
             mark.setStyleSheet(
-                f"background: {theme.ACCENT}; color: #ffffff; border-radius: 9px; "
+                f"background: {theme.ACCENT}; color: {theme.ON_ACCENT}; border-radius: 9px; "
                 f"font-size: {theme.fs(8)}; font-weight: 700;"
             )
         else:
-            mark.setStyleSheet("background: transparent; border: 1.5px solid #d2d2d9; border-radius: 9px;")
+            mark.setStyleSheet(f"background: transparent; border: 1.5px solid {theme.BORDER_STRONG}; border-radius: 9px;")
         mark.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
         hl.addWidget(mark, 0, Qt.AlignmentFlag.AlignVCenter)
 
@@ -1191,7 +1196,8 @@ class PlayerBar(QFrame):
 
     def _build(self) -> None:
         root = QGridLayout(self)
-        root.setContentsMargins(20, 8, 20, 8)
+        # 玻璃描边占 1px，上下边距收到 6，保证中间「控制行 + 4px 间距 + 进度行」总高 68px 完整显示
+        root.setContentsMargins(20, 6, 20, 6)
         root.setHorizontalSpacing(14)
         root.setVerticalSpacing(0)
 
@@ -1261,7 +1267,7 @@ class PlayerBar(QFrame):
         self.play_btn = QPushButton()
         self.play_btn.setObjectName("playBtn")
         self.play_btn.setFixedSize(44, 44)
-        self.play_btn.setIcon(self._icon("play", "#ffffff", 20))
+        self.play_btn.setIcon(self._icon("play", theme.ON_ACCENT, 20))
         self.play_btn.setIconSize(QSize(20, 20))
         self.play_btn.setToolTip("播放")
         self.play_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
@@ -1489,7 +1495,7 @@ class PlayerBar(QFrame):
 
     def _refresh_play_icon(self) -> None:
         kind = "pause" if self._playing else "play"
-        color = "#ffffff" if self.play_btn.isEnabled() else theme.TEXT_TERTIARY
+        color = theme.ON_ACCENT if self.play_btn.isEnabled() else theme.TEXT_TERTIARY
         self.play_btn.setIcon(self._icon(kind, color, 20))
 
     def _on_playback_changed(self, playing: bool) -> None:
@@ -1864,7 +1870,7 @@ class LyricsPanel(QFrame):
                 item.setForeground(QColor(theme.ACCENT))
             elif i < idx:
                 item.setFont(passed_font)
-                item.setForeground(QColor("#b0b0b5"))
+                item.setForeground(QColor(theme.TEXT_TERTIARY))
             else:
                 item.setFont(base_font)
                 item.setForeground(QColor(theme.TEXT_SECONDARY))
@@ -2058,9 +2064,9 @@ class CommentsDialog(QDialog):
             except (TypeError, ValueError):
                 likes = 0
             blocks.append(
-                "<div style='padding:9px 2px 11px 2px; border-bottom:1px solid #ececf0;'>"
+                f"<div style='padding:9px 2px 11px 2px; border-bottom:1px solid {theme.SEPARATOR};'>"
                 f"<div style='color:{theme.TEXT_SECONDARY}; font-size:{theme.fs(10)};'>{i}. {user}"
-                f"<span style='color:#b0b0b5;'>&nbsp;&nbsp;赞 {likes}</span></div>"
+                f"<span style='color:{theme.TEXT_TERTIARY};'>&nbsp;&nbsp;赞 {likes}</span></div>"
                 f"<div style='color:{theme.TEXT}; font-size:{theme.fs(10.5)}; line-height:150%; margin-top:4px;'>{content}</div>"
                 "</div>"
             )

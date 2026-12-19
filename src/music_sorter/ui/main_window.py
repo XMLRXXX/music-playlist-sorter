@@ -12,7 +12,7 @@ from PySide6.QtWidgets import (
 from . import theme
 from .pages import LikesPage, PlaylistPage, SettingsPage, TaxonomyPage
 from .player import LyricsPanel, PlayerBar, PlayerController, QueuePanel
-from .widgets import SegmentedControl, hbox, make_label, vbox
+from .widgets import AmbientBackground, SegmentedControl, hbox, make_label, vbox
 from .wizard import WizardPage
 from .workers import run_task
 from .. import __version__
@@ -36,39 +36,45 @@ class MainWindow(QMainWindow):
         self._shutdown_done = False
         self._force_exit_on_close = False
         self.platform = "qq"
+        self._current_page = "wizard"
         self.setWindowTitle("MusicSorter · 歌单整理工作台")
         self.setWindowIcon(theme.app_icon())
         self.resize(1360, 860)
         self.setMinimumSize(1180, 760)
         self._nav_anim: QPropertyAnimation | None = None
+        self._scheme_watch_connected = False
+        self._build_ui()
+        self._connect_system_theme_watch()
+        self.refresh_account_async()
 
-        root = QWidget()
-        root.setObjectName("appRoot")
+    def _build_ui(self) -> None:
+        """构建整窗界面；主题切换时可在保留数据状态的前提下重建一套新皮肤。"""
+        root = AmbientBackground()
         self.setCentralWidget(root)
         outer = QHBoxLayout(root)
-        outer.setContentsMargins(0, 0, 0, 0)
-        outer.setSpacing(0)
+        outer.setContentsMargins(16, 16, 16, 16)
+        outer.setSpacing(14)
         outer.addWidget(self._build_sidebar())
 
         content = QWidget()
-        content.setObjectName("appRoot")
+        content.setObjectName("contentRoot")
         self._content = content
         cl = QVBoxLayout(content)
         cl.setContentsMargins(0, 0, 0, 0)
-        cl.setSpacing(0)
+        cl.setSpacing(10)
         cl.addWidget(self._build_topbar())
         self.stack = QStackedWidget()
         cl.addWidget(self.stack, 1)
-        self.player = PlayerController(state, self)
+        self.player = PlayerController(self.state, self)
         self.player_bar = PlayerBar(self.player)
         cl.addWidget(self.player_bar)
         outer.addWidget(content, 1)
 
-        self.wizard = WizardPage(state, self.platform)
-        self.playlist_page = PlaylistPage(state, self.platform)
-        self.likes_page = LikesPage(state, self.platform)
-        self.taxonomy_page = TaxonomyPage(state, self.platform)
-        self.settings_page = SettingsPage(state, self.platform)
+        self.wizard = WizardPage(self.state, self.platform)
+        self.playlist_page = PlaylistPage(self.state, self.platform)
+        self.likes_page = LikesPage(self.state, self.platform)
+        self.taxonomy_page = TaxonomyPage(self.state, self.platform)
+        self.settings_page = SettingsPage(self.state, self.platform)
         self.pages = {
             "wizard": self.wizard,
             "playlist": self.playlist_page,
@@ -93,34 +99,110 @@ class MainWindow(QMainWindow):
 
         self.nav_buttons["wizard"].setChecked(True)
         self.stack.setCurrentWidget(self.wizard)
+        self._current_page = "wizard"
+        if self.platform != "qq":
+            self.platform_seg.set_current(self.platform, emit=False)
+            self.wizard.set_platform(self.platform)
+            self.playlist_page.set_platform(self.platform)
+            self.likes_page.set_platform(self.platform)
+            self.taxonomy_page.set_platform(self.platform)
+            self.player.set_platform(self.platform)
+
+    def _current_page_key(self) -> str:
+        for key, page in getattr(self, "pages", {}).items():
+            if self.stack.currentWidget() is page:
+                return key
+        return "wizard"
+
+    def _toggle_theme(self) -> None:
+        if hasattr(self, "wizard") and self.wizard.is_busy():
+            QMessageBox.information(self, "任务正在运行", "有任务正在进行（同步或核对），请等待完成或先停止，再切换外观。")
+            return
+        next_mode = "dark" if theme.current_mode() == "light" else "light"
+        try:
+            from ..config import load_config, save_config
+            cfg = load_config(self.state.data_dir)
+            ui_cfg = cfg.get("ui") if isinstance(cfg.get("ui"), dict) else {}
+            ui_cfg["theme"] = next_mode
+            cfg["ui"] = ui_cfg
+            save_config(cfg, self.state.data_dir)
+        except Exception:
+            pass
+        self.apply_theme_preference(next_mode)
+
+    def _connect_system_theme_watch(self) -> None:
+        """外观为「跟随系统」时，系统深浅色切换后自动重建界面。"""
+        if self._scheme_watch_connected:
+            return
+        try:
+            from PySide6.QtGui import QGuiApplication
+            QGuiApplication.styleHints().colorSchemeChanged.connect(self._on_system_color_scheme_changed)
+            self._scheme_watch_connected = True
+        except Exception:
+            pass
+
+    def _on_system_color_scheme_changed(self, *_args) -> None:
+        if theme.preferred_mode() != "system":
+            return
+        if hasattr(self, "wizard") and self.wizard.is_busy():
+            return
+        QTimer.singleShot(0, lambda: self.apply_theme_preference("system"))
+
+    def apply_theme_preference(self, pref: str) -> None:
+        """应用 light / dark / system 外观并重建界面（外观偏好由调用方负责保存）。"""
+        if hasattr(self, "wizard") and self.wizard.is_busy():
+            QMessageBox.information(self, "任务正在运行", "有任务正在进行（同步或核对），请等待完成或先停止，再切换外观。")
+            return
+        theme.apply_theme(QApplication.instance(), pref)
+        self._rebuild_ui_for_theme()
+
+    def _rebuild_ui_for_theme(self) -> None:
+        page = self._current_page_key()
+        platform = self.platform
+        try:
+            self.wizard.shutdown()
+        except Exception:
+            pass
+        try:
+            self.player.shutdown()
+        except Exception:
+            pass
+        self._build_ui()
+        self._current_page = page
+        self.show_page(page)
         self.refresh_account_async()
 
     # ---------------- 左侧边栏 ----------------
     def _build_sidebar(self) -> QFrame:
         side = QFrame()
         side.setObjectName("sidebar")
-        side.setFixedWidth(232)
+        side.setFixedWidth(248)
         layout = QVBoxLayout(side)
-        layout.setContentsMargins(14, 22, 14, 16)
+        layout.setContentsMargins(14, 20, 14, 16)
         layout.setSpacing(4)
 
         brand = QHBoxLayout()
-        brand.setContentsMargins(8, 0, 6, 0)
+        brand.setContentsMargins(8, 2, 6, 0)
         brand.setSpacing(10)
         logo = QLabel()
-        logo.setPixmap(theme.app_icon().pixmap(38, 38))
-        logo.setFixedSize(38, 38)
+        logo.setPixmap(theme.app_icon().pixmap(40, 40))
+        logo.setFixedSize(40, 40)
         brand.addWidget(logo)
         btext = QVBoxLayout()
         btext.setSpacing(2)
-        btext.addWidget(make_label("MusicSorter", "brandTitle"))
+        title_row = QHBoxLayout()
+        title_row.setContentsMargins(0, 0, 0, 0)
+        title_row.setSpacing(6)
+        title_row.addWidget(make_label("MusicSorter", "brandTitle"))
+        title_row.addWidget(make_label(f"v{__version__}", "brandTag"))
+        title_row.addStretch(1)
+        btext.addLayout(title_row)
         brand_sub = make_label("歌单整理工作台", "brandSub")
-        # 固定偶数高度：150% 缩放下逻辑像素×1.5 才能落在整数设备像素上。
         brand_sub.setFixedHeight(18)
         btext.addWidget(brand_sub)
         brand.addLayout(btext, 1)
         layout.addLayout(brand)
-        layout.addSpacing(20)
+        layout.addSpacing(21)
 
         self.nav_buttons: dict[str, QPushButton] = {}
         self._nav_group = QButtonGroup(self)
@@ -136,11 +218,6 @@ class MainWindow(QMainWindow):
         self._nav_indicator.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
         self._nav_indicator.hide()
 
-        def add_section(title: str):
-            lbl = make_label(title, "navSection")
-            lbl.setContentsMargins(12, 8, 0, 4)
-            nav_layout.addWidget(lbl)
-
         def add_nav(key: str, text: str, glyph: str):
             tabler_name = {
                 "wizard": "sparkles", "playlist": "playlist", "like": "heart",
@@ -149,30 +226,27 @@ class MainWindow(QMainWindow):
             btn = QPushButton(text)
             btn.setObjectName("navPill")
             btn.setCheckable(True)
-            btn.setFixedHeight(40)
+            btn.setFixedHeight(42)
             btn.setCursor(Qt.CursorShape.PointingHandCursor)
-            btn.setIcon(theme.tabler_icon(tabler_name, "#4a4a4f", 18))
-            btn.setIconSize(QSize(18, 18))
+            btn.setIcon(theme.tabler_icon(tabler_name, theme.TEXT_SECONDARY, 19))
+            btn.setIconSize(QSize(19, 19))
             btn.toggled.connect(lambda checked, b=btn, g=tabler_name: (
-                b.setIcon(theme.tabler_icon(g, theme.ACCENT if checked else "#4a4a4f", 18)),
+                b.setIcon(theme.tabler_icon(g, theme.ACCENT if checked else theme.TEXT_SECONDARY, 19)),
                 self._move_nav_indicator(b) if checked else None))
             btn.clicked.connect(lambda _=False, k=key: self.show_page(k))
             self._nav_group.addButton(btn)
             self.nav_buttons[key] = btn
             nav_layout.addWidget(btn)
 
-        add_section("整理")
         add_nav("wizard", "开始整理", "wizard")
         add_nav("playlist", "歌单管理", "playlist")
         add_nav("likes", "喜欢管理", "like")
-        add_section("分类")
         add_nav("taxonomy", "分类与命名", "taxonomy")
-        add_section("其他")
         add_nav("settings", "设置", "settings")
         layout.addWidget(nav_wrap)
         layout.addStretch(1)
         footer = make_label(f"本地桌面应用 · 数据只存本机\n版本 {__version__}", "tinyMuted")
-        footer.setContentsMargins(10, 0, 0, 0)
+        footer.setContentsMargins(8, 0, 0, 0)
         layout.addWidget(footer)
         return side
 
@@ -180,25 +254,30 @@ class MainWindow(QMainWindow):
     def _build_topbar(self) -> QFrame:
         bar = QFrame()
         bar.setObjectName("topBar")
-        bar.setFixedHeight(56)
-        l = hbox(bar, (28, 8, 28, 4), 10)
+        bar.setFixedHeight(58)
+        l = hbox(bar, (20, 8, 14, 8), 10)
         hint = make_label("本地桌面应用 · 数据只存本机", "tinyMuted")
         l.addWidget(hint)
         l.addStretch(1)
         self.account_pill = QLabel("● 未登录")
         self.account_pill.setTextFormat(Qt.TextFormat.RichText)
         self.account_pill.setStyleSheet(
-            f"background: {theme.SURFACE}; border: 1px solid {theme.BORDER}; border-radius: 15px; "
+            f"background: {theme.GLASS_BG_STRONG}; border: 1px solid {theme.GLASS_LINE}; border-radius: 16px; "
             f"padding: 6px 13px; font-size: {theme.fs(9)}; color: {theme.TEXT_SECONDARY};"
         )
         l.addWidget(self.account_pill)
         self.platform_seg = SegmentedControl([("qq", "QQ 音乐"), ("netease", "网易云音乐")])
         self.platform_seg.setFixedWidth(216)
         self.platform_seg.changed.connect(self._on_platform_changed)
+        self.platform_seg.set_current(self.platform, emit=False)
         l.addWidget(self.platform_seg)
-        ver = make_label(f"v{__version__}", "tinyMuted")
-        ver.setContentsMargins(4, 0, 0, 0)
-        l.addWidget(ver)
+        self.theme_btn = QPushButton("深色" if theme.current_mode() == "light" else "浅色")
+        self.theme_btn.setObjectName("themeBtn")
+        self.theme_btn.setFixedSize(58, 36)
+        self.theme_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.theme_btn.setToolTip("切换浅色 / 深色外观")
+        self.theme_btn.clicked.connect(self._toggle_theme)
+        l.addWidget(self.theme_btn)
         return bar
 
     def show_page(self, key: str) -> None:
@@ -206,6 +285,7 @@ class MainWindow(QMainWindow):
         if page is None:
             return
         self.stack.setCurrentWidget(page)
+        self._current_page = key
         btn = self.nav_buttons.get(key)
         if btn and not btn.isChecked():
             btn.setChecked(True)
@@ -252,10 +332,6 @@ class MainWindow(QMainWindow):
 
     def showEvent(self, event) -> None:  # noqa: N802
         super().showEvent(event)
-        QTimer.singleShot(0, self._sync_nav_indicator)
-
-    def resizeEvent(self, event) -> None:  # noqa: N802
-        super().resizeEvent(event)
         QTimer.singleShot(0, self._sync_nav_indicator)
 
     def _on_platform_changed(self, key: str) -> None:
@@ -366,6 +442,7 @@ class MainWindow(QMainWindow):
 
     def resizeEvent(self, event) -> None:  # noqa: N802
         super().resizeEvent(event)
+        QTimer.singleShot(0, self._sync_nav_indicator)
         self._place_panels()
 
     def bring_to_front(self) -> None:

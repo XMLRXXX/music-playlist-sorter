@@ -8,7 +8,7 @@ from PySide6.QtCore import (
     QVariantAnimation, Property, Signal,
 )
 from PySide6.QtGui import (
-    QColor, QFont, QGuiApplication, QPainter, QPainterPath, QPen, QRegularExpressionValidator,
+    QColor, QFont, QGuiApplication, QLinearGradient, QPainter, QPainterPath, QPen, QRegularExpressionValidator,
     QPalette,
 )
 from PySide6.QtWidgets import (
@@ -36,6 +36,20 @@ def hbox(parent=None, margins=(0, 0, 0, 0), spacing=8) -> QHBoxLayout:
     layout.setContentsMargins(*margins)
     layout.setSpacing(spacing)
     return layout
+
+
+class AmbientBackground(QWidget):
+    """窗口底层：绘制蓝白柔光渐变背景，子控件透明叠在其上。"""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setObjectName("ambientRoot")
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, False)
+
+    def paintEvent(self, _event):  # noqa: N802
+        painter = QPainter(self)
+        theme.paint_ambient_background(self, painter)
+        painter.end()
 
 
 def make_card(parent=None, soft: bool = False) -> QFrame:
@@ -206,7 +220,7 @@ class RippleButton(QPushButton):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         path = QPainterPath()
-        path.addRoundedRect(QRectF(self.rect()).adjusted(1, 1, -1, -1), 8, 8)
+        path.addRoundedRect(QRectF(self.rect()).adjusted(1, 1, -1, -1), 18, 18)
         painter.setClipPath(path)
         name = self.objectName()
         if name in ("primary", "danger"):
@@ -561,45 +575,46 @@ class SlidingPill(QWidget):
     def paintEvent(self, _event):  # noqa: N802
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-        painter.setPen(Qt.PenStyle.NoPen)
-        # 轨道
-        painter.setBrush(QColor("#E9E9EE"))
-        painter.drawRoundedRect(QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5), 10, 10)
+        radius = max(12.0, (self.height() - 2.0) / 2.0)
+        track = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
+        painter.setPen(QPen(theme.color_token("GLASS_LINE"), 1))
+        painter.setBrush(theme.color_token("SEG_TRACK"))
+        painter.drawRoundedRect(track, radius, radius)
         if not self._keys:
             painter.end()
             return
-        # 滑动胶囊
         idx = self._keys.index(self._current) if self._current in self._keys else 0
         rect = self._segment_rect(idx)
-        pill = QRectF(self._indicator_x, 3.0, max(rect.width(), self._indicator_w or rect.width()), self.height() - 6.0)
-        painter.setBrush(QColor(0, 0, 0, 16))
-        painter.drawRoundedRect(pill.translated(0, 1.5), 8, 8)
-        painter.setBrush(QColor("#FFFFFF"))
-        painter.setPen(QPen(QColor(0, 0, 0, 14), 1))
-        painter.drawRoundedRect(pill, 8, 8)
+        pill_h = max(1.0, self.height() - 6.0)
+        pill = QRectF(self._indicator_x, 3.0, max(rect.width(), self._indicator_w or rect.width()), pill_h)
+        pill_r = max(10.0, pill_h / 2.0)
+        shadow = theme.color_token("GLASS_EDGE", 36)
         painter.setPen(Qt.PenStyle.NoPen)
-        # 文字
+        painter.setBrush(theme.color_token("GLOW_BLUE", 26) if theme.current_mode() == "dark" else shadow)
+        painter.drawRoundedRect(pill.translated(0, 1.5), pill_r, pill_r)
+        painter.setBrush(theme.color_token("SEG_PILL"))
+        painter.setPen(QPen(theme.color_token("SEG_BORDER"), 1))
+        painter.drawRoundedRect(pill, pill_r, pill_r)
+        painter.setPen(Qt.PenStyle.NoPen)
         n = len(self._options)
         for i, (_key, label) in enumerate(self._options):
             seg = self._segment_rect(i)
             selected = i == idx
-            font = theme.font(10, 600 if selected else 500)
+            font = theme.font(10, 700 if selected else 500)
             painter.setFont(font)
             if selected:
-                color = QColor(theme.TEXT)
+                color = theme.color_token("TEXT")
             elif i == self._hover:
-                color = QColor(theme.TEXT)
+                color = theme.color_token("TEXT")
             else:
-                color = QColor(theme.TEXT_SECONDARY)
+                color = theme.color_token("TEXT_SECONDARY")
             if not self.isEnabled():
                 color.setAlpha(110)
             painter.setPen(color)
             fm = painter.fontMetrics()
             elided = fm.elidedText(label, Qt.TextElideMode.ElideRight, max(10, int(seg.width()) - 12))
-            painter.drawText(seg.adjusted(6, 0, -6, 0),
-                             Qt.AlignmentFlag.AlignCenter, elided)
+            painter.drawText(seg.adjusted(6, 0, -6, 0), Qt.AlignmentFlag.AlignCenter, elided)
         painter.end()
-
 
 class SegmentedControl(SlidingPill):
     """兼容旧接口的分段控件。"""
@@ -657,7 +672,12 @@ class Toast(QFrame):
         self.setObjectName("toast")
         self.setProperty("kind", kind)
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, False)
-        fg, bg = self.KIND_COLORS.get(kind, self.KIND_COLORS["info"])
+        if theme.current_mode() == "dark":
+            dark_map = {"success": "#66D8A4", "warning": "#FFC069", "error": "#FF8A84", "info": "#6CB6FF"}
+            fg = dark_map.get(kind, dark_map["info"])
+            bg = theme.GLASS_BG_STRONG
+        else:
+            fg, bg = self.KIND_COLORS.get(kind, self.KIND_COLORS["info"])
         layout = QHBoxLayout(self)
         layout.setContentsMargins(14, 10, 14, 10)
         layout.setSpacing(8)
@@ -719,8 +739,8 @@ class GlassPanel(QFrame):
         rect = QRectF(self.rect()).adjusted(1, 1, -1, -1)
         path = QPainterPath()
         path.addRoundedRect(rect, self._radius, self._radius)
-        painter.fillPath(path, QColor(255, 255, 255, 214))
-        painter.setPen(QPen(QColor(255, 255, 255, 235), 1))
+        painter.fillPath(path, theme.color_token("GLASS_BG_STRONG"))
+        painter.setPen(QPen(theme.color_token("GLASS_EDGE"), 1))
         painter.drawPath(path)
         painter.end()
 
@@ -1138,50 +1158,55 @@ class StepRail(QWidget):
         margin = 44
         gap = (w - margin * 2) / max(1, n - 1) if n > 1 else 0
         ys = 20
-        r = 11
+        r = 12
         centers = [margin + i * gap for i in range(n)]
-        # connector lines
+        # 连接线：走过段用品牌蓝，未走段用半透明分隔色
         for i in range(n - 1):
-            x1, x2 = centers[i] + r + 4, centers[i + 1] - r - 4
-            if i < self.current:
-                color = QColor(theme.ACCENT)
-                pen = QPen(color, 1.6)
-            else:
-                pen = QPen(QColor("#d6d6dc"), 1.4)
+            x1, x2 = centers[i] + r + 6, centers[i + 1] - r - 6
+            done = i < self.current
+            pen = QPen(theme.color_token("ACCENT") if done else theme.color_token("SEPARATOR"), 2 if done else 1.5)
+            pen.setCapStyle(Qt.PenCapStyle.RoundCap)
             painter.setPen(pen)
-            painter.drawLine(int(x1), ys, int(x2), ys)
+            painter.drawLine(QPointF(x1, ys), QPointF(x2, ys))
         for i, label in enumerate(self.STEPS):
             cx = centers[i]
+            circle = QRectF(cx - r, ys - r, r * 2, r * 2)
             if i < self.current:
                 painter.setPen(Qt.PenStyle.NoPen)
-                painter.setBrush(QColor(theme.ACCENT))
-                painter.drawEllipse(QRectF(cx - r, ys - r, r * 2, r * 2))
-                theme.paint_glyph(painter, "check", QRectF(cx - 7, ys - 7, 14, 14), QColor("#ffffff"))
-                text_color = QColor(theme.TEXT_SECONDARY)
-                weight = QFont.Weight.Medium
+                painter.setBrush(theme.color_token("ACCENT"))
+                painter.drawEllipse(circle)
+                theme.paint_glyph(painter, "check", QRectF(cx - 7, ys - 7, 14, 14), QColor("#FFFFFF"))
+                text_color = theme.color_token("TEXT_SECONDARY")
+                weight = 500
             elif i == self.current:
+                halo = QColor(theme.ACCENT)
+                halo.setAlpha(44)
                 painter.setPen(Qt.PenStyle.NoPen)
-                painter.setBrush(QColor(theme.ACCENT))
-                painter.drawEllipse(QRectF(cx - r, ys - r, r * 2, r * 2))
-                painter.setPen(QColor("#ffffff"))
-                painter.setFont(theme.font(10, 600))
-                painter.drawText(QRectF(cx - r, ys - r, r * 2, r * 2), Qt.AlignmentFlag.AlignCenter, str(i + 1))
-                text_color = QColor(theme.TEXT)
-                weight = QFont.Weight.DemiBold
+                painter.setBrush(halo)
+                painter.drawEllipse(circle.adjusted(-4, -4, 4, 4))
+                grad = QLinearGradient(cx, ys - r, cx, ys + r)
+                grad.setColorAt(0.0, QColor(theme.ACCENT_HOVER))
+                grad.setColorAt(1.0, QColor(theme.ACCENT))
+                painter.setBrush(grad)
+                painter.drawEllipse(circle)
+                painter.setPen(theme.color_token("ON_ACCENT"))
+                painter.setFont(theme.font(10, 700))
+                painter.drawText(circle, Qt.AlignmentFlag.AlignCenter, str(i + 1))
+                text_color = theme.color_token("TEXT")
+                weight = 700
             else:
-                painter.setPen(Qt.PenStyle.NoPen)
-                painter.setBrush(QColor("#ececf0"))
-                painter.drawEllipse(QRectF(cx - r, ys - r, r * 2, r * 2))
-                painter.setPen(QColor(theme.TEXT_TERTIARY))
+                painter.setPen(QPen(theme.color_token("GLASS_LINE"), 1))
+                painter.setBrush(theme.color_token("GLASS_BG_STRONG"))
+                painter.drawEllipse(circle)
+                painter.setPen(theme.color_token("TEXT_SECONDARY"))
                 painter.setFont(theme.font(10, 500))
-                painter.drawText(QRectF(cx - r, ys - r, r * 2, r * 2), Qt.AlignmentFlag.AlignCenter, str(i + 1))
-                text_color = QColor(theme.TEXT_TERTIARY)
-                weight = QFont.Weight.Normal
+                painter.drawText(circle, Qt.AlignmentFlag.AlignCenter, str(i + 1))
+                text_color = theme.color_token("TEXT_TERTIARY")
+                weight = 500
             painter.setPen(text_color)
             painter.setFont(theme.font(11, weight))
-            painter.drawText(QRectF(cx - 60, ys + r + 7, 120, 20), Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop, label)
+            painter.drawText(QRectF(cx - 60, ys + r + 8, 120, 22), Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop, label)
         painter.end()
-
 
 class MetricCard(QFrame):
     def __init__(self, title: str, value: str = "—", caption: str = "", accent: bool = False, parent=None):
