@@ -2655,8 +2655,8 @@ html[data-theme="dark"] .wz-big-toggle.active, html[data-theme="dark"] .small-ch
   position: relative; overflow: hidden;
 }
 .btn-primary::after {
-  content: ""; position: absolute; left: 6%; right: 6%; top: 1px; height: 42%; border-radius: 999px;
-  background: linear-gradient(180deg, rgba(255, 255, 255, 0.32), rgba(255, 255, 255, 0));
+  content: ""; position: absolute; inset: 0 0 auto 0; height: 48%; border-radius: inherit;
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.30), rgba(255, 255, 255, 0));
   pointer-events: none;
 }
 html[data-theme="dark"] .btn-primary { color: #FFFFFF; }
@@ -2939,10 +2939,8 @@ body {
 .help-btn { height: 40px; padding: 0 12px; }
 .icon-btn { width: 40px; height: 40px; }
 
-/* 主按钮不再裁切子层；底部按钮统一等宽网格 */
+/* 主按钮高光随按钮圆角裁切；底部按钮统一等宽网格 */
 .btn { max-width: 100%; }
-.btn-primary { overflow: visible; }
-.btn-primary::after { left: 4px; right: 4px; top: 1px; height: 42%; }
 
 /* 账号卡片与操作区 */
 .account-sub {
@@ -3019,7 +3017,7 @@ body {
   line-height: 1;
   text-align: center;
   white-space: nowrap;
-  overflow: visible;
+  overflow: hidden;
 }
 .wizard-footer .wiz-btn-label {
   display: block;
