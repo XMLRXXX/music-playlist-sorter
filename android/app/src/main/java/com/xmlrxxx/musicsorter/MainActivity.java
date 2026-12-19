@@ -4,6 +4,8 @@ import android.Manifest;
 import android.animation.ValueAnimator;
 import android.annotation.SuppressLint;
 import android.app.Activity;
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.pm.PackageManager;
 import android.content.ActivityNotFoundException;
 import android.content.Context;
@@ -1613,6 +1615,35 @@ public class MainActivity extends Activity {
                     startActivityForResult(intent, REQ_CREATE_FILE);
                 } catch (ActivityNotFoundException e) {
                     callJs("window.__onFileExported && window.__onFileExported({ok:false,error:'系统没有文件保存器'})");
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void copyText(final String text) {
+            runOnUiThread(() -> {
+                try {
+                    ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+                    if (cm == null) return;
+                    cm.setPrimaryClip(ClipData.newPlainText("MusicSorter", text == null ? "" : text));
+                } catch (Exception ignored) {}
+            });
+        }
+
+        @JavascriptInterface
+        public void openApp(final String platform) {
+            runOnUiThread(() -> {
+                String pkg = "qq".equals(platform) ? "com.tencent.qqmusic" : "com.netease.cloudmusic";
+                try {
+                    Intent launch = getPackageManager().getLaunchIntentForPackage(pkg);
+                    if (launch == null) {
+                        callJs("window.__onAppOpen && window.__onAppOpen({ok:false,platform:" + JSONObject.quote(platform == null ? "" : platform) + "})");
+                        return;
+                    }
+                    launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    startActivity(launch);
+                } catch (Exception e) {
+                    callJs("window.__onAppOpen && window.__onAppOpen({ok:false,platform:" + JSONObject.quote(platform == null ? "" : platform) + "})");
                 }
             });
         }

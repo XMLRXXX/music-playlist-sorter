@@ -2,7 +2,7 @@
 (function () {
   'use strict';
 
-  const APP_VERSION = '0.5.23';
+  const APP_VERSION = '0.5.24';
   const STORAGE_KEY = 'musicsorter_android_v1';
   const AUTO_CLASSIFY_VERSION = 8;
   const UNCLS_BIG = '其他 / 未分类';
@@ -415,6 +415,8 @@
       unlikedHistory: [],
       autoClassifyVersion: AUTO_CLASSIFY_VERSION,
       artistLookup: {},
+      pendingTransferLink: null,
+      lastTransferAudit: null,
       profiles: {}
     };
     base.profiles = {
@@ -499,7 +501,14 @@
     taxSel: null,
     taxDirty: false,
     unlikedPick: new Set(),
-    unlikedQuery: ''
+    unlikedQuery: '',
+    transferFrom: 'netease',
+    transferStage: 'pick',
+    transferPick: new Set(),
+    transferTask: null,
+    transferCandidates: [],
+    transferTargetId: '',
+    transferResult: null
   };
   let confirmCallback = null;
   let confirmExtraCallback = null;
@@ -679,7 +688,9 @@
         snapshots: state.snapshots || [],
         unlikedHistory: state.unlikedHistory || [],
         artistLookup: state.artistLookup && typeof state.artistLookup === 'object' ? state.artistLookup : {},
-        autoClassifyVersion: state.autoClassifyVersion || AUTO_CLASSIFY_VERSION
+        autoClassifyVersion: state.autoClassifyVersion || AUTO_CLASSIFY_VERSION,
+        pendingTransferLink: state.pendingTransferLink || null,
+        lastTransferAudit: state.lastTransferAudit || null
       }));
     } catch (e) {}
   }
@@ -887,7 +898,9 @@
             snapshots: chosen.snapshots,
             unlikedHistory: chosen.unlikedHistory,
             artistLookup: data.artistLookup && typeof data.artistLookup === 'object' ? data.artistLookup : {},
-            autoClassifyVersion: Number(data.autoClassifyVersion) || 0
+            autoClassifyVersion: Number(data.autoClassifyVersion) || 0,
+            pendingTransferLink: normalizePendingTransferLink(data.pendingTransferLink),
+            lastTransferAudit: normalizeTransferAudit(data.lastTransferAudit)
           };
         }
       }
@@ -7107,18 +7120,19 @@
     }, function () { startNeteaseWrite(plan, { kind: 'wizard-fix', plan: plan }); });
   }
 
-  // ── 跨平台歌单搬家（QQ 音乐 ↔ 网易云音乐） ───────────────
-  function transferPlaylistsFor(platform) {
+  // ── 跨平台歌单搬家：官方链接导入 + 缺失歌曲核对（v0.5.24） ──
+  function transferPlatformName(platform) { return platform === 'qq' ? 'QQ 音乐' : '网易云音乐'; }
+  function transferOtherPlatform(platform) { return platform === 'qq' ? 'netease' : 'qq'; }
+  function transferDirLabel(from) { return from === 'qq' ? 'QQ 音乐 → 网易云音乐' : '网易云音乐 → QQ 音乐'; }
+  function transferRawPlaylistsFor(platform) {
     const active = state.activePlatform === 'qq' ? 'qq' : 'netease';
-    let raw;
-    if (platform === active) {
-      raw = state.playlists || [];
-    } else {
-      const key = profileKey(platform, accountIdOf(platform));
-      const slice = state.profiles && state.profiles[key];
-      raw = slice && Array.isArray(slice.playlists) ? slice.playlists : [];
-    }
-    return raw.filter(function (pl) {
+    if (platform === active) return Array.isArray(state.playlists) ? state.playlists : [];
+    const key = profileKey(platform, accountIdOf(platform));
+    const slice = state.profiles && state.profiles[key];
+    return slice && Array.isArray(slice.playlists) ? slice.playlists : [];
+  }
+  function transferPlaylistsFor(platform) {
+    return transferRawPlaylistsFor(platform).filter(function (pl) {
       if (!pl || pl.id == null) return false;
       if (pl.specialType === 5 || String(pl.id) === '201' || pl.subscribed) return false;
       return !!(pl.name && String(pl.name).trim());
@@ -7127,167 +7141,647 @@
       return { id: String(pl.id), songlistId: pl.songlistId != null ? String(pl.songlistId) : '', name: String(pl.name), count: cnt };
     });
   }
+  function transferFindRawPlaylist(platform, id) {
+    return transferRawPlaylistsFor(platform).find(function (p) { return p && String(p.id) === String(id); }) || null;
+  }
+  function parseTransferTracks(rawTracks) {
+    const out = [];
+    (Array.isArray(rawTracks) ? rawTracks : []).forEach(function (t) {
+      let title = '';
+      let artist = '';
+      if (typeof t === 'string') {
+        const idx = t.indexOf('|');
+        if (idx >= 0) { title = t.slice(0, idx); artist = t.slice(idx + 1); }
+        else title = t;
+      } else if (t && typeof t === 'object') {
+        title = String(t.title || t.name || '');
+        artist = String(t.artist || t.artists || '');
+      }
+      title = title.trim();
+      artist = artist.trim() || '未知歌手';
+      if (title) out.push({ title: title, artist: artist });
+    });
+    return out;
+  }
+  function transferTrackText(tracks) {
+    return (Array.isArray(tracks) ? tracks : []).map(function (t) {
+      return String(t.title || '未知歌曲') + (t.artist ? ' - ' + String(t.artist) : '');
+    }).join('\n');
+  }
+  function transferOfficialLink(platform, pl) {
+    if (!pl) return '';
+    if (platform === 'qq') {
+      const sid = String(pl.songlistId || pl.id || '').trim();
+      if (!/^\d+$/.test(sid)) return '';
+      return 'https://y.qq.com/n/ryqq/playlist/' + encodeURIComponent(sid);
+    }
+    const id = String(pl.id || '').trim();
+    if (!/^\d+$/.test(id)) return '';
+    let link = 'https://music.163.com/playlist?id=' + encodeURIComponent(id);
+    const uid = accountIdOf('netease');
+    if (uid) link += '&userid=' + encodeURIComponent(uid);
+    return link;
+  }
+  function normalizePendingTransferLink(raw) {
+    if (!raw || typeof raw !== 'object') return null;
+    const from = raw.from === 'qq' ? 'qq' : (raw.from === 'netease' ? 'netease' : '');
+    if (!from) return null;
+    const to = raw.to === 'qq' || raw.to === 'netease' ? raw.to : transferOtherPlatform(from);
+    if (to === from) return null;
+    const tracks = parseTransferTracks(raw.tracks).slice(0, 5000);
+    if (!tracks.length) return null;
+    return {
+      version: 1,
+      id: String(raw.id || ('tl_' + (Number(raw.createdAt) || Date.now()))),
+      from: from,
+      to: to,
+      sourceId: String(raw.sourceId || ''),
+      sourceSonglistId: String(raw.sourceSonglistId || ''),
+      sourceName: String(raw.sourceName || '未命名歌单'),
+      expectedCount: Number(raw.expectedCount) || tracks.length,
+      tracks: tracks,
+      link: String(raw.link || ''),
+      baselineIds: Array.isArray(raw.baselineIds) ? raw.baselineIds.map(String) : [],
+      createdAt: Number(raw.createdAt) || Date.now()
+    };
+  }
+  function normalizeTransferAudit(raw) {
+    if (!raw || typeof raw !== 'object') return null;
+    const from = raw.from === 'qq' ? 'qq' : (raw.from === 'netease' ? 'netease' : '');
+    if (!from) return null;
+    const to = raw.to === 'qq' || raw.to === 'netease' ? raw.to : transferOtherPlatform(from);
+    const missing = parseTransferTracks(raw.missing).slice(0, 5000);
+    return {
+      version: 1,
+      from: from,
+      to: to,
+      sourceId: String(raw.sourceId || ''),
+      sourceName: String(raw.sourceName || '未命名歌单'),
+      targetId: String(raw.targetId || ''),
+      targetName: String(raw.targetName || '目标歌单'),
+      sourceTotal: Number(raw.sourceTotal) || missing.length + (Number(raw.matched) || 0),
+      targetTotal: Number(raw.targetTotal) || 0,
+      matched: Number(raw.matched) || 0,
+      missing: missing,
+      extraCount: Number(raw.extraCount) || 0,
+      at: Number(raw.at) || Date.now()
+    };
+  }
+  function transferNfkc(s) {
+    const v = String(s == null ? '' : s);
+    try { return typeof v.normalize === 'function' ? v.normalize('NFKC') : v; } catch (e) { return v; }
+  }
+  function transferStripPunct(s) {
+    return String(s == null ? '' : s).toLowerCase()
+      .replace(/[\s\u00a0·•・._\-—–'"“”‘’!?！？,，。、/\\&＆:：~～+＋]/g, '');
+  }
+  function transferTitleNorm(s) {
+    const raw = transferNfkc(s);
+    const coreRaw = raw
+      .replace(/[（(【\[].*?[）)】\]]/g, ' ')
+      .replace(/(?:\s*[-—–]\s*|\s+)(live版?|现场版?|伴奏版?|纯音乐版?|remix|dj版?|重制版|完整版|版|ver\.?|version|feat\..*)$/i, ' ');
+    return { full: transferStripPunct(raw), core: transferStripPunct(coreRaw) };
+  }
+  function transferArtistNorm(s) {
+    const raw = transferNfkc(s).toLowerCase();
+    const tokens = [];
+    function addTokens(x) {
+      String(x || '').split(/[\/、,&，；;]|\bfeat\.?(?=\s)/).forEach(function (part) {
+        const n = transferStripPunct(part);
+        if (n && tokens.indexOf(n) < 0) tokens.push(n);
+      });
+    }
+    addTokens(raw);
+    addTokens(raw.replace(/[（(【\[].*?[）)】\]]/g, ' '));
+    let m;
+    const re = /[（(【\[]([^）)】\]]+)[）)】\]]/g;
+    while ((m = re.exec(raw))) addTokens(m[1]);
+    return { full: transferStripPunct(raw), tokens: tokens };
+  }
+  function transferLevSim(a, b) {
+    if (a === b) return 1;
+    if (!a || !b) return 0;
+    const n = a.length;
+    const m = b.length;
+    if (!n || !m) return 0;
+    let prev = new Array(m + 1);
+    let cur = new Array(m + 1);
+    for (let j = 0; j <= m; j++) prev[j] = j;
+    for (let i = 1; i <= n; i++) {
+      cur[0] = i;
+      for (let j = 1; j <= m; j++) {
+        const cost = a.charCodeAt(i - 1) === b.charCodeAt(j - 1) ? 0 : 1;
+        cur[j] = Math.min(cur[j - 1] + 1, prev[j] + 1, prev[j - 1] + cost);
+      }
+      const tmp = prev;
+      prev = cur;
+      cur = tmp;
+    }
+    return 1 - prev[m] / Math.max(n, m);
+  }
+  function transferArtistMatches(srcA, tgtA) {
+    const wildcard = function (x) { return !x || x === '未知歌手' || x === '未知艺人'; };
+    if (wildcard(srcA.full) || wildcard(tgtA.full)) return true;
+    if (srcA.full.indexOf(tgtA.full) >= 0 || tgtA.full.indexOf(srcA.full) >= 0) return true;
+    if (transferLevSim(srcA.full, tgtA.full) >= 0.62) return true;
+    for (let i = 0; i < srcA.tokens.length; i++) {
+      const x = srcA.tokens[i];
+      if (x.length < 2) continue;
+      for (let j = 0; j < tgtA.tokens.length; j++) {
+        const y = tgtA.tokens[j];
+        if (y.length < 2) continue;
+        if (x.indexOf(y) >= 0 || y.indexOf(x) >= 0 || transferLevSim(x, y) >= 0.75) return true;
+      }
+    }
+    return false;
+  }
+  function transferTitleScore(a, b) {
+    if (a.full && a.full === b.full) return 1;
+    if (a.core && a.core === b.core) return 0.98;
+    return Math.max(transferLevSim(a.full, b.full), transferLevSim(a.core, b.core));
+  }
+  /** 比对源歌单与目标歌单：返回已出现数量、目标缺失歌曲（源有目标无）、目标多出数量。 */
+  function diffTransferTracks(sourceTracks, targetTracks) {
+    const srcRows = parseTransferTracks(sourceTracks);
+    const tgtRows = parseTransferTracks(targetTracks).map(function (t) {
+      return { titleRaw: t.title, artistRaw: t.artist, title: transferTitleNorm(t.title), artist: transferArtistNorm(t.artist), used: false };
+    });
+    const missing = [];
+    let matched = 0;
+    srcRows.forEach(function (src) {
+      const sTitle = transferTitleNorm(src.title);
+      const sArtist = transferArtistNorm(src.artist);
+      let bestIdx = -1;
+      let bestScore = 0;
+      for (let i = 0; i < tgtRows.length; i++) {
+        const tr = tgtRows[i];
+        if (tr.used) continue;
+        const tScore = transferTitleScore(sTitle, tr.title);
+        if (tScore < 0.82) continue;
+        if (!transferArtistMatches(sArtist, tr.artist)) continue;
+        const score = tScore * 100 + (sTitle.full === tr.title.full ? 10 : 0) + (sArtist.full === tr.artist.full ? 5 : 0);
+        if (score > bestScore) { bestScore = score; bestIdx = i; }
+      }
+      if (bestIdx >= 0) {
+        tgtRows[bestIdx].used = true;
+        matched++;
+      } else {
+        missing.push({ title: src.title, artist: src.artist });
+      }
+    });
+    return {
+      sourceTotal: srcRows.length,
+      targetTotal: tgtRows.length,
+      matched: matched,
+      missing: missing,
+      extraCount: tgtRows.filter(function (t) { return !t.used; }).length
+    };
+  }
+  function transferStageValue() { return ui.transferStage || 'pick'; }
+  function currentTransferTask() {
+    if (ui.transferTask && typeof ui.transferTask === 'object') return ui.transferTask;
+    return state.pendingTransferLink || null;
+  }
   function openTransferSheet() {
     ui.sheet = 'transfer';
-    ui.transferFrom = state.activePlatform === 'qq' ? 'qq' : 'netease';
-    if (!platformMetaFor(ui.transferFrom).loggedIn && platformMetaFor(ui.transferFrom === 'qq' ? 'netease' : 'qq').loggedIn) {
-      ui.transferFrom = ui.transferFrom === 'qq' ? 'netease' : 'qq';
-    }
-    ui.transferBusy = false;
-    ui.transferStopping = false;
-    ui.transferProgress = '';
-    ui.transferResult = null;
     ui.transferPick = new Set();
+    ui.transferResult = null;
+    ui.transferCandidates = [];
+    ui.transferTargetId = '';
+    const pending = normalizePendingTransferLink(state.pendingTransferLink);
+    if (pending) {
+      state.pendingTransferLink = pending;
+      ui.transferFrom = pending.from;
+      ui.transferTask = pending;
+      ui.transferStage = 'ready';
+    } else {
+      state.pendingTransferLink = null;
+      ui.transferTask = null;
+      ui.transferStage = 'pick';
+      ui.transferFrom = state.activePlatform === 'qq' ? 'qq' : 'netease';
+      if (!platformMetaFor(ui.transferFrom).loggedIn && platformMetaFor(transferOtherPlatform(ui.transferFrom)).loggedIn) {
+        ui.transferFrom = transferOtherPlatform(ui.transferFrom);
+      }
+    }
     renderTransferSheet();
     syncBodyLock();
     haptic();
   }
-  function renderTransferSheet() {
-    const root = qs('#sheet-root');
-    if (!root) return;
-    if (ui.transferBusy) {
-      root.innerHTML = '<div class="sheet-backdrop"></div><div class="sheet sheet-tall help-sheet" role="dialog" aria-modal="true" aria-label="正在导入歌单">' +
-        '<div class="sheet-handle"></div><div class="sheet-head"><div><div class="sheet-title">正在导入歌单</div><div class="sheet-sub">' + (ui.transferFrom === 'qq' ? 'QQ 音乐 → 网易云音乐' : '网易云音乐 → QQ 音乐') + '</div></div></div>' +
-        '<div class="sheet-scroll help-scroll"><div class="transfer-progress">' + spinnerHTML() +
-        '<div class="transfer-progress-title">正在搜索匹配并写入</div>' +
-        '<div class="transfer-progress-text" id="transfer-progress-text">' + esc(ui.transferProgress || '准备开始…') + '</div>' +
-        '</div><div class="transfer-note">导入过程会逐首在目标平台搜索匹配并新建同名歌单，耗时与歌曲数量有关。可以随时停止，已写入的歌曲会保留。</div></div>' +
-        '<div class="sheet-footer"><button class="btn btn-secondary btn-block" type="button" data-action="transfer-cancel" id="transfer-cancel-btn"' + (ui.transferStopping ? ' disabled' : '') + '>' + (ui.transferStopping ? '正在停止…' : '停止导入') + '</button></div></div>';
-      return;
-    }
-    if (ui.transferResult) {
-      const res = ui.transferResult;
-      const from = ui.transferFrom === 'qq' ? 'qq' : 'netease';
-      const dirLabel = from === 'qq' ? 'QQ 音乐 → 网易云音乐' : '网易云音乐 → QQ 音乐';
-      const title = res.cancelled ? '已停止导入' : (res.ok ? '导入完成' : (res.fatal ? '导入已中止' : '导入失败'));
-      let summary = '<div class="transfer-result-summary"><strong>' + esc(dirLabel) + '</strong><br>匹配 <strong>' + Number(res.totalMatched || 0) + '</strong> 首 · 已写入 <strong>' + Number(res.totalAdded || 0) + '</strong> 首';
-      if (Number(res.totalUnmatched || 0) > 0) summary += ' · 未匹配 ' + Number(res.totalUnmatched || 0) + ' 首';
-      if (res.message) summary += '<br>' + esc(String(res.message));
-      summary += '</div>';
-      const items = Array.isArray(res.results) ? res.results : [];
-      let cards = '';
-      if (items.length) {
-        cards = '<div class="transfer-result-list">' + items.map(function (it) {
-          const ok = !!it.ok;
-          const added = Number(it.added || 0);
-          const matched = Number(it.matched || 0);
-          const total = Number(it.total || 0);
-          const tag = ok ? '已写入' : (it.riskBlocked ? '风控中止' : (added > 0 ? '部分写入' : '未写入'));
-          let meta = '源歌单 ' + total + ' 首 · 匹配 ' + matched + ' 首';
-          if (added > 0) meta += ' · 已写入 ' + added + ' 首';
-          if (Number(it.writeFailed || 0) > 0) meta += ' · 写入失败 ' + Number(it.writeFailed) + ' 首';
-          if (Number(it.unmatchedCount || 0) > 0) meta += ' · 未匹配 ' + Number(it.unmatchedCount) + ' 首';
-          if (it.createdName) meta = '目标歌单「' + String(it.createdName) + '」 · ' + meta;
-          if (it.message) meta += ' · ' + String(it.message);
-          let unmatchedHtml = '';
-          const um = Array.isArray(it.unmatched) ? it.unmatched : [];
-          if (um.length) {
-            const names = um.slice(0, 10).map(function (u) { return String(u.title || '未知歌曲') + (u.artist ? ' - ' + String(u.artist) : ''); }).join('、');
-            unmatchedHtml = '<div class="transfer-result-unmatched">未匹配：' + esc(names) + (Number(it.unmatchedCount || 0) > 10 ? ' 等 ' + Number(it.unmatchedCount || 0) + ' 首' : '') + '</div>';
-          }
-          return '<div class="transfer-result-card"><div class="transfer-result-head"><div class="transfer-result-name">' + esc(String(it.name || '未命名歌单')) + '</div><span class="transfer-result-tag ' + (ok ? '' : 'warn') + '">' + tag + '</span></div><div class="transfer-result-meta">' + esc(meta) + '</div>' + unmatchedHtml + '</div>';
-        }).join('') + '</div>';
-      }
-      root.innerHTML = '<div class="sheet-backdrop"></div><div class="sheet sheet-tall help-sheet" role="dialog" aria-modal="true" aria-label="导入结果">' +
-        '<div class="sheet-handle"></div><div class="sheet-head"><div><div class="sheet-title">' + esc(title) + '</div><div class="sheet-sub">' + esc(dirLabel) + '</div></div><button class="sheet-close" type="button" data-action="transfer-done" aria-label="关闭">' + icon('x') + '</button></div>' +
-        '<div class="sheet-scroll help-scroll">' + summary + cards +
-        (res.ok && !res.cancelled ? '<div class="transfer-note" style="margin-top:12px">已新建到目标平台。切到目标平台后重新同步曲库，即可在歌单列表看到新歌单；目标平台原有歌单没有被修改。</div>' : '') +
-        '</div><div class="sheet-footer"><button class="btn btn-primary btn-block" type="button" data-action="transfer-done">完成</button></div></div>';
-      return;
-    }
+  function transferLastAuditHtml() {
+    const audit = normalizeTransferAudit(state.lastTransferAudit);
+    if (!audit) return '';
+    const n = (audit.missing || []).length;
+    return '<button class="transfer-last-audit" type="button" data-action="transfer-view-last"><span class="transfer-last-main"><span class="transfer-last-title">上次核对：' + esc(audit.sourceName) + ' → ' + esc(audit.targetName) + '</span><span class="transfer-last-sub">缺失 ' + n + ' 首 · 已导入 ' + audit.matched + ' 首</span></span>' + icon('chevron-right') + '</button>';
+  }
+  function renderTransferPickHtml() {
     const from = ui.transferFrom === 'qq' ? 'qq' : 'netease';
-    const to = from === 'qq' ? 'netease' : 'qq';
-    const fromName = from === 'qq' ? 'QQ 音乐' : '网易云音乐';
-    const toName = to === 'qq' ? 'QQ 音乐' : '网易云音乐';
-    const fromLogged = !!platformMetaFor(from).loggedIn;
-    const toLogged = !!platformMetaFor(to).loggedIn;
+    const to = transferOtherPlatform(from);
+    const fromName = transferPlatformName(from);
+    const toName = transferPlatformName(to);
     const list = transferPlaylistsFor(from);
     const pick = ui.transferPick || new Set();
     const picked = list.filter(function (p) { return pick.has(p.id); });
-    const allPicked = list.length > 0 && picked.length === list.length;
-    const bridgeOk = !!(bridge && typeof bridge.transferPlaylists === 'function');
-    const canStart = fromLogged && toLogged && picked.length > 0 && bridgeOk;
-    let missing = [];
+    const canStart = !!platformMetaFor(from).loggedIn && !!platformMetaFor(to).loggedIn && picked.length === 1;
+    const missing = [];
     if (!platformMetaFor('qq').loggedIn) missing.push('QQ 音乐');
     if (!platformMetaFor('netease').loggedIn) missing.push('网易云音乐');
-    let body = '<div class="transfer-note">在目标平台<strong>新建同名歌单</strong>，逐首搜索匹配后追加写入；<strong>不会修改或删除</strong>源歌单，也不会动目标平台已有歌单。匹配不到的歌会自动跳过并列出。</div>' +
+    let body = '<div class="transfer-note">生成源歌单的<strong>官方分享链接</strong>，到目标 App 的「导入外部歌单 / 一键导入外部音乐」里粘贴导入；由目标平台自己匹配歌曲，不占用我们的搜索接口。导入完成后回来核对，<strong>目标平台缺失的歌曲</strong>会单独列出。</div>' +
       '<div class="transfer-dir">' +
         '<button class="transfer-dir-btn ' + (from === 'qq' ? 'active' : '') + '" type="button" data-action="transfer-dir" data-from="qq">QQ 音乐 → 网易云音乐</button>' +
         '<button class="transfer-dir-btn ' + (from === 'netease' ? 'active' : '') + '" type="button" data-action="transfer-dir" data-from="netease">网易云音乐 → QQ 音乐</button>' +
       '</div>';
-    if (missing.length) body += '<div class="transfer-warn">需要先同时登录 QQ 音乐和网易云音乐，当前未登录：' + esc(missing.join('、')) + '。请回到「我的 → 音乐平台账号」登录后再来。</div>';
-    if (!bridgeOk) body += '<div class="transfer-warn">当前环境不支持跨平台歌单导入（仅 Android 版提供）。</div>';
+    if (missing.length) body += '<div class="transfer-warn">需要先同时登录 QQ 音乐和网易云音乐，当前未登录：' + esc(missing.join('、')) + '。请回到「我的 → 音乐平台账号」登录并各同步一次后再来。</div>';
+    body += transferLastAuditHtml();
     if (!list.length) {
-      body += '<div class="transfer-empty">' + esc(fromName) + '账号还没有可导入的自建歌单。<br>请先切到 ' + esc(fromName) + ' 同步一次曲库，再回来导入。</div>';
+      body += '<div class="transfer-empty">' + esc(fromName) + '账号还没有可搬家的自建歌单。<br>请先切到 ' + esc(fromName) + ' 同步一次曲库，再回来生成链接。</div>';
     } else {
-      body += '<div class="transfer-list-head"><span>选择源平台歌单（' + picked.length + '/' + list.length + '）</span><button class="transfer-pick-all" type="button" data-action="transfer-pick-all">' + (allPicked ? '取消全选' : '全选') + '</button></div>' +
+      body += '<div class="transfer-list-head"><span>选择要搬家的歌单（单选 · 已选 ' + picked.length + '）</span></div>' +
         '<div class="transfer-list">' + list.map(function (p) {
           const on = pick.has(p.id);
-          return '<button class="transfer-item" type="button" data-action="transfer-pick" data-id="' + attr(p.id) + '"><span class="check" role="checkbox" aria-checked="' + (on ? 'true' : 'false') + '">' + icon('check') + '</span><span class="transfer-item-main"><span class="transfer-item-name">' + esc(p.name) + '</span><span class="transfer-item-sub">' + p.count + ' 首</span></span></button>';
+          return '<button class="transfer-item" type="button" data-action="transfer-pick" data-id="' + attr(p.id) + '"><span class="check" role="radio" aria-checked="' + (on ? 'true' : 'false') + '">' + icon('check') + '</span><span class="transfer-item-main"><span class="transfer-item-name">' + esc(p.name) + '</span><span class="transfer-item-sub">' + p.count + ' 首</span></span></button>';
         }).join('') + '</div>';
-      if (list.length > 0) body += '<div class="transfer-note" style="margin-top:12px">目标平台：' + esc(toName) + '。导入会新建歌单，原有歌单不受影响。</div>';
+      body += '<div class="transfer-note" style="margin-top:12px">目标平台：' + esc(toName) + '。每次生成一个歌单的导入链接，导入后可单独核对缺失歌曲。</div>';
     }
-    root.innerHTML = '<div class="sheet-backdrop" data-action="close-sheet"></div><div class="sheet sheet-tall help-sheet" role="dialog" aria-modal="true" aria-label="跨平台歌单搬家">' +
+    qs('#sheet-root').innerHTML = '<div class="sheet-backdrop" data-action="close-sheet"></div><div class="sheet sheet-tall help-sheet" role="dialog" aria-modal="true" aria-label="跨平台歌单搬家">' +
       '<div class="sheet-handle"></div><div class="sheet-head"><div><div class="sheet-title">跨平台歌单搬家</div><div class="sheet-sub">' + esc(fromName) + ' → ' + esc(toName) + '</div></div><button class="sheet-close" type="button" data-action="close-sheet" aria-label="关闭">' + icon('x') + '</button></div>' +
       '<div class="sheet-scroll help-scroll">' + body + '</div>' +
-      '<div class="sheet-footer"><div class="sheet-footer-row"><button class="btn btn-secondary btn-grow" type="button" data-action="close-sheet">取消</button><button class="btn btn-primary btn-grow" type="button" data-action="transfer-start"' + (canStart ? '' : ' disabled') + '>' + (picked.length ? '开始导入（' + picked.length + '）' : '开始导入') + '</button></div></div></div>';
+      '<div class="sheet-footer"><div class="sheet-footer-row"><button class="btn btn-secondary btn-grow" type="button" data-action="close-sheet">取消</button><button class="btn btn-primary btn-grow" type="button" data-action="transfer-start"' + (canStart ? '' : ' disabled') + '>' + (picked.length ? '生成导入链接' : '先选歌单') + '</button></div></div></div>';
   }
-  function startTransfer() {
-    if (ui.transferBusy) return;
+  function renderTransferReadyHtml(task) {
+    const from = task.from;
+    const to = task.to;
+    const fromName = transferPlatformName(from);
+    const toName = transferPlatformName(to);
+    const got = task.tracks.length;
+    const exp = Number(task.expectedCount || 0);
+    const cacheNote = exp > got ? '<div class="transfer-warn">本地只缓存了 ' + got + ' 首（歌单显示 ' + exp + ' 首），本次按已缓存曲目比对；如需完整核对，请先回「' + esc(fromName) + '」同步一次后重新生成。</div>' : '';
+    const linkHtml = task.link
+      ? '<div class="transfer-link-box" id="transfer-link-text">' + esc(task.link) + '</div>'
+      : '<div class="transfer-warn">这个歌单暂无可用官方链接（可能是平台不公开或非数字 ID），请直接使用下方「复制歌单文本」粘贴到目标 App 的导入页。</div>';
+    let guide = '<div class="help-steps transfer-guide">' +
+      '<div class="help-step"><span class="help-step-no">1</span><div class="help-step-body"><div class="help-step-title">复制歌单链接</div><div class="help-step-text">点下方「复制链接」，或直接点「复制链接并打开' + esc(toName) + '」。</div></div></div>' +
+      '<div class="help-step"><span class="help-step-no">2</span><div class="help-step-body"><div class="help-step-title">到目标 App 官方导入</div><div class="help-step-text">打开' + esc(toName) + '，进入「导入外部歌单 / 一键导入外部音乐」入口，粘贴刚才的链接并完成导入。链接入口找不到或提示无法识别时，改用「复制歌单文本」，在导入页粘贴「歌名 - 歌手」列表。</div></div></div>' +
+      '<div class="help-step"><span class="help-step-no">3</span><div class="help-step-body"><div class="help-step-title">回来核对缺失歌曲</div><div class="help-step-text">导入完成后回到这里点「我已完成导入，去核对」；App 会切换到' + esc(toName) + '并同步一次账号，再按歌名 + 歌手比对，列出目标歌单里缺失的歌曲。</div></div></div>' +
+      '</div>';
+    qs('#sheet-root').innerHTML = '<div class="sheet-backdrop" data-action="close-sheet"></div><div class="sheet sheet-tall help-sheet" role="dialog" aria-modal="true" aria-label="导入链接已生成">' +
+      '<div class="sheet-handle"></div><div class="sheet-head"><div><div class="sheet-title">导入链接已生成</div><div class="sheet-sub">' + esc(transferDirLabel(from)) + '</div></div><button class="sheet-close" type="button" data-action="close-sheet" aria-label="关闭">' + icon('x') + '</button></div>' +
+      '<div class="sheet-scroll help-scroll">' +
+        '<div class="transfer-ready-card"><div class="transfer-result-head"><div class="transfer-result-name">' + esc(task.sourceName) + '</div><span class="transfer-result-tag">' + got + ' 首</span></div><div class="transfer-result-meta">源平台：' + esc(fromName) + ' · 目标平台：' + esc(toName) + '</div>' +
+          '<div class="transfer-link-label">官方歌单链接</div>' + linkHtml +
+          '<div class="transfer-link-actions"><button class="btn btn-secondary btn-sm" type="button" data-action="transfer-copy-link">复制链接</button><button class="btn btn-secondary btn-sm" type="button" data-action="transfer-copy-text">复制歌单文本</button></div>' +
+        '</div>' + cacheNote + guide +
+        '<div class="transfer-note">核对只读取目标账号刚落盘的歌单，不会在目标平台搜索或写入歌曲，也不会修改源歌单。目标歌单通常是目标 App 官方导入时自动新建的同名歌单。</div>' +
+        '<button class="transfer-abandon" type="button" data-action="transfer-abandon">放弃本次导入</button>' +
+      '</div>' +
+      '<div class="sheet-footer"><button class="btn btn-primary btn-block" type="button" data-action="transfer-audit">我已完成导入，去核对</button><button class="btn btn-secondary btn-block transfer-second-btn" type="button" data-action="transfer-open-target">复制链接并打开' + esc(toName) + '</button></div></div>';
+  }
+  function renderTransferVerifyHtml(task) {
+    const to = task.to;
+    const toName = transferPlatformName(to);
+    const candidates = (ui.transferCandidates || []).slice().sort(function (a, b) {
+      const an = a.isNew ? 0 : 1;
+      const bn = b.isNew ? 0 : 1;
+      if (an !== bn) return an - bn;
+      const am = a.name === task.sourceName ? 0 : 1;
+      const bm = b.name === task.sourceName ? 0 : 1;
+      if (am !== bm) return am - bm;
+      return Number(b.count || 0) - Number(a.count || 0);
+    });
+    const selectedId = String(ui.transferTargetId || '');
+    let body = '<div class="transfer-note">已同步' + esc(toName) + '。请选择官方导入生成的目标歌单，App 只读取并比对，不会修改任何歌单。</div>';
+    if (!candidates.length) {
+      body += '<div class="transfer-empty">' + esc(toName) + '账号里没有可选择的歌单。<br>请确认已在该 App 完成导入并保存到自己的歌单，然后重新同步。</div>';
+    } else {
+      body += '<div class="transfer-list-head"><span>选择目标歌单（已选 ' + (selectedId ? 1 : 0) + '）</span></div><div class="transfer-list">' + candidates.map(function (p) {
+        const on = String(p.id) === selectedId;
+        const tags = [];
+        if (p.isNew) tags.push('新出现');
+        if (p.name === task.sourceName) tags.push('同名');
+        return '<button class="transfer-item" type="button" data-action="transfer-target-pick" data-id="' + attr(p.id) + '"><span class="check" role="radio" aria-checked="' + (on ? 'true' : 'false') + '">' + icon('check') + '</span><span class="transfer-item-main"><span class="transfer-item-name">' + esc(p.name) + '</span><span class="transfer-item-sub">' + p.count + ' 首' + (tags.length ? ' · ' + tags.join(' · ') : '') + '</span></span></button>';
+      }).join('') + '</div>';
+    }
+    const footer = candidates.length
+      ? '<div class="sheet-footer-row"><button class="btn btn-secondary btn-grow" type="button" data-action="transfer-back-ready">返回链接</button><button class="btn btn-primary btn-grow" type="button" data-action="transfer-compare"' + (selectedId ? '' : ' disabled') + '>开始比对</button></div>'
+      : '<div class="sheet-footer-row"><button class="btn btn-secondary btn-grow" type="button" data-action="transfer-back-ready">返回链接</button><button class="btn btn-primary btn-grow" type="button" data-action="transfer-audit">重新同步</button></div>';
+    qs('#sheet-root').innerHTML = '<div class="sheet-backdrop" data-action="close-sheet"></div><div class="sheet sheet-tall help-sheet" role="dialog" aria-modal="true" aria-label="选择目标歌单">' +
+      '<div class="sheet-handle"></div><div class="sheet-head"><div><div class="sheet-title">选择目标歌单</div><div class="sheet-sub">' + esc(transferDirLabel(task.from)) + '</div></div><button class="sheet-close" type="button" data-action="close-sheet" aria-label="关闭">' + icon('x') + '</button></div>' +
+      '<div class="sheet-scroll help-scroll">' + body + '</div>' +
+      '<div class="sheet-footer">' + footer + '</div></div>';
+  }
+  function renderTransferResultHtml(audit) {
+    const missing = Array.isArray(audit.missing) ? audit.missing : [];
+    const fromName = transferPlatformName(audit.from);
+    const toName = transferPlatformName(audit.to);
+    const title = missing.length ? '目标平台缺失 ' + missing.length + ' 首' : '核对完成';
+    let summary = '<div class="transfer-result-summary"><strong>' + esc(audit.sourceName) + ' → ' + esc(audit.targetName) + '</strong><br>源歌单 ' + Number(audit.sourceTotal || 0) + ' 首 · 已出现在目标歌单 <strong>' + Number(audit.matched || 0) + '</strong> 首 · 缺失 <strong>' + missing.length + '</strong> 首';
+    if (Number(audit.extraCount || 0) > 0) summary += '<br>目标歌单另有 ' + Number(audit.extraCount) + ' 首未匹配到源歌单（可能是版本或标题差异）';
+    summary += '</div>';
+    let missingHtml = '';
+    if (missing.length) {
+      missingHtml = '<div class="transfer-missing-card"><div class="transfer-missing-head"><div><div class="transfer-result-name">目标平台缺失的歌曲</div><div class="transfer-missing-sub">' + esc(toName) + '歌单里没有找到，可能无版权或未被官方匹配到</div></div><span class="transfer-result-tag warn">' + missing.length + ' 首</span></div>' +
+        '<div class="transfer-missing-list">' + missing.map(function (t, i) {
+          return '<div class="transfer-missing-row"><span class="transfer-missing-no">' + String(i + 1).padStart(2, '0') + '</span><div class="transfer-missing-main"><div class="transfer-missing-title">' + esc(String(t.title || '未知歌曲')) + '</div><div class="transfer-missing-artist">' + esc(String(t.artist || '未知歌手')) + '</div></div></div>';
+        }).join('') + '</div>' +
+        '<div class="transfer-link-actions"><button class="btn btn-secondary btn-sm" type="button" data-action="transfer-copy-missing">复制缺失歌曲</button><button class="btn btn-secondary btn-sm" type="button" data-action="transfer-export-missing">导出缺失 TXT</button></div></div>';
+    } else {
+      missingHtml = '<div class="transfer-success">全部 ' + Number(audit.matched || 0) + ' 首源歌单歌曲都出现在目标歌单中，没有缺失。</div>';
+    }
+    qs('#sheet-root').innerHTML = '<div class="sheet-backdrop" data-action="close-sheet"></div><div class="sheet sheet-tall help-sheet" role="dialog" aria-modal="true" aria-label="核对结果">' +
+      '<div class="sheet-handle"></div><div class="sheet-head"><div><div class="sheet-title">' + esc(title) + '</div><div class="sheet-sub">' + esc(transferDirLabel(audit.from)) + '</div></div><button class="sheet-close" type="button" data-action="close-sheet" aria-label="关闭">' + icon('x') + '</button></div>' +
+      '<div class="sheet-scroll help-scroll">' + summary + missingHtml +
+        '<div class="transfer-note" style="margin-top:12px">比对按规范化歌名和歌手进行，不依赖目标平台搜索；标题版本差异可能造成少量误报。缺失歌曲列表已保存在本机，可随时从歌单搬家入口查看。</div>' +
+      '</div>' +
+      '<div class="sheet-footer"><button class="btn btn-primary btn-block" type="button" data-action="transfer-done">完成</button></div></div>';
+  }
+  function renderTransferSheet() {
+    const root = qs('#sheet-root');
+    if (!root) return;
+    const stage = transferStageValue();
+    if (stage === 'result') {
+      const audit = ui.transferResult || normalizeTransferAudit(state.lastTransferAudit);
+      if (audit) { renderTransferResultHtml(audit); return; }
+      ui.transferStage = 'pick';
+    } else if (stage === 'verify') {
+      const task = currentTransferTask();
+      if (task) { renderTransferVerifyHtml(task); return; }
+      ui.transferStage = 'pick';
+    } else if (stage === 'ready') {
+      const task = currentTransferTask();
+      if (task) { renderTransferReadyHtml(task); return; }
+      ui.transferStage = 'pick';
+    }
+    renderTransferPickHtml();
+  }
+  function copyPlainText(text) {
+    const value = String(text == null ? '' : text);
+    if (bridge && typeof bridge.copyText === 'function') {
+      try { bridge.copyText(value); return true; } catch (e) {}
+    }
+    try {
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+        navigator.clipboard.writeText(value);
+        return true;
+      }
+    } catch (e) {}
+    try {
+      const ta = document.createElement('textarea');
+      ta.value = value;
+      ta.setAttribute('readonly', '');
+      ta.style.position = 'fixed';
+      ta.style.left = '-9999px';
+      ta.style.top = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      try { ta.setSelectionRange(0, value.length); } catch (e2) {}
+      const ok = document.execCommand('copy');
+      ta.remove();
+      return ok;
+    } catch (e) { return false; }
+  }
+  function createTransferLink() {
     const from = ui.transferFrom === 'qq' ? 'qq' : 'netease';
+    const to = transferOtherPlatform(from);
+    if (!platformMetaFor(from).loggedIn || !platformMetaFor(to).loggedIn) { showToast('请先同时登录 QQ 音乐和网易云音乐'); return; }
     const list = transferPlaylistsFor(from);
     const pick = ui.transferPick || new Set();
     const picked = list.filter(function (p) { return pick.has(p.id); });
-    if (!platformMetaFor('qq').loggedIn || !platformMetaFor('netease').loggedIn) { showToast('请先同时登录 QQ 音乐和网易云音乐'); return; }
-    if (!picked.length) { showToast('请选择要导入的歌单'); return; }
-    if (!bridge || typeof bridge.transferPlaylists !== 'function') { showToast('当前环境不支持跨平台导入'); return; }
-    ui.transferBusy = true;
-    ui.transferStopping = false;
-    ui.transferProgress = '正在准备…';
+    if (picked.length !== 1) { showToast('请选择一个要搬家的歌单'); return; }
+    const chosen = picked[0];
+    const raw = transferFindRawPlaylist(from, chosen.id);
+    if (!raw) { showToast('找不到这个歌单，请先同步曲库'); return; }
+    const tracks = parseTransferTracks(raw.tracks);
+    if (!tracks.length) { showToast('本地没有缓存这个歌单的曲目，请先切到' + transferPlatformName(from) + '同步一次'); return; }
+    const task = {
+      version: 1,
+      id: 'tl_' + Date.now(),
+      from: from,
+      to: to,
+      sourceId: String(raw.id),
+      sourceSonglistId: String(raw.songlistId != null ? raw.songlistId : ''),
+      sourceName: String(raw.name || chosen.name || '未命名歌单'),
+      expectedCount: Number(raw.count || chosen.count || tracks.length),
+      tracks: tracks,
+      link: transferOfficialLink(from, raw),
+      baselineIds: transferPlaylistsFor(to).map(function (p) { return String(p.id); }),
+      createdAt: Date.now()
+    };
+    state.pendingTransferLink = task;
+    saveState();
+    ui.transferTask = task;
+    ui.transferStage = 'ready';
     ui.transferResult = null;
+    ui.transferCandidates = [];
+    ui.transferTargetId = '';
     renderTransferSheet();
-    try {
-      bridge.transferPlaylists(JSON.stringify({
-        from: from,
-        playlists: picked.map(function (p) { return { id: p.id, songlistId: p.songlistId || '', name: p.name }; })
-      }));
-    } catch (e) {
-      ui.transferBusy = false;
-      renderTransferSheet();
-      showToast('无法开始跨平台导入');
-    }
+    syncBodyLock();
+    showToast('已生成' + transferPlatformName(from) + '歌单链接');
     haptic();
   }
-  function requestCancelTransfer() {
-    if (!ui.transferBusy) return;
-    if (bridge && typeof bridge.cancelTransfer === 'function') {
-      try { bridge.cancelTransfer(); } catch (e) {}
-    }
-    ui.transferStopping = true;
-    const btn = qs('#transfer-cancel-btn');
-    if (btn) { btn.disabled = true; btn.textContent = '正在停止…'; }
-    const txt = qs('#transfer-progress-text');
-    if (txt) txt.textContent = '正在停止，已写入的歌曲会保留…';
+  function copyTransferLink() {
+    const task = currentTransferTask();
+    if (!task || !task.link) { showToast('没有可复制的链接，请使用歌单文本'); return; }
+    const ok = copyPlainText(task.link);
+    showToast(ok ? '歌单链接已复制' : '复制失败，请长按链接手动复制');
     haptic();
   }
-  window.__onTransferProgress = function (msg) {
-    if (!ui.transferBusy) return;
-    ui.transferProgress = String(msg || '');
-    const el = qs('#transfer-progress-text');
-    if (el) el.textContent = ui.transferProgress;
+  function copyTransferSongText() {
+    const task = currentTransferTask();
+    if (!task || !task.tracks.length) { showToast('没有可复制的歌单文本'); return; }
+    const ok = copyPlainText(transferTrackText(task.tracks));
+    showToast(ok ? '歌单文本已复制（' + task.tracks.length + ' 首）' : '复制失败');
+    haptic();
+  }
+  function copyAndOpenTransferTarget() {
+    const task = currentTransferTask();
+    if (!task) { showToast('请先生成导入链接'); return; }
+    const toName = transferPlatformName(task.to);
+    let copied = false;
+    if (task.link) copied = copyPlainText(task.link);
+    if (bridge && typeof bridge.openApp === 'function') {
+      try {
+        bridge.openApp(task.to);
+        showToast(copied ? '链接已复制，正在打开' + toName : '正在打开' + toName + '，请手动复制上面的链接');
+        haptic();
+        return;
+      } catch (e) {}
+    }
+    showToast(copied ? '链接已复制，请手动打开' + toName + '粘贴导入' : '请手动打开' + toName + '，使用歌单文本导入');
+  }
+  window.__onAppOpen = function (raw) {
+    let res = raw;
+    try { if (typeof raw === 'string') res = JSON.parse(raw); } catch (e) { res = null; }
+    if (!res || res.ok !== false) return;
+    const name = res.platform === 'qq' ? 'QQ 音乐' : '网易云音乐';
+    showToast('未检测到' + name + '，请手动打开');
   };
-  window.__onTransferResult = function (raw) {
-    let res = null;
-    try { res = typeof raw === 'string' ? JSON.parse(raw) : raw; } catch (e) {}
-    if (!res || typeof res !== 'object') res = { ok: false, message: '导入结果解析失败' };
-    ui.transferBusy = false;
-    ui.transferStopping = false;
-    ui.transferResult = res;
+  function abandonTransferLink() {
+    state.pendingTransferLink = null;
+    saveState();
+    ui.transferTask = null;
+    ui.transferStage = 'pick';
+    ui.transferResult = null;
+    ui.transferCandidates = [];
+    ui.transferTargetId = '';
+    ui.transferPick = new Set();
+    renderTransferSheet();
+    showToast('已放弃本次导入');
+    haptic();
+  }
+  function beginTransferAudit() {
+    const task = currentTransferTask();
+    if (!task) { showToast('请先生成导入链接'); return; }
+    const to = task.to;
+    if (!platformMetaFor(to).loggedIn) { showToast('请先登录' + transferPlatformName(to) + '后再核对'); return; }
+    if (ui.syncing || ui.writing || ui.actionBusy) { showToast('当前有其他任务进行中，请稍候'); return; }
+    ui.transferTask = task;
+    state.pendingTransferLink = task;
+    saveState();
+    ui.transferStage = 'auditing';
+    ui.transferResult = null;
+    if (state.activePlatform !== to) switchPlatform(to);
+    startNeteaseSync({ after: function () { afterTransferTargetSync(task); } });
+    haptic();
+  }
+  function afterTransferTargetSync(task) {
+    if (!task) return;
+    const all = transferPlaylistsFor(task.to);
+    const baseline = new Set((task.baselineIds || []).map(String));
+    const newOnes = all.filter(function (p) { return !baseline.has(String(p.id)); });
+    let defaultId = '';
+    const exactNew = newOnes.find(function (p) { return p.name === task.sourceName; });
+    if (exactNew) defaultId = exactNew.id;
+    else if (newOnes.length === 1) defaultId = newOnes[0].id;
+    else {
+      const exactAny = all.find(function (p) { return p.name === task.sourceName; });
+      if (exactAny) defaultId = exactAny.id;
+    }
+    ui.transferTask = task;
+    ui.transferStage = 'verify';
+    ui.transferResult = null;
+    ui.transferCandidates = all.map(function (p) {
+      return { id: String(p.id), name: String(p.name), count: Number(p.count || 0), isNew: !baseline.has(String(p.id)) };
+    });
+    ui.transferTargetId = defaultId;
     ui.sheet = 'transfer';
     renderTransferSheet();
     syncBodyLock();
     haptic();
+  }
+  window.__onTransferSyncFailed = function () {
+    if (ui.transferStage !== 'auditing') return;
+    ui.transferStage = 'ready';
+    ui.transferTask = state.pendingTransferLink || ui.transferTask;
+    ui.sheet = null;
+    setTimeout(function () {
+      if (!ui.syncing && !ui.sheet && state.pendingTransferLink) {
+        ui.sheet = 'transfer';
+        ui.transferStage = 'ready';
+        renderTransferSheet();
+        syncBodyLock();
+      }
+    }, 80);
   };
+  function compareTransferSelected() {
+    const task = currentTransferTask();
+    if (!task) { showToast('待核对任务不存在，请重新生成链接'); return; }
+    const tid = String(ui.transferTargetId || '');
+    const candidate = (ui.transferCandidates || []).find(function (p) { return String(p.id) === tid; });
+    if (!candidate) { showToast('请选择目标歌单'); return; }
+    const raw = transferFindRawPlaylist(task.to, tid);
+    if (!raw) { showToast('目标歌单已不存在，请重新同步'); return; }
+    const targetTracks = parseTransferTracks(raw.tracks);
+    if (!targetTracks.length && Number(raw.count || 0) > 0) {
+      ui.transferTask = task;
+      ui.transferStage = 'verify';
+      runNeteaseAction('读取歌单', { action: 'fetchPlaylist', playlistId: String(raw.id), songlistId: String(raw.songlistId || '') }, function (res) {
+        if (!res || !res.ok) {
+          ui.sheet = 'transfer';
+          ui.transferStage = 'verify';
+          renderTransferSheet();
+          syncBodyLock();
+          showToast('读取目标歌单失败：' + actionErrorMessage(res));
+          return;
+        }
+        finishTransferAudit(task, raw, parseTransferTracks(res.tracks || []));
+      }, { initial: '正在读取目标歌单曲目…' });
+      return;
+    }
+    finishTransferAudit(task, raw, targetTracks);
+  }
+  function finishTransferAudit(task, targetPl, targetTracks) {
+    const diff = diffTransferTracks(task.tracks, targetTracks);
+    const audit = {
+      version: 1,
+      from: task.from,
+      to: task.to,
+      sourceId: String(task.sourceId || ''),
+      sourceName: String(task.sourceName || '未命名歌单'),
+      targetId: String(targetPl.id || ''),
+      targetName: String(targetPl.name || '未命名歌单'),
+      sourceTotal: diff.sourceTotal,
+      targetTotal: diff.targetTotal,
+      matched: diff.matched,
+      missing: diff.missing,
+      extraCount: diff.extraCount,
+      at: Date.now()
+    };
+    state.pendingTransferLink = null;
+    state.lastTransferAudit = audit;
+    saveState();
+    ui.transferTask = null;
+    ui.transferResult = audit;
+    ui.transferStage = 'result';
+    ui.sheet = 'transfer';
+    renderTransferSheet();
+    syncBodyLock();
+    haptic();
+  }
+  function activeTransferAudit() {
+    return ui.transferResult || normalizeTransferAudit(state.lastTransferAudit);
+  }
+  function copyTransferMissing() {
+    const audit = activeTransferAudit();
+    if (!audit) { showToast('没有核对结果'); return; }
+    const missing = audit.missing || [];
+    if (!missing.length) { showToast('没有缺失歌曲'); return; }
+    const ok = copyPlainText(transferTrackText(missing));
+    showToast(ok ? '已复制 ' + missing.length + ' 首缺失歌曲' : '复制失败');
+    haptic();
+  }
+  function exportTransferMissing() {
+    const audit = activeTransferAudit();
+    if (!audit) { showToast('没有核对结果'); return; }
+    const missing = audit.missing || [];
+    if (!missing.length) { showToast('没有缺失歌曲'); return; }
+    const d = new Date();
+    const stamp = d.getFullYear() + String(d.getMonth() + 1).padStart(2, '0') + String(d.getDate()).padStart(2, '0');
+    const safeName = String(audit.sourceName || '歌单').replace(/[\\/:*?"<>|]+/g, '_').slice(0, 30);
+    const filename = 'MusicSorter-缺失-' + safeName + '-' + stamp + '.txt';
+    const text = transferTrackText(missing) + '\n';
+    if (bridge && typeof bridge.exportFile === 'function') {
+      try { bridge.exportFile(filename, text, 'text/plain'); return; } catch (e) {}
+    }
+    try {
+      const blob = new Blob([text], { type: 'text/plain;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url; a.download = filename;
+      document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(function () { URL.revokeObjectURL(url); }, 1000);
+      showToast('已导出 ' + filename);
+    } catch (e) { showToast('导出失败'); }
+    haptic();
+  }
+  function viewLastTransferAudit() {
+    const audit = normalizeTransferAudit(state.lastTransferAudit);
+    if (!audit) { showToast('没有上次核对记录'); return; }
+    ui.sheet = 'transfer';
+    ui.transferResult = audit;
+    ui.transferStage = 'result';
+    renderTransferSheet();
+    syncBodyLock();
+    haptic();
+  }
 
   // ── 使用说明 ───────────────────────────────────────────
   function openHelpSheet() {
@@ -8171,6 +8665,7 @@
         render();
         showToast('登录已失效，请重新扫码登录');
       } else showToast('同步失败：' + ((res && res.message) || '未知错误'));
+      if (typeof window.__onTransferSyncFailed === 'function') window.__onTransferSyncFailed();
       return;
     }
     applyNeteaseLibrary(res);
@@ -8555,7 +9050,6 @@
     haptic();
   }
   window.__handleBack = function () {
-    if (ui.transferBusy) { requestCancelTransfer(); return true; }
     if (ui.writing) { cancelNeteaseWrite(); return true; }
     if (ui.actionBusy) { if (ui.actionCancelable) cancelNeteaseAction(); return true; }
     if (ui.sheet === 'write-result') { closeWriteResult(); return true; }
@@ -8590,31 +9084,43 @@
       case 'open-help': openHelpSheet(); break;
       case 'open-transfer': openTransferSheet(); break;
       case 'transfer-dir':
-        if (ui.transferBusy || ui.transferResult) break;
+        if (transferStageValue() !== 'pick') break;
         ui.transferFrom = el.dataset.from === 'qq' ? 'qq' : 'netease';
         ui.transferPick = new Set();
         renderTransferSheet();
         haptic();
         break;
-      case 'transfer-pick':
-        if (ui.transferBusy || ui.transferResult) break;
+      case 'transfer-pick': {
+        if (transferStageValue() !== 'pick') break;
+        const pickId = String(el.dataset.id || '');
         if (!ui.transferPick) ui.transferPick = new Set();
-        if (ui.transferPick.has(el.dataset.id)) ui.transferPick.delete(el.dataset.id); else ui.transferPick.add(el.dataset.id);
-        renderTransferSheet();
-        haptic();
-        break;
-      case 'transfer-pick-all': {
-        if (ui.transferBusy || ui.transferResult) break;
-        const list0 = transferPlaylistsFor(ui.transferFrom === 'qq' ? 'qq' : 'netease');
-        const allOn = list0.length > 0 && list0.every(function (p) { return (ui.transferPick || new Set()).has(p.id); });
-        ui.transferPick = allOn ? new Set() : new Set(list0.map(function (p) { return p.id; }));
+        if (ui.transferPick.has(pickId)) ui.transferPick = new Set(); else ui.transferPick = new Set([pickId]);
         renderTransferSheet();
         haptic();
         break;
       }
-      case 'transfer-start': startTransfer(); break;
-      case 'transfer-cancel': requestCancelTransfer(); break;
-      case 'transfer-done': closeSheet(); haptic(); break;
+      case 'transfer-start': createTransferLink(); break;
+      case 'transfer-copy-link': copyTransferLink(); break;
+      case 'transfer-copy-text': copyTransferSongText(); break;
+      case 'transfer-open-target': copyAndOpenTransferTarget(); break;
+      case 'transfer-audit': beginTransferAudit(); break;
+      case 'transfer-abandon': abandonTransferLink(); break;
+      case 'transfer-target-pick':
+        ui.transferTargetId = String(el.dataset.id || '');
+        renderTransferSheet();
+        haptic();
+        break;
+      case 'transfer-compare': compareTransferSelected(); break;
+      case 'transfer-back-ready':
+        if (!currentTransferTask()) break;
+        ui.transferStage = 'ready';
+        renderTransferSheet();
+        haptic();
+        break;
+      case 'transfer-copy-missing': copyTransferMissing(); break;
+      case 'transfer-export-missing': exportTransferMissing(); break;
+      case 'transfer-view-last': viewLastTransferAudit(); break;
+      case 'transfer-done': closeSheet(); render(); haptic(); break;
       case 'tab': setTab(el.dataset.tab); break;
       case 'filter':
         if (['all', 'unclassified', 'pending'].indexOf(el.dataset.filter) < 0) return;

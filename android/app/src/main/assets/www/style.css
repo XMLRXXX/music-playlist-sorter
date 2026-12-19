@@ -1560,6 +1560,30 @@ html[data-theme="dark"] .help-step-no { color: #06121F; }
 .transfer-result-tag.warn { background: var(--red-soft); color: var(--red); }
 .transfer-result-meta { margin-top: 5px; font-size: 12px; line-height: 1.55; color: var(--text-2); }
 .transfer-result-unmatched { margin-top: 5px; font-size: 11.5px; line-height: 1.55; color: var(--text-3); word-break: break-word; }
+.transfer-last-audit { display: flex; align-items: center; gap: 10px; width: 100%; margin-top: 10px; padding: 11px 12px; border-radius: 14px; text-align: left; color: var(--text); background: var(--brand-soft); border: 1px solid var(--border); }
+.transfer-last-main { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 2px; }
+.transfer-last-title { font-size: 12.5px; font-weight: 700; line-height: 1.4; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.transfer-last-sub { font-size: 11.5px; color: var(--text-2); line-height: 1.4; }
+.transfer-last-audit > svg { flex: none; width: 16px; height: 16px; color: var(--text-3); }
+.transfer-ready-card { padding: 12px 13px; border-radius: 15px; background: var(--surface-2); }
+.transfer-link-label { margin-top: 10px; font-size: 11px; font-weight: 700; color: var(--text-3); letter-spacing: 0.02em; }
+.transfer-link-box { margin-top: 6px; padding: 9px 10px; border-radius: 11px; background: var(--surface); border: 1px solid var(--border); color: var(--text); font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 11px; line-height: 1.55; word-break: break-all; user-select: text; -webkit-user-select: text; }
+.transfer-link-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 9px; }
+.transfer-link-actions .btn { flex: 1; min-width: 116px; }
+.transfer-guide { margin-top: 12px; }
+.transfer-second-btn { margin-top: 8px; }
+.transfer-abandon { display: block; margin: 12px auto 2px; padding: 7px 12px; border: none; border-radius: 10px; background: transparent; color: var(--text-3); font-size: 11.5px; font-weight: 600; }
+.transfer-abandon:active { color: var(--red); background: var(--red-soft); }
+.transfer-missing-card { margin-top: 12px; padding: 12px 13px; border-radius: 15px; background: var(--surface-2); }
+.transfer-missing-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
+.transfer-missing-sub { margin-top: 3px; font-size: 11.5px; line-height: 1.45; color: var(--text-2); }
+.transfer-missing-list { display: flex; flex-direction: column; gap: 6px; margin-top: 10px; }
+.transfer-missing-row { display: flex; align-items: flex-start; gap: 9px; padding: 8px 9px; border-radius: 11px; background: var(--surface); border: 1px solid var(--border); }
+.transfer-missing-no { flex: none; min-width: 21px; padding-top: 1px; font-size: 10.5px; font-weight: 700; color: var(--text-3); font-variant-numeric: tabular-nums; }
+.transfer-missing-main { min-width: 0; flex: 1; }
+.transfer-missing-title { font-size: 13px; font-weight: 650; line-height: 1.4; color: var(--text); word-break: break-word; }
+.transfer-missing-artist { margin-top: 2px; font-size: 11.5px; line-height: 1.4; color: var(--text-2); word-break: break-word; }
+.transfer-success { margin-top: 12px; padding: 14px 13px; border-radius: 15px; background: var(--brand-soft); color: var(--brand); font-size: 12.5px; font-weight: 650; line-height: 1.55; text-align: center; }
 .help-tip {
   margin-top: 10px; padding: 9px 11px; border-radius: 13px;
   font-size: 11.5px; color: var(--text-2); line-height: 1.55;
