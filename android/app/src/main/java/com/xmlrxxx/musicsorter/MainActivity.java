@@ -128,6 +128,8 @@ public class MainActivity extends Activity {
     private volatile boolean neteaseWriteCancelled = false;
     private volatile boolean neteaseActionRunning = false;
     private volatile boolean neteaseActionCancelled = false;
+    private volatile boolean transferRunning = false;
+    private volatile boolean transferCancelled = false;
     private WebView likeWebView;
     private boolean likeWebStarted = false;
     private Runnable likeWebTimeout;
@@ -997,6 +999,31 @@ public class MainActivity extends Activity {
         });
     }
 
+    private void runTransfer(final String payloadJson) {
+        JSONObject result = new JSONObject();
+        try {
+            JSONObject req = new JSONObject(payloadJson == null ? "{}" : payloadJson);
+            if (qqClient == null || neteaseClient == null) throw new Exception("客户端尚未就绪");
+            PlaylistTransfer transfer = new PlaylistTransfer(qqClient, neteaseClient);
+            result = transfer.run(req,
+                    msg -> {
+                        if (!transferCancelled && transferRunning) {
+                            callJs("window.__onTransferProgress && window.__onTransferProgress(" + JSONObject.quote(msg == null ? "" : msg) + ")");
+                        }
+                    },
+                    () -> transferCancelled);
+        } catch (Exception e) {
+            try {
+                result = new JSONObject();
+                result.put("ok", false);
+                result.put("message", e.getMessage() == null ? "跨平台导入失败" : e.getMessage());
+            } catch (Exception ignored) {}
+        } finally {
+            transferRunning = false;
+        }
+        callJs("window.__onTransferResult && window.__onTransferResult(" + JSONObject.quote(result.toString()) + ")");
+    }
+
     private void runNeteaseWrite(final String planJson) {
         JSONObject result = new JSONObject();
         try {
@@ -1761,6 +1788,26 @@ public class MainActivity extends Activity {
             neteaseTaskRunning = true;
             neteaseCancelled = false;
             new Thread(() -> runNeteaseSync(), "MusicSorter-netease-sync").start();
+        }
+
+        @JavascriptInterface
+        public void transferPlaylists(final String payloadJson) {
+            if (transferRunning || qqActionRunning || qqWriteRunning || qqTaskRunning
+                    || neteaseActionRunning || neteaseWriteRunning || neteaseTaskRunning) return;
+            transferRunning = true;
+            transferCancelled = false;
+            new Thread(() -> runTransfer(payloadJson), "MusicSorter-transfer").start();
+        }
+
+        @JavascriptInterface
+        public void cancelTransfer() {
+            transferCancelled = true;
+            qqActionCancelled = true;
+            qqWriteCancelled = true;
+            qqCancelled = true;
+            neteaseActionCancelled = true;
+            neteaseWriteCancelled = true;
+            neteaseCancelled = true;
         }
 
         @JavascriptInterface

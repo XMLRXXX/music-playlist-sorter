@@ -1636,6 +1636,25 @@ public class QqClient {
         throw new QqException(errMsg.isEmpty() ? "读取歌单失败" : errMsg);
     }
 
+    /** 跨平台歌单搬家：读取源歌单完整曲目。 */
+    public JSONObject fetchPlaylistForTransfer(String playlistId, String songlistId, Progress progress, CancelCheck cancel) throws QqException {
+        JSONObject cred = requireCredential();
+        try {
+            return fetchPlaylistApi(playlistId, songlistId, progress, cancel, cred);
+        } catch (QqException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new QqException("读取 QQ 音乐歌单失败：" + (e.getMessage() == null ? "未知错误" : e.getMessage()));
+        }
+    }
+
+    /** 跨平台歌单搬家：把 sourceRow 的 title/artist 匹配成 QQ 音乐可写入歌曲。 */
+    public JSONObject matchSongForTransfer(JSONObject sourceRow, CancelCheck cancel) throws QqException {
+        JSONObject cred = requireCredential();
+        checkCancel(cancel);
+        return resolvePlaceholderCandidate(sourceRow, cred, cancel);
+    }
+
     private JSONObject fetchPlaylistApi(String playlistId, String songlistId, Progress progress, CancelCheck cancel, JSONObject cred) throws Exception {
         JSONObject detail = fetchPlaylistDetail(playlistId, songlistId, "", progress, cancel, cred,
                 "正在读取歌单" + (playlistId == null ? "" : " " + ("201".equals(playlistId) ? "「我喜欢的音乐」" : playlistId)));

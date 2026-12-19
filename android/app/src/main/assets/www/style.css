@@ -448,10 +448,6 @@ html[data-theme="dark"] .segmented.compact button.active { background: #5A5A5E; 
 .switch[aria-checked="true"] { background: var(--brand); }
 .switch[aria-checked="true"]::after { transform: translateX(19px); }
 .switch[aria-disabled="true"] { opacity: 0.42; }
-.palette-row { display: flex; align-items: center; gap: 11px; padding: 14px 15px; position: relative; }
-.palette-row::before { content: ""; position: absolute; top: 0; left: 15px; right: 15px; height: 1px; background: var(--border); }
-.swatches { display: flex; gap: 8px; margin-left: auto; }
-.swatch { width: 22px; height: 22px; border-radius: 50%; box-shadow: inset 0 0 0 1px rgba(0,0,0,0.06); }
 .about-card { padding: 16px; }
 .about-head { display: flex; align-items: center; gap: 12px; }
 .about-icon { width: 54px; height: 54px; border-radius: 16px; box-shadow: var(--shadow-sm); }
@@ -1324,9 +1320,25 @@ html[data-theme="dark"] .wizard-template:nth-child(4) .wz-tpl-icon { color: #66D
 .wz-scroll-box { position: relative; overflow: hidden; }
 .wz-step-scroll { overflow-y: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; scrollbar-width: none; padding-right: 18px; }
 .wz-step-scroll::-webkit-scrollbar { display: none; }
-.wz-step-scrollbar { display: none; position: absolute; right: 5px; top: 12px; bottom: 12px; width: 6px; border-radius: 99px; background: rgba(128, 136, 152, 0.12); pointer-events: none; }
-html[data-theme="dark"] .wz-step-scrollbar { background: rgba(255, 255, 255, 0.08); }
-.wz-step-scrollbar span { display: block; width: 4px; margin-left: 1px; height: 32px; border-radius: 99px; background: var(--text-3); opacity: 0.55; will-change: transform; }
+.wz-step-scrollbar {
+  --wz-track-right: 5px;
+  display: none; position: absolute; right: 0; top: 12px; bottom: 12px; width: 22px;
+  background: transparent; pointer-events: auto; touch-action: none; z-index: 2;
+  -webkit-user-select: none; user-select: none;
+}
+.wz-step-scrollbar::before {
+  content: ""; position: absolute; top: 0; bottom: 0; right: var(--wz-track-right);
+  width: 6px; border-radius: 99px; background: rgba(128, 136, 152, 0.12); pointer-events: none;
+}
+html[data-theme="dark"] .wz-step-scrollbar::before { background: rgba(255, 255, 255, 0.08); }
+.wz-step-scrollbar span {
+  position: relative; z-index: 1;
+  display: block; width: 4px; margin-left: auto; margin-right: calc(var(--wz-track-right) + 1px);
+  height: 32px; border-radius: 99px; background: var(--text-3); opacity: 0.55;
+  pointer-events: none; will-change: transform;
+  transition: width 0.12s ease, margin-right 0.12s ease, opacity 0.12s ease;
+}
+.wz-step-scrollbar.dragging span { width: 5px; margin-right: calc(var(--wz-track-right) + 0.5px); opacity: 0.82; }
 .wz-song-box { border-radius: 19px; }
 .wz-song-scroll { max-height: min(360px, 46vh); padding: 4px 18px 4px 0; }
 .wz-song-box .wz-song-row { padding-right: 12px; }
@@ -1337,7 +1349,7 @@ html[data-theme="dark"] .wz-step-scrollbar { background: rgba(255, 255, 255, 0.0
 /* v0.4.9：第 4/5 步滚动区与第 3 步统一的卡片外壳（圆角/描边/阴影） */
 .wz-scheme-box, .wz-preview-box { background: var(--surface); border: 1px solid var(--border); border-radius: 19px; box-shadow: var(--shadow-sm); }
 html[data-theme="dark"] .wz-scheme-box, html[data-theme="dark"] .wz-preview-box { border-color: rgba(255, 255, 255, 0.14); }
-.wz-scheme-box .wz-step-scrollbar, .wz-preview-box .wz-step-scrollbar { right: 6px; top: 14px; bottom: 14px; }
+.wz-scheme-box .wz-step-scrollbar, .wz-preview-box .wz-step-scrollbar { --wz-track-right: 6px; right: 0; top: 14px; bottom: 14px; }
 .wz-scheme-scroll > *:last-child, .wz-preview-scroll > *:last-child { margin-bottom: 2px; }
 .wz-preview-scroll .preview-cards { margin-top: 0; }
 
@@ -1519,6 +1531,35 @@ body.ime-open .login-phone-sheet .login-web-link { margin-top: 2px; padding: 5px
 html[data-theme="dark"] .help-step-no { color: #06121F; }
 .help-step-title { font-size: 13px; font-weight: 700; line-height: 1.35; }
 .help-step-text { margin-top: 2px; font-size: 11.5px; color: var(--text-2); line-height: 1.55; }
+.transfer-note { padding: 11px 12px; border-radius: 14px; background: var(--surface-2); color: var(--text-2); font-size: 12px; line-height: 1.6; }
+.transfer-note strong { color: var(--text); font-weight: 700; }
+.transfer-warn { margin-top: 10px; padding: 11px 12px; border-radius: 14px; background: var(--red-soft); color: var(--red); font-size: 12px; line-height: 1.55; }
+.transfer-dir { display: flex; gap: 8px; margin: 12px 0; }
+.transfer-dir-btn { flex: 1; min-width: 0; padding: 11px 8px; border-radius: 14px; font-size: 12.5px; font-weight: 700; line-height: 1.4; text-align: center; color: var(--text-2); background: var(--surface-2); border: 1.5px solid transparent; transition: transform 0.14s ease, border-color 0.16s ease, color 0.16s ease, background-color 0.16s ease; }
+.transfer-dir-btn.active { color: var(--brand); border-color: var(--brand); background: var(--brand-soft); }
+.transfer-dir-btn:active { transform: scale(0.97); }
+.transfer-list-head { display: flex; align-items: center; justify-content: space-between; margin: 4px 2px 8px; font-size: 12px; color: var(--text-2); }
+.transfer-pick-all { padding: 5px 9px; border-radius: 9px; font-size: 12px; font-weight: 650; color: var(--brand); background: var(--brand-soft); }
+.transfer-list { display: flex; flex-direction: column; gap: 8px; }
+.transfer-item { display: flex; align-items: center; gap: 10px; width: 100%; padding: 11px 12px; border-radius: 14px; text-align: left; background: var(--surface-2); color: var(--text); }
+.transfer-item .check { flex: none; }
+.transfer-item-main { min-width: 0; flex: 1; }
+.transfer-item-name { font-size: 14px; font-weight: 650; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.transfer-item-sub { margin-top: 2px; font-size: 11.5px; color: var(--text-2); }
+.transfer-empty { padding: 18px 12px; text-align: center; font-size: 12.5px; line-height: 1.6; color: var(--text-2); }
+.transfer-progress { display: flex; flex-direction: column; align-items: center; text-align: center; gap: 8px; padding: 22px 6px 8px; }
+.transfer-progress-title { font-size: 17px; font-weight: 750; }
+.transfer-progress-text { min-height: 38px; font-size: 12.5px; line-height: 1.55; color: var(--text-2); word-break: break-word; }
+.transfer-result-summary { padding: 12px 13px; border-radius: 14px; background: var(--surface-2); font-size: 12.5px; line-height: 1.6; color: var(--text-2); }
+.transfer-result-summary strong { color: var(--text); }
+.transfer-result-list { display: flex; flex-direction: column; gap: 9px; margin-top: 10px; }
+.transfer-result-card { padding: 12px 13px; border-radius: 14px; background: var(--surface-2); }
+.transfer-result-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.transfer-result-name { min-width: 0; font-size: 14px; font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.transfer-result-tag { flex: none; padding: 3px 8px; border-radius: 999px; font-size: 11px; font-weight: 650; background: var(--brand-soft); color: var(--brand); }
+.transfer-result-tag.warn { background: var(--red-soft); color: var(--red); }
+.transfer-result-meta { margin-top: 5px; font-size: 12px; line-height: 1.55; color: var(--text-2); }
+.transfer-result-unmatched { margin-top: 5px; font-size: 11.5px; line-height: 1.55; color: var(--text-3); word-break: break-word; }
 .help-tip {
   margin-top: 10px; padding: 9px 11px; border-radius: 13px;
   font-size: 11.5px; color: var(--text-2); line-height: 1.55;
@@ -2309,23 +2350,28 @@ html[data-theme="dark"] .fp-lyric-row.active { text-shadow: 0 0 24px hsla(var(--
   background: var(--brand-soft); padding: 3px 7px; border-radius: 999px; white-space: nowrap;
 }
 
-/* ── v0.5.10：喜欢页（全部歌曲）页面级细滚动条 ─────── */
+/* ── 曲库 · 喜欢页列表右侧滚动条：贴合歌曲卡片右缘，可手动拖动 ── */
 .page-scrollbar {
   position: fixed; z-index: 58;
-  right: 2px;
-  top: calc(var(--safe-top) + 72px);
-  bottom: calc(var(--safe-bottom) + 88px);
-  width: 4px; pointer-events: none;
+  right: 16px; top: 0; height: 0;
+  width: 16px; pointer-events: none;
+  touch-action: none;
+  -webkit-user-select: none; user-select: none;
   opacity: 0; transition: opacity 0.18s ease;
 }
-body.has-player .page-scrollbar { bottom: calc(var(--safe-bottom) + 164px); }
-.page-scrollbar.show { opacity: 1; }
+.page-scrollbar.show { opacity: 1; pointer-events: auto; }
 .page-scrollbar-thumb {
-  display: block; width: 100%; height: 40px; border-radius: 999px;
+  display: block; width: 4px; height: 40px;
+  margin-left: auto; margin-right: 3px;
+  border-radius: 999px;
   background: rgba(118, 128, 148, 0.52);
+  pointer-events: none;
   will-change: transform;
+  transition: width 0.12s ease, margin-right 0.12s ease, background-color 0.12s ease;
 }
+.page-scrollbar.dragging .page-scrollbar-thumb { width: 5px; margin-right: 2.5px; background: rgba(86, 104, 140, 0.72); }
 html[data-theme="dark"] .page-scrollbar-thumb { background: rgba(235, 240, 255, 0.30); }
+html[data-theme="dark"] .page-scrollbar.dragging .page-scrollbar-thumb { background: rgba(235, 240, 255, 0.52); }
 
 /* ── v0.5.11：点歌直接播放 / 右侧加入播放列表与多选点点 / 迷你播放栏 ── */
 .song-row + .song-row::before { left: 14px; }

@@ -50,9 +50,9 @@ class PrimaryButtonGlossTests(unittest.TestCase):
         self.assertNotIn("btn-primary-gloss", self.css)
 
     def test_version_bumped(self):
-        self.assertIn('android:versionCode="47"', self.manifest)
-        self.assertIn('android:versionName="0.5.22"', self.manifest)
-        self.assertIn("const APP_VERSION = '0.5.22';", self.js)
+        # 0.5.22 起版本号继续递增；此处只确认不早于 0.5.22 的那次主按钮修复基线
+        self.assertRegex(self.manifest, r'android:versionCode="(4[7-9]|[5-9]\d+)"')
+        self.assertNotIn("const APP_VERSION = '0.5.21';", self.js)
 
     def test_js_syntax(self):
         node = shutil.which("node")

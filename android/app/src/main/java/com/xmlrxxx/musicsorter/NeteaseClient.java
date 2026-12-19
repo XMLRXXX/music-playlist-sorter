@@ -2028,6 +2028,56 @@ public class NeteaseClient {
         return "standard";
     }
 
+    /** 跨平台歌单搬家：在网易云搜索歌曲，返回候选（songId/title/artist/album/year）。 */
+    public JSONArray searchSongsForTransfer(String query, int limit, CancelCheck cancel) throws NeteaseException {
+        if (!hasSession()) throw new NeteaseException("还没有登录网易云音乐，请先登录");
+        checkRiskCooldown();
+        if (cancel != null && cancel.isCancelled()) throw new CancelledException();
+        String q = query == null ? "" : query.trim();
+        JSONArray out = new JSONArray();
+        if (q.isEmpty()) return out;
+        try {
+            int n = Math.max(1, Math.min(limit <= 0 ? 5 : limit, 10));
+            JSONObject params = new JSONObject();
+            params.put("s", q);
+            params.put("type", 1);
+            params.put("limit", n);
+            params.put("offset", 0);
+            params.put("total", true);
+            JSONObject data = post("/api/cloudsearch/pc", params);
+            int code = data.optInt("code", 0);
+            if (code != 200) {
+                JSONObject p2 = new JSONObject();
+                p2.put("s", q);
+                p2.put("type", 1);
+                p2.put("limit", n);
+                p2.put("offset", 0);
+                data = post("/api/search/get", p2);
+                code = data.optInt("code", 0);
+            }
+            if (code != 200) {
+                String msg = str(data, "message");
+                if (msg.isEmpty()) msg = str(data, "msg");
+                throw new NeteaseException((msg.isEmpty() ? "网易云搜索失败" : msg) + "（code=" + code + "）");
+            }
+            JSONObject result = data.optJSONObject("result");
+            JSONArray songs = result == null ? null : result.optJSONArray("songs");
+            if (songs != null) {
+                for (int i = 0; i < songs.length(); i++) {
+                    JSONObject sg = songs.optJSONObject(i);
+                    if (sg == null) continue;
+                    JSONObject row = songRow(sg);
+                    if (!str(row, "songId").isEmpty()) out.put(row);
+                }
+            }
+            return out;
+        } catch (NeteaseException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new NeteaseException("网易云搜索失败：" + (e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage()));
+        }
+    }
+
     /** 通用操作入口：由 MainActivity.neteaseAction 调用。 */
     public JSONObject executeAction(JSONObject req, Progress progress, CancelCheck cancel) throws NeteaseException, JSONException {
         String action = str(req, "action");

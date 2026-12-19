@@ -2,7 +2,7 @@
 (function () {
   'use strict';
 
-  const APP_VERSION = '0.5.22';
+  const APP_VERSION = '0.5.23';
   const STORAGE_KEY = 'musicsorter_android_v1';
   const AUTO_CLASSIFY_VERSION = 8;
   const UNCLS_BIG = '其他 / 未分类';
@@ -1467,8 +1467,8 @@
   const LIKES_VIRTUAL_BUFFER = 6;
   let likesV = { rows: [], start: -1, end: -1, raf: 0 };
   function likesListCardHtml(rows) {
-    if (rows.length < LIKES_VIRTUAL_MIN) return '<div class="list-card">' + rows.map(songRowHtml).join('') + '</div>';
-    return '<div class="list-card likes-vlist" id="likes-vlist" style="height:' + (rows.length * LIKES_VIRTUAL_ROW_H + 2) + 'px">' +
+    if (rows.length < LIKES_VIRTUAL_MIN) return '<div class="list-card likes-list-card">' + rows.map(songRowHtml).join('') + '</div>';
+    return '<div class="list-card likes-list-card likes-vlist" id="likes-vlist" style="height:' + (rows.length * LIKES_VIRTUAL_ROW_H + 2) + 'px">' +
       '<div class="likes-vlist-inner" id="likes-vlist-inner" style="transform:translateY(0px)"></div>' +
     '</div>';
   }
@@ -1507,24 +1507,65 @@
       refreshLikesVirtual();
     });
   }
-  // v0.5.10：喜欢页（全部歌曲）无框页面滚动条，滑块位置实时跟随页面滚动
-  const pageScrollV = { raf: 0 };
+  // 曲库 · 喜欢页列表右侧滚动条：贴合歌曲卡片右缘，支持点击轨道与拖动滑块
+  const pageScrollV = { raf: 0, drag: null };
+  function scrollbarBottomLimit() {
+    const vh = window.innerHeight || document.documentElement.clientHeight || 800;
+    let limit = vh - 10;
+    const sels = ['#nav', '.player-bar', '.floating-bar', '#selection-bar', '#join-cta'];
+    for (let i = 0; i < sels.length; i++) {
+      const el = qs(sels[i]);
+      if (!el) continue;
+      const r = el.getBoundingClientRect();
+      if (r.width > 0 && r.height > 0 && r.top > 0 && r.top < limit && r.bottom > 0) limit = r.top - 8;
+    }
+    return limit;
+  }
+  function pageScrollbarMetrics() {
+    const bar = qs('#page-scrollbar');
+    const thumb = qs('#page-scrollbar-thumb');
+    const card = qs('.likes-list-card');
+    if (!bar || !thumb || !card) return null;
+    const doc = document.documentElement;
+    const scrollH = Math.max(doc.scrollHeight, document.body.scrollHeight);
+    const vh = window.innerHeight || doc.clientHeight || 800;
+    const vw = window.innerWidth || doc.clientWidth || 800;
+    const maxScroll = scrollH - vh;
+    const rect = card.getBoundingClientRect();
+    const scrim = qs('.status-scrim');
+    const scrimH = scrim ? scrim.getBoundingClientRect().height : 0;
+    const top = Math.max(rect.top + 6, scrimH + 8);
+    const bottom = Math.min(rect.bottom - 6, scrollbarBottomLimit());
+    const trackH = bottom - top;
+    if (maxScroll <= 4 || trackH < 40) return null;
+    const thumbH = Math.max(34, Math.min(trackH, trackH * vh / scrollH));
+    const right = Math.max(4, vw - rect.right + 1);
+    return { bar: bar, thumb: thumb, top: top, trackH: trackH, thumbH: thumbH, maxScroll: maxScroll, right: right };
+  }
+  function setPageThumb(thumb, trackH, thumbH, maxScroll, scrollY) {
+    const maxY = Math.max(0, trackH - thumbH);
+    const ratio = maxScroll > 0 ? Math.max(0, Math.min(1, scrollY / maxScroll)) : 0;
+    thumb.style.height = thumbH.toFixed(1) + 'px';
+    thumb.style.transform = 'translateY(' + (ratio * maxY).toFixed(1) + 'px)';
+  }
   function updatePageScrollbar() {
     const bar = qs('#page-scrollbar');
     const thumb = qs('#page-scrollbar-thumb');
     if (!bar || !thumb) return;
+    if (pageScrollV.drag) {
+      const d = pageScrollV.drag;
+      setPageThumb(thumb, d.trackH, d.thumbH, d.maxScroll, window.scrollY || window.pageYOffset || document.documentElement.scrollTop || 0);
+      bar.classList.add('show');
+      return;
+    }
     if (ui.tab !== 'likes') { bar.classList.remove('show'); return; }
-    const doc = document.documentElement;
-    const scrollH = Math.max(doc.scrollHeight, document.body.scrollHeight);
-    const vh = window.innerHeight || 800;
-    const maxScroll = scrollH - vh;
-    const trackH = bar.clientHeight;
-    if (maxScroll <= 4 || trackH <= 0) { bar.classList.remove('show'); return; }
-    const thumbH = Math.max(34, Math.min(trackH, trackH * (vh / scrollH)));
-    const y = (window.scrollY || window.pageYOffset || doc.scrollTop || 0) / maxScroll * (trackH - thumbH);
-    thumb.style.height = thumbH.toFixed(1) + 'px';
-    thumb.style.transform = 'translateY(' + Math.max(0, Math.min(trackH - thumbH, y)).toFixed(1) + 'px)';
+    const m = pageScrollbarMetrics();
+    if (!m) { bar.classList.remove('show'); return; }
+    bar.style.top = m.top.toFixed(1) + 'px';
+    bar.style.height = m.trackH.toFixed(1) + 'px';
+    bar.style.right = m.right.toFixed(1) + 'px';
     bar.classList.add('show');
+    setPageThumb(thumb, m.trackH, m.thumbH, m.maxScroll, window.scrollY || window.pageYOffset || document.documentElement.scrollTop || 0);
   }
   function schedulePageScrollbar() {
     if (pageScrollV.raf) return;
@@ -1532,6 +1573,54 @@
       pageScrollV.raf = 0;
       updatePageScrollbar();
     });
+  }
+  function startPageScrollDrag(e) {
+    if (e.button != null && e.button !== 0) return;
+    if (ui.tab !== 'likes') return;
+    const m = pageScrollbarMetrics();
+    if (!m) return;
+    e.preventDefault();
+    const y0 = window.scrollY || window.pageYOffset || document.documentElement.scrollTop || 0;
+    const maxY = Math.max(0, m.trackH - m.thumbH);
+    const ratio = m.maxScroll > 0 ? Math.max(0, Math.min(1, y0 / m.maxScroll)) : 0;
+    const thumbTop = m.top + ratio * maxY;
+    const onThumb = e.clientY >= thumbTop - 6 && e.clientY <= thumbTop + m.thumbH + 6;
+    const grab = onThumb ? Math.max(0, Math.min(m.thumbH, e.clientY - thumbTop)) : m.thumbH / 2;
+    pageScrollV.drag = {
+      pointerId: e.pointerId, bar: m.bar, thumb: m.thumb,
+      top: m.top, trackH: m.trackH, thumbH: m.thumbH, maxScroll: m.maxScroll,
+      grab: grab
+    };
+    m.bar.style.top = m.top.toFixed(1) + 'px';
+    m.bar.style.height = m.trackH.toFixed(1) + 'px';
+    m.bar.style.right = m.right.toFixed(1) + 'px';
+    m.bar.classList.add('show');
+    m.bar.classList.add('dragging');
+    try { m.bar.setPointerCapture(e.pointerId); } catch (err) {}
+    if (!onThumb) dragPageScrollToClientY(e.clientY);
+  }
+  function dragPageScrollToClientY(clientY) {
+    const d = pageScrollV.drag;
+    if (!d) return;
+    const maxY = Math.max(1, d.trackH - d.thumbH);
+    const y = Math.max(0, Math.min(maxY, clientY - d.top - d.grab));
+    const target = (y / maxY) * d.maxScroll;
+    window.scrollTo(0, target);
+    setPageThumb(d.thumb, d.trackH, d.thumbH, d.maxScroll, target);
+  }
+  function movePageScrollDrag(e) {
+    const d = pageScrollV.drag;
+    if (!d || e.pointerId !== d.pointerId) return;
+    e.preventDefault();
+    dragPageScrollToClientY(e.clientY);
+  }
+  function endPageScrollDrag(e) {
+    const d = pageScrollV.drag;
+    if (!d || (e && e.pointerId !== d.pointerId)) return;
+    try { d.bar.releasePointerCapture(d.pointerId); } catch (err) {}
+    pageScrollV.drag = null;
+    d.bar.classList.remove('dragging');
+    updatePageScrollbar();
   }
   function likesResultsHtml() {
     const rows = filteredLikes();
@@ -4911,11 +5000,11 @@
           }).join('') + '</div>' +
         '</div>' +
         '<div class="switch-row"><div class="setting-main"><div class="setting-title">跟随壁纸取色</div>' + (dynSupported ? '' : '<div class="setting-sub">需 Android 12</div>') + '</div><button type="button" class="switch" role="switch" aria-checked="' + (state.dynamicColor && dynSupported ? 'true' : 'false') + '" aria-disabled="' + (dynSupported ? 'false' : 'true') + '" aria-label="跟随壁纸取色" data-action="toggle-dynamic"></button></div>' +
-        '<div class="palette-row"><div class="setting-main"><div class="setting-title">品牌调色板</div></div><div class="swatches"><span class="swatch" style="background:#0A84FF"></span><span class="swatch" style="background:#34C759"></span><span class="swatch" style="background:#FF9F0A"></span><span class="swatch" style="background:#FF3B30"></span><span class="swatch" style="background:#AF52DE"></span></div></div>' +
       '</div>' +
 
       '<div class="section-label">数据</div>' +
       '<div class="settings-card">' +
+        '<button class="setting-row" type="button" data-action="open-transfer"><span class="setting-icon purple">' + icon('shuffle') + '</span><span class="setting-main"><span class="setting-title">跨平台歌单搬家</span><span class="setting-sub">QQ 音乐 ↔ 网易云音乐</span></span>' + icon('chevron-right') + '</button>' +
         '<button class="setting-row" type="button" data-action="import-data"><span class="setting-icon">' + icon('upload') + '</span><span class="setting-main"><span class="setting-title">导入桌面端数据</span><span class="setting-sub">备份或分类 CSV</span></span>' + icon('chevron-right') + '</button>' +
         '<button class="setting-row" type="button" data-action="export-data"><span class="setting-icon green">' + icon('download') + '</span><span class="setting-main"><span class="setting-title">导出当前数据</span><span class="setting-sub">.msync.json 备份</span></span>' + icon('chevron-right') + '</button>' +
         '<button class="setting-row" type="button" data-action="export-desktop-csv"><span class="setting-icon green">' + icon('download') + '</span><span class="setting-main"><span class="setting-title">导出桌面端 CSV</span><span class="setting-sub">桌面端可直接导入</span></span>' + icon('chevron-right') + '</button>' +
@@ -6525,6 +6614,60 @@
       thumb.style.transform = 'translateY(' + top + 'px)';
     });
   }
+  const wizardScrollDrag = { active: null };
+  function startWizardScrollDrag(bar, e) {
+    if (e.button != null && e.button !== 0) return;
+    const boxEl = bar.closest('.wz-scroll-box');
+    const scroller = boxEl ? boxEl.querySelector('.wz-step-scroll') : null;
+    const thumb = bar.querySelector('span');
+    if (!scroller || !thumb) return;
+    const sh = scroller.scrollHeight;
+    const ch = scroller.clientHeight;
+    const maxScroll = sh - ch;
+    const trackH = bar.clientHeight;
+    const pad = 2;
+    const usable = Math.max(0, trackH - pad * 2);
+    if (maxScroll <= 1 || trackH <= 0 || usable <= 0) return;
+    const thumbH = Math.min(usable, Math.max(28, Math.round(usable * ch / sh)));
+    const maxY = Math.max(0, usable - thumbH);
+    const ratio = Math.max(0, Math.min(1, scroller.scrollTop / maxScroll));
+    const barTop = bar.getBoundingClientRect().top;
+    const thumbTop = pad + ratio * maxY;
+    const onThumb = e.clientY >= barTop + thumbTop - 6 && e.clientY <= barTop + thumbTop + thumbH + 6;
+    const grab = onThumb ? Math.max(0, Math.min(thumbH, e.clientY - (barTop + thumbTop))) : thumbH / 2;
+    e.preventDefault();
+    wizardScrollDrag.active = {
+      pointerId: e.pointerId, bar: bar, thumb: thumb, scroller: scroller,
+      pad: pad, usable: usable, thumbH: thumbH, maxY: maxY, maxScroll: maxScroll, grab: grab
+    };
+    bar.classList.add('dragging');
+    try { bar.setPointerCapture(e.pointerId); } catch (err) {}
+    if (!onThumb) dragWizardScrollToClientY(e.clientY);
+  }
+  function dragWizardScrollToClientY(clientY) {
+    const d = wizardScrollDrag.active;
+    if (!d) return;
+    const barTop = d.bar.getBoundingClientRect().top;
+    const y = Math.max(0, Math.min(d.maxY, clientY - barTop - d.pad - d.grab));
+    const target = d.maxY > 0 ? (y / d.maxY) * d.maxScroll : 0;
+    d.scroller.scrollTop = target;
+    d.thumb.style.height = d.thumbH + 'px';
+    d.thumb.style.transform = 'translateY(' + (d.pad + y).toFixed(1) + 'px)';
+  }
+  function moveWizardScrollDrag(e) {
+    const d = wizardScrollDrag.active;
+    if (!d || e.pointerId !== d.pointerId) return;
+    e.preventDefault();
+    dragWizardScrollToClientY(e.clientY);
+  }
+  function endWizardScrollDrag(e) {
+    const d = wizardScrollDrag.active;
+    if (!d || (e && e.pointerId !== d.pointerId)) return;
+    try { d.bar.releasePointerCapture(d.pointerId); } catch (err) {}
+    wizardScrollDrag.active = null;
+    d.bar.classList.remove('dragging');
+    updateWizardScrollbar();
+  }
   function schemeDetailText(ev) {
     if (ev.status === 'ready') {
       const bits = ['将新增 ' + ev.willAddRows.length + ' 首'];
@@ -6963,6 +7106,188 @@
       cancelText: '取消'
     }, function () { startNeteaseWrite(plan, { kind: 'wizard-fix', plan: plan }); });
   }
+
+  // ── 跨平台歌单搬家（QQ 音乐 ↔ 网易云音乐） ───────────────
+  function transferPlaylistsFor(platform) {
+    const active = state.activePlatform === 'qq' ? 'qq' : 'netease';
+    let raw;
+    if (platform === active) {
+      raw = state.playlists || [];
+    } else {
+      const key = profileKey(platform, accountIdOf(platform));
+      const slice = state.profiles && state.profiles[key];
+      raw = slice && Array.isArray(slice.playlists) ? slice.playlists : [];
+    }
+    return raw.filter(function (pl) {
+      if (!pl || pl.id == null) return false;
+      if (pl.specialType === 5 || String(pl.id) === '201' || pl.subscribed) return false;
+      return !!(pl.name && String(pl.name).trim());
+    }).map(function (pl) {
+      const cnt = Number(pl.count || (Array.isArray(pl.trackIds) && pl.trackIds.length) || (Array.isArray(pl.tracks) && pl.tracks.length) || 0);
+      return { id: String(pl.id), songlistId: pl.songlistId != null ? String(pl.songlistId) : '', name: String(pl.name), count: cnt };
+    });
+  }
+  function openTransferSheet() {
+    ui.sheet = 'transfer';
+    ui.transferFrom = state.activePlatform === 'qq' ? 'qq' : 'netease';
+    if (!platformMetaFor(ui.transferFrom).loggedIn && platformMetaFor(ui.transferFrom === 'qq' ? 'netease' : 'qq').loggedIn) {
+      ui.transferFrom = ui.transferFrom === 'qq' ? 'netease' : 'qq';
+    }
+    ui.transferBusy = false;
+    ui.transferStopping = false;
+    ui.transferProgress = '';
+    ui.transferResult = null;
+    ui.transferPick = new Set();
+    renderTransferSheet();
+    syncBodyLock();
+    haptic();
+  }
+  function renderTransferSheet() {
+    const root = qs('#sheet-root');
+    if (!root) return;
+    if (ui.transferBusy) {
+      root.innerHTML = '<div class="sheet-backdrop"></div><div class="sheet sheet-tall help-sheet" role="dialog" aria-modal="true" aria-label="正在导入歌单">' +
+        '<div class="sheet-handle"></div><div class="sheet-head"><div><div class="sheet-title">正在导入歌单</div><div class="sheet-sub">' + (ui.transferFrom === 'qq' ? 'QQ 音乐 → 网易云音乐' : '网易云音乐 → QQ 音乐') + '</div></div></div>' +
+        '<div class="sheet-scroll help-scroll"><div class="transfer-progress">' + spinnerHTML() +
+        '<div class="transfer-progress-title">正在搜索匹配并写入</div>' +
+        '<div class="transfer-progress-text" id="transfer-progress-text">' + esc(ui.transferProgress || '准备开始…') + '</div>' +
+        '</div><div class="transfer-note">导入过程会逐首在目标平台搜索匹配并新建同名歌单，耗时与歌曲数量有关。可以随时停止，已写入的歌曲会保留。</div></div>' +
+        '<div class="sheet-footer"><button class="btn btn-secondary btn-block" type="button" data-action="transfer-cancel" id="transfer-cancel-btn"' + (ui.transferStopping ? ' disabled' : '') + '>' + (ui.transferStopping ? '正在停止…' : '停止导入') + '</button></div></div>';
+      return;
+    }
+    if (ui.transferResult) {
+      const res = ui.transferResult;
+      const from = ui.transferFrom === 'qq' ? 'qq' : 'netease';
+      const dirLabel = from === 'qq' ? 'QQ 音乐 → 网易云音乐' : '网易云音乐 → QQ 音乐';
+      const title = res.cancelled ? '已停止导入' : (res.ok ? '导入完成' : (res.fatal ? '导入已中止' : '导入失败'));
+      let summary = '<div class="transfer-result-summary"><strong>' + esc(dirLabel) + '</strong><br>匹配 <strong>' + Number(res.totalMatched || 0) + '</strong> 首 · 已写入 <strong>' + Number(res.totalAdded || 0) + '</strong> 首';
+      if (Number(res.totalUnmatched || 0) > 0) summary += ' · 未匹配 ' + Number(res.totalUnmatched || 0) + ' 首';
+      if (res.message) summary += '<br>' + esc(String(res.message));
+      summary += '</div>';
+      const items = Array.isArray(res.results) ? res.results : [];
+      let cards = '';
+      if (items.length) {
+        cards = '<div class="transfer-result-list">' + items.map(function (it) {
+          const ok = !!it.ok;
+          const added = Number(it.added || 0);
+          const matched = Number(it.matched || 0);
+          const total = Number(it.total || 0);
+          const tag = ok ? '已写入' : (it.riskBlocked ? '风控中止' : (added > 0 ? '部分写入' : '未写入'));
+          let meta = '源歌单 ' + total + ' 首 · 匹配 ' + matched + ' 首';
+          if (added > 0) meta += ' · 已写入 ' + added + ' 首';
+          if (Number(it.writeFailed || 0) > 0) meta += ' · 写入失败 ' + Number(it.writeFailed) + ' 首';
+          if (Number(it.unmatchedCount || 0) > 0) meta += ' · 未匹配 ' + Number(it.unmatchedCount) + ' 首';
+          if (it.createdName) meta = '目标歌单「' + String(it.createdName) + '」 · ' + meta;
+          if (it.message) meta += ' · ' + String(it.message);
+          let unmatchedHtml = '';
+          const um = Array.isArray(it.unmatched) ? it.unmatched : [];
+          if (um.length) {
+            const names = um.slice(0, 10).map(function (u) { return String(u.title || '未知歌曲') + (u.artist ? ' - ' + String(u.artist) : ''); }).join('、');
+            unmatchedHtml = '<div class="transfer-result-unmatched">未匹配：' + esc(names) + (Number(it.unmatchedCount || 0) > 10 ? ' 等 ' + Number(it.unmatchedCount || 0) + ' 首' : '') + '</div>';
+          }
+          return '<div class="transfer-result-card"><div class="transfer-result-head"><div class="transfer-result-name">' + esc(String(it.name || '未命名歌单')) + '</div><span class="transfer-result-tag ' + (ok ? '' : 'warn') + '">' + tag + '</span></div><div class="transfer-result-meta">' + esc(meta) + '</div>' + unmatchedHtml + '</div>';
+        }).join('') + '</div>';
+      }
+      root.innerHTML = '<div class="sheet-backdrop"></div><div class="sheet sheet-tall help-sheet" role="dialog" aria-modal="true" aria-label="导入结果">' +
+        '<div class="sheet-handle"></div><div class="sheet-head"><div><div class="sheet-title">' + esc(title) + '</div><div class="sheet-sub">' + esc(dirLabel) + '</div></div><button class="sheet-close" type="button" data-action="transfer-done" aria-label="关闭">' + icon('x') + '</button></div>' +
+        '<div class="sheet-scroll help-scroll">' + summary + cards +
+        (res.ok && !res.cancelled ? '<div class="transfer-note" style="margin-top:12px">已新建到目标平台。切到目标平台后重新同步曲库，即可在歌单列表看到新歌单；目标平台原有歌单没有被修改。</div>' : '') +
+        '</div><div class="sheet-footer"><button class="btn btn-primary btn-block" type="button" data-action="transfer-done">完成</button></div></div>';
+      return;
+    }
+    const from = ui.transferFrom === 'qq' ? 'qq' : 'netease';
+    const to = from === 'qq' ? 'netease' : 'qq';
+    const fromName = from === 'qq' ? 'QQ 音乐' : '网易云音乐';
+    const toName = to === 'qq' ? 'QQ 音乐' : '网易云音乐';
+    const fromLogged = !!platformMetaFor(from).loggedIn;
+    const toLogged = !!platformMetaFor(to).loggedIn;
+    const list = transferPlaylistsFor(from);
+    const pick = ui.transferPick || new Set();
+    const picked = list.filter(function (p) { return pick.has(p.id); });
+    const allPicked = list.length > 0 && picked.length === list.length;
+    const bridgeOk = !!(bridge && typeof bridge.transferPlaylists === 'function');
+    const canStart = fromLogged && toLogged && picked.length > 0 && bridgeOk;
+    let missing = [];
+    if (!platformMetaFor('qq').loggedIn) missing.push('QQ 音乐');
+    if (!platformMetaFor('netease').loggedIn) missing.push('网易云音乐');
+    let body = '<div class="transfer-note">在目标平台<strong>新建同名歌单</strong>，逐首搜索匹配后追加写入；<strong>不会修改或删除</strong>源歌单，也不会动目标平台已有歌单。匹配不到的歌会自动跳过并列出。</div>' +
+      '<div class="transfer-dir">' +
+        '<button class="transfer-dir-btn ' + (from === 'qq' ? 'active' : '') + '" type="button" data-action="transfer-dir" data-from="qq">QQ 音乐 → 网易云音乐</button>' +
+        '<button class="transfer-dir-btn ' + (from === 'netease' ? 'active' : '') + '" type="button" data-action="transfer-dir" data-from="netease">网易云音乐 → QQ 音乐</button>' +
+      '</div>';
+    if (missing.length) body += '<div class="transfer-warn">需要先同时登录 QQ 音乐和网易云音乐，当前未登录：' + esc(missing.join('、')) + '。请回到「我的 → 音乐平台账号」登录后再来。</div>';
+    if (!bridgeOk) body += '<div class="transfer-warn">当前环境不支持跨平台歌单导入（仅 Android 版提供）。</div>';
+    if (!list.length) {
+      body += '<div class="transfer-empty">' + esc(fromName) + '账号还没有可导入的自建歌单。<br>请先切到 ' + esc(fromName) + ' 同步一次曲库，再回来导入。</div>';
+    } else {
+      body += '<div class="transfer-list-head"><span>选择源平台歌单（' + picked.length + '/' + list.length + '）</span><button class="transfer-pick-all" type="button" data-action="transfer-pick-all">' + (allPicked ? '取消全选' : '全选') + '</button></div>' +
+        '<div class="transfer-list">' + list.map(function (p) {
+          const on = pick.has(p.id);
+          return '<button class="transfer-item" type="button" data-action="transfer-pick" data-id="' + attr(p.id) + '"><span class="check" role="checkbox" aria-checked="' + (on ? 'true' : 'false') + '">' + icon('check') + '</span><span class="transfer-item-main"><span class="transfer-item-name">' + esc(p.name) + '</span><span class="transfer-item-sub">' + p.count + ' 首</span></span></button>';
+        }).join('') + '</div>';
+      if (list.length > 0) body += '<div class="transfer-note" style="margin-top:12px">目标平台：' + esc(toName) + '。导入会新建歌单，原有歌单不受影响。</div>';
+    }
+    root.innerHTML = '<div class="sheet-backdrop" data-action="close-sheet"></div><div class="sheet sheet-tall help-sheet" role="dialog" aria-modal="true" aria-label="跨平台歌单搬家">' +
+      '<div class="sheet-handle"></div><div class="sheet-head"><div><div class="sheet-title">跨平台歌单搬家</div><div class="sheet-sub">' + esc(fromName) + ' → ' + esc(toName) + '</div></div><button class="sheet-close" type="button" data-action="close-sheet" aria-label="关闭">' + icon('x') + '</button></div>' +
+      '<div class="sheet-scroll help-scroll">' + body + '</div>' +
+      '<div class="sheet-footer"><div class="sheet-footer-row"><button class="btn btn-secondary btn-grow" type="button" data-action="close-sheet">取消</button><button class="btn btn-primary btn-grow" type="button" data-action="transfer-start"' + (canStart ? '' : ' disabled') + '>' + (picked.length ? '开始导入（' + picked.length + '）' : '开始导入') + '</button></div></div></div>';
+  }
+  function startTransfer() {
+    if (ui.transferBusy) return;
+    const from = ui.transferFrom === 'qq' ? 'qq' : 'netease';
+    const list = transferPlaylistsFor(from);
+    const pick = ui.transferPick || new Set();
+    const picked = list.filter(function (p) { return pick.has(p.id); });
+    if (!platformMetaFor('qq').loggedIn || !platformMetaFor('netease').loggedIn) { showToast('请先同时登录 QQ 音乐和网易云音乐'); return; }
+    if (!picked.length) { showToast('请选择要导入的歌单'); return; }
+    if (!bridge || typeof bridge.transferPlaylists !== 'function') { showToast('当前环境不支持跨平台导入'); return; }
+    ui.transferBusy = true;
+    ui.transferStopping = false;
+    ui.transferProgress = '正在准备…';
+    ui.transferResult = null;
+    renderTransferSheet();
+    try {
+      bridge.transferPlaylists(JSON.stringify({
+        from: from,
+        playlists: picked.map(function (p) { return { id: p.id, songlistId: p.songlistId || '', name: p.name }; })
+      }));
+    } catch (e) {
+      ui.transferBusy = false;
+      renderTransferSheet();
+      showToast('无法开始跨平台导入');
+    }
+    haptic();
+  }
+  function requestCancelTransfer() {
+    if (!ui.transferBusy) return;
+    if (bridge && typeof bridge.cancelTransfer === 'function') {
+      try { bridge.cancelTransfer(); } catch (e) {}
+    }
+    ui.transferStopping = true;
+    const btn = qs('#transfer-cancel-btn');
+    if (btn) { btn.disabled = true; btn.textContent = '正在停止…'; }
+    const txt = qs('#transfer-progress-text');
+    if (txt) txt.textContent = '正在停止，已写入的歌曲会保留…';
+    haptic();
+  }
+  window.__onTransferProgress = function (msg) {
+    if (!ui.transferBusy) return;
+    ui.transferProgress = String(msg || '');
+    const el = qs('#transfer-progress-text');
+    if (el) el.textContent = ui.transferProgress;
+  };
+  window.__onTransferResult = function (raw) {
+    let res = null;
+    try { res = typeof raw === 'string' ? JSON.parse(raw) : raw; } catch (e) {}
+    if (!res || typeof res !== 'object') res = { ok: false, message: '导入结果解析失败' };
+    ui.transferBusy = false;
+    ui.transferStopping = false;
+    ui.transferResult = res;
+    ui.sheet = 'transfer';
+    renderTransferSheet();
+    syncBodyLock();
+    haptic();
+  };
 
   // ── 使用说明 ───────────────────────────────────────────
   function openHelpSheet() {
@@ -8230,6 +8555,7 @@
     haptic();
   }
   window.__handleBack = function () {
+    if (ui.transferBusy) { requestCancelTransfer(); return true; }
     if (ui.writing) { cancelNeteaseWrite(); return true; }
     if (ui.actionBusy) { if (ui.actionCancelable) cancelNeteaseAction(); return true; }
     if (ui.sheet === 'write-result') { closeWriteResult(); return true; }
@@ -8262,6 +8588,33 @@
     switch (action) {
       case 'toggle-theme': toggleTheme(); break;
       case 'open-help': openHelpSheet(); break;
+      case 'open-transfer': openTransferSheet(); break;
+      case 'transfer-dir':
+        if (ui.transferBusy || ui.transferResult) break;
+        ui.transferFrom = el.dataset.from === 'qq' ? 'qq' : 'netease';
+        ui.transferPick = new Set();
+        renderTransferSheet();
+        haptic();
+        break;
+      case 'transfer-pick':
+        if (ui.transferBusy || ui.transferResult) break;
+        if (!ui.transferPick) ui.transferPick = new Set();
+        if (ui.transferPick.has(el.dataset.id)) ui.transferPick.delete(el.dataset.id); else ui.transferPick.add(el.dataset.id);
+        renderTransferSheet();
+        haptic();
+        break;
+      case 'transfer-pick-all': {
+        if (ui.transferBusy || ui.transferResult) break;
+        const list0 = transferPlaylistsFor(ui.transferFrom === 'qq' ? 'qq' : 'netease');
+        const allOn = list0.length > 0 && list0.every(function (p) { return (ui.transferPick || new Set()).has(p.id); });
+        ui.transferPick = allOn ? new Set() : new Set(list0.map(function (p) { return p.id; }));
+        renderTransferSheet();
+        haptic();
+        break;
+      }
+      case 'transfer-start': startTransfer(); break;
+      case 'transfer-cancel': requestCancelTransfer(); break;
+      case 'transfer-done': closeSheet(); haptic(); break;
       case 'tab': setTab(el.dataset.tab); break;
       case 'filter':
         if (['all', 'unclassified', 'pending'].indexOf(el.dataset.filter) < 0) return;
@@ -8736,6 +9089,24 @@
   }
   document.addEventListener('pointerup', endFpDrag, { passive: true });
   document.addEventListener('pointercancel', endFpDrag, { passive: true });
+  document.addEventListener('pointerdown', function (e) {
+    if (!e.target || !e.target.closest) return;
+    if (e.target.closest('#page-scrollbar')) { startPageScrollDrag(e); return; }
+    const wzBar = e.target.closest('.wz-step-scrollbar');
+    if (wzBar) startWizardScrollDrag(wzBar, e);
+  }, { passive: false });
+  document.addEventListener('pointermove', function (e) {
+    if (pageScrollV.drag) movePageScrollDrag(e);
+    else if (wizardScrollDrag.active) moveWizardScrollDrag(e);
+  }, { passive: false });
+  document.addEventListener('pointerup', function (e) {
+    if (pageScrollV.drag) endPageScrollDrag(e);
+    if (wizardScrollDrag.active) endWizardScrollDrag(e);
+  }, { passive: true });
+  document.addEventListener('pointercancel', function (e) {
+    if (pageScrollV.drag) endPageScrollDrag(e);
+    if (wizardScrollDrag.active) endWizardScrollDrag(e);
+  }, { passive: true });
   document.addEventListener('wheel', function (e) {
     if (player.fullOpen && e.target && e.target.closest && e.target.closest('.fp-lyrics-scroll')) {
       player.lyricUserScrollUntil = Date.now() + 4200;
