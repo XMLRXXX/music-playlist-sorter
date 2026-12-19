@@ -166,7 +166,7 @@ svg { display: block; }
   padding: 12px 16px calc(var(--safe-bottom) + 104px);
   min-height: 70vh;
 }
-.page { animation: page-in 0.22s ease both; }
+.page.page-enter { animation: page-in 0.22s ease both; }
 .main.has-floating { padding-bottom: calc(var(--safe-bottom) + 178px); }
 @keyframes page-in { from { opacity: 0; transform: translateY(5px); } to { opacity: 1; transform: none; } }
 .page-title { margin: 6px 2px 0; font-size: 27px; line-height: 1.2; font-weight: 750; letter-spacing: -0.025em; }
@@ -792,7 +792,7 @@ html[data-theme="dark"] .toast { background: #F5F5F7; color: #1D1D1F; }
 .wz-step-line { flex: 0 0 10px; height: 2px; margin-top: 11px; border-radius: 2px; background: var(--surface-3); }
 .wz-step-line.done { background: var(--brand); opacity: 0.55; }
 .wz-step-label { white-space: nowrap; }
-.wizard-step-body { animation: page-in 0.2s ease both; }
+.wizard-step-body { animation: none; }
 .wizard-step-head { margin: 14px 2px 10px; }
 .wizard-step-kicker { font-size: 11px; font-weight: 650; color: var(--brand); letter-spacing: 0.02em; }
 .wizard-step-title { margin-top: 3px; font-size: 20px; font-weight: 750; letter-spacing: -0.02em; }
@@ -2896,7 +2896,7 @@ html[data-theme="dark"] .wz-dot { background: rgba(255, 255, 255, 0.07); border-
 .cover-letter, .fp-cover .cover-letter { text-shadow: 0 3px 14px rgba(0,0,0,0.26); }
 
 /* 入场与按压动效（只动 transform / opacity） */
-.main > .page { animation: page-in 0.34s cubic-bezier(0.2, 0.82, 0.25, 1) both; }
+.main > .page.page-enter { animation: page-in 0.34s cubic-bezier(0.2, 0.82, 0.25, 1) both; }
 .list-card, .settings-card, .home-dash, .group-card, .scheme-card, .preview-card { transition: transform 0.18s ease, box-shadow 0.22s ease; }
 .group-card:active, .scheme-card:active, .preview-card:active { transform: scale(0.992); }
 .pq-row { border-radius: 16px; transition: transform 0.16s ease, background-color 0.2s ease; }
@@ -3138,7 +3138,7 @@ html[data-theme="dark"] .fp-deck-glow {
 .eq-bars i { animation: none !important; transform: none !important; }
 
 /* 只保留 transform / opacity 短过渡，去掉阴影过渡与双层入场动画 */
-.main > .page, .page { animation: page-in 0.18s ease both; }
+.main > .page.page-enter, .page.page-enter { animation: page-in 0.18s ease both; }
 .wizard-step-body { animation: none; }
 .list-card, .settings-card, .home-dash, .group-card, .scheme-card, .preview-card { transition: transform 0.16s ease; }
 .nav-item { transition: color 0.18s ease, transform 0.16s ease; }

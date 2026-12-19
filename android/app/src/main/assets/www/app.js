@@ -2,7 +2,7 @@
 (function () {
   'use strict';
 
-  const APP_VERSION = '0.5.25';
+  const APP_VERSION = '0.5.26';
   const STORAGE_KEY = 'musicsorter_android_v1';
   const AUTO_CLASSIFY_VERSION = 8;
   const UNCLS_BIG = '其他 / 未分类';
@@ -5055,7 +5055,11 @@
       return '<button class="nav-item ' + (active ? 'active' : '') + '" type="button" data-action="tab" data-tab="' + it[0] + '" aria-current="' + (active ? 'page' : 'false') + '"><span class="nav-pill">' + icon(it[1]) + '</span><span>' + it[2] + '</span></button>';
     }).join('');
   }
-  function render() {
+  let lastRenderedTab = null;
+  function render(opts) {
+    const enter = !!(opts && opts.enter);
+    const prevTab = lastRenderedTab;
+    const prevScroll = window.scrollY || window.pageYOffset || 0;
     applyTheme();
     updateVipRule();
     document.body.classList.toggle('is-tax-page', ui.tab === 'taxonomy');
@@ -5066,6 +5070,14 @@
     else if (ui.tab === 'playlists') main.innerHTML = renderPlaylistsHtml();
     else if (ui.tab === 'taxonomy') main.innerHTML = renderTaxonomyHtml();
     else main.innerHTML = renderSettingsHtml();
+    // 仅在真正切换页面时播放入场动画；普通按钮触发的状态重绘不重播，避免整页闪一下
+    const pageEl = main.firstElementChild;
+    if (pageEl && pageEl.classList && pageEl.classList.contains('page')) {
+      pageEl.classList.toggle('page-enter', enter);
+    }
+    lastRenderedTab = ui.tab;
+    // 同页局部刷新保持滚动位置；切页由调用方显式滚动到顶部
+    if (!enter && prevTab === ui.tab && prevScroll > 0) window.scrollTo(0, prevScroll);
     if (ui.tab === 'likes') refreshLikesVirtual();
     renderNav();
     renderSelectionBar();
@@ -5225,20 +5237,17 @@
       changed++;
     });
     if (!changed) return;
-    if (multi && ui.filter !== 'all') ui.filter = 'all';
     if (multi) {
-      // 保留刚刚补完分类的勾选，便于直接加入已有歌单
+      if (ui.filter !== 'all') ui.filter = 'all';
+      // 批量补完分类保留勾选，便于直接加入已有歌单
       ui.selected = new Set(keys);
+    } else {
+      // 单曲改完立即清空选择并收起底部悬浮栏，避免下一首改分类时复用上一首
+      ui.selected.clear();
     }
     saveState();
-    const wasSingle = !multi;
-    const singleKey = keys[0];
     closeSheet();
     render();
-    if (wasSingle) {
-      // 单曲编辑时若原筛选下已不可见，停留在当前筛选即可
-      void singleKey;
-    }
     showToast('已更新 ' + changed + ' 首分类');
     haptic();
   }
@@ -9044,8 +9053,9 @@
     if (tab === 'taxonomy' && !ui.taxDraft) { ui.taxDraft = clone(state.taxonomy); ui.taxRenames = []; ui.taxSel = null; ui.taxDirty = false; }
     if (tab === 'playlists') { ui.playlistSel = null; ui.playlistDetail = null; ui.playlistLoading = false; ui.playlistLoadError = ''; ui.playlistAddMode = false; ui.playlistPickSet = null; ui.playlistTrackSel = new Set(); }
     if (tab !== 'playlists' && ui.plSelMode) { ui.plSelMode = false; ui.plPick = new Set(); ui.plMerge = null; ui.plMergeTargetId = ''; ui.plMergeDelSrc = false; ui.plMergeName = ''; }
+    const prevTab = ui.tab;
     ui.tab = tab;
-    render();
+    render({ enter: tab !== prevTab });
     window.scrollTo(0, 0);
     haptic();
   }
@@ -9061,10 +9071,10 @@
     if (ui.tab === 'wizard' && wz().step > 0 && wz().step < 5) { wizardBack(); return true; }
     if (ui.tab === 'playlists' && ui.plSelMode) { exitPlaylistSel(); return true; }
     if (ui.tab === 'playlists' && ui.playlistSel) { closePlaylistDetail(); return true; }
-    if (ui.tab === 'join') { ui.tab = 'likes'; ui.joinKeys = null; render(); window.scrollTo(0, 0); return true; }
-    if (ui.tab === 'taxonomy') { ui.tab = 'settings'; render(); window.scrollTo(0, 0); return true; }
-    if (ui.tab === 'playlists') { ui.tab = 'likes'; ui.libraryView = 'likes'; render(); window.scrollTo(0, 0); return true; }
-    if (ui.tab !== 'wizard' && ui.tab !== 'likes') { ui.tab = 'wizard'; render(); window.scrollTo(0, 0); return true; }
+    if (ui.tab === 'join') { ui.tab = 'likes'; ui.joinKeys = null; render({ enter: true }); window.scrollTo(0, 0); return true; }
+    if (ui.tab === 'taxonomy') { ui.tab = 'settings'; render({ enter: true }); window.scrollTo(0, 0); return true; }
+    if (ui.tab === 'playlists') { ui.tab = 'likes'; ui.libraryView = 'likes'; render({ enter: true }); window.scrollTo(0, 0); return true; }
+    if (ui.tab !== 'wizard' && ui.tab !== 'likes') { ui.tab = 'wizard'; render({ enter: true }); window.scrollTo(0, 0); return true; }
     return false;
   };
   window.__pageLoaded = function () {};

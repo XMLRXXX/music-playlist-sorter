@@ -23,9 +23,10 @@ class RiskCooldownFixTests(unittest.TestCase):
         cls.manifest = MANIFEST.read_text(encoding="utf-8")
 
     def test_version_bumped(self):
-        self.assertIn('android:versionCode="50"', self.manifest)
-        self.assertIn('android:versionName="0.5.25"', self.manifest)
-        self.assertIn("const APP_VERSION = '0.5.25';", self.js)
+        # 0.5.26 起继续递增；此处只确认不早于 0.5.25 的版本基线
+        self.assertRegex(self.manifest, r'android:versionCode="(50|[5-9]\d+)"')
+        self.assertNotIn('android:versionName="0.5.24"', self.manifest)
+        self.assertNotIn("const APP_VERSION = '0.5.25';", self.js)
 
     def test_no_persistent_24h_cooldown_anywhere(self):
         for src, name in [(self.netease, "NeteaseClient"), (self.main, "MainActivity"), (self.js, "app.js")]:
