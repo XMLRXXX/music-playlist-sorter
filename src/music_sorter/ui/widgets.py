@@ -64,6 +64,9 @@ def make_label(text: str = "", obj: str = "", wrap: bool = False) -> QLabel:
         label.setObjectName(obj)
     if wrap:
         label.setWordWrap(True)
+        # 自动换行标签不应把整句宽度当作最小宽度，否则窄窗口下会把相邻控件挤出/重叠。
+        label.setMinimumWidth(0)
+        label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
     return label
 
 
@@ -1040,6 +1043,55 @@ def install_auto_hide_scrollbar(view):
     return overlay
 
 
+class SelectAllHeaderView(QHeaderView):
+    """表头首列自绘全选框：QHeaderView 原生不会绘制表头项的 CheckState。"""
+
+    def __init__(self, parent=None):
+        super().__init__(Qt.Orientation.Horizontal, parent)
+        self.setHighlightSections(False)
+        self.setSectionsClickable(True)
+        self.setDefaultAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+
+    def paintSection(self, painter, rect, logicalIndex):  # noqa: N802
+        super().paintSection(painter, rect, logicalIndex)
+        if logicalIndex != 0:
+            return
+        state = None
+        model = self.model()
+        if model is not None:
+            state = model.headerData(0, Qt.Orientation.Horizontal, Qt.ItemDataRole.CheckStateRole)
+        try:
+            state = Qt.CheckState(state) if state is not None else Qt.CheckState.Unchecked
+        except Exception:
+            state = Qt.CheckState.Unchecked
+        size = 16.0
+        x = rect.x() + (rect.width() - size) / 2.0
+        y = rect.y() + (rect.height() - size) / 2.0
+        box = QRectF(x, y, size, size)
+        painter.save()
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        filled = state in (Qt.CheckState.Checked, Qt.CheckState.PartiallyChecked)
+        if filled:
+            painter.setBrush(theme.color_token("ACCENT"))
+            painter.setPen(QPen(theme.color_token("ACCENT"), 1.5))
+        else:
+            painter.setBrush(theme.color_token("GLASS_BG_STRONG"))
+            painter.setPen(QPen(theme.color_token("BORDER_STRONG"), 1.5))
+        painter.drawRoundedRect(box.adjusted(0.75, 0.75, -0.75, -0.75), 5.0, 5.0)
+        painter.setPen(QPen(QColor("#FFFFFF"), 1.8, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap,
+                            Qt.PenJoinStyle.RoundJoin))
+        if state == Qt.CheckState.Checked:
+            path = QPainterPath()
+            path.moveTo(x + 3.7, y + 8.2)
+            path.lineTo(x + 6.8, y + 11.2)
+            path.lineTo(x + 12.3, y + 5.0)
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawPath(path)
+        elif state == Qt.CheckState.PartiallyChecked:
+            painter.drawLine(QPointF(x + 4.0, y + 8.0), QPointF(x + 12.0, y + 8.0))
+        painter.restore()
+
+
 def configure_table(table, headers: list[str], stretch_col: int = 1, checkable: bool = False) -> None:
     table.setColumnCount(len(headers))
     table.setHorizontalHeaderLabels(headers)
@@ -1357,7 +1409,7 @@ class FilterEditorWidget(QWidget):
         self.time_check.setStyleSheet(f"font-size: {theme.fs(11)}; font-weight: 700;")
         top.addWidget(self.time_check)
         top.addStretch(1)
-        self.time_hint = make_label("取不到发行时间的歌曲归入「时间未知」", "tinyMuted")
+        self.time_hint = make_label("无发行时间归入「时间未知」", "tinyMuted")
         top.addWidget(self.time_hint)
         l.addLayout(top)
 
@@ -1369,7 +1421,7 @@ class FilterEditorWidget(QWidget):
         for idx, (key, label, _lo, _hi) in enumerate(TIME_PERIODS):
             cb = QCheckBox(label)
             cb.toggled.connect(self._on_time_criterion_changed)
-            grid.addWidget(cb, idx // 4, idx % 4)
+            grid.addWidget(cb, idx // 3, idx % 3)
             self.period_checks[key] = cb
         l.addLayout(grid)
 

@@ -20,9 +20,9 @@ from PySide6.QtWidgets import (
 from . import theme
 from .dialogs import LabelEditorDialog, ReLikeDialog, RiskControlDialog, TrackPickerDialog
 from .widgets import (
-    ElidedLabel, MetricCard, RiskBanner, SlidingPill, StatCard, TagChip, Toast, configure_table, danger_button,
-    ghost_button, hbox, install_auto_hide_scrollbar, make_card, make_label, page_header, primary_button,
-    secondary_button, vbox,
+    ElidedLabel, MetricCard, RiskBanner, SelectAllHeaderView, SlidingPill, StatCard, TagChip, Toast,
+    configure_table, danger_button, ghost_button, hbox, install_auto_hide_scrollbar, make_card, make_label,
+    page_header, primary_button, secondary_button, vbox,
 )
 from .likes_join_dialog import JoinExistingPlaylistDialog
 from .workers import run_task
@@ -533,10 +533,12 @@ class PlaylistPage(QWidget):
         del_on = editable and not tracks_busy
         self.delete_btn.setEnabled(del_on)
         self.delete_btn.setStyleSheet(f"color: {theme.DANGER};" if del_on else "")
+        theme.apply_button_icon(self.delete_btn, "trash", theme.DANGER if del_on else theme.TEXT_TERTIARY, 16)
         self.add_track_btn.setEnabled(editable and not tracks_busy)
         rm_on = editable and checked > 0 and not tracks_busy
         self.remove_track_btn.setEnabled(rm_on)
         self.remove_track_btn.setStyleSheet(f"color: {theme.DANGER};" if rm_on else "")
+        theme.apply_button_icon(self.remove_track_btn, "trash", theme.DANGER if rm_on else theme.TEXT_TERTIARY, 16)
         self.remove_track_btn.setText(f"移除选中（{checked}）" if checked else "移除选中")
         other_targets = [p for p in self.playlists if p.get("kind") == "created" and self.current
                          and str(p.get("id")) != str(self.current.get("id"))]
@@ -957,6 +959,7 @@ class LikesPage(QWidget):
         card = make_card()
         cl = vbox(card, (12, 8, 12, 8), 6)
         self.table = QTableWidget()
+        self.table.setHorizontalHeader(SelectAllHeaderView(self.table))
         configure_table(self.table, ["", "歌名", "歌手", "专辑", "发行时间", "标签", "待复核"], stretch_col=1, checkable=True)
         self.table.setColumnWidth(0, 44)
         hdr0 = self.table.horizontalHeaderItem(0)
@@ -1128,17 +1131,22 @@ class LikesPage(QWidget):
             hdr.setCheckState(state)
         finally:
             self.table.blockSignals(False)
+        self.table.horizontalHeader().viewport().update()
 
     def _on_header_clicked(self, col: int) -> None:
         if col != 0:
             return
-        hdr = self.table.horizontalHeaderItem(0)
-        if hdr is None or not self._filtered:
+        if not self._filtered:
             return
-        want_checked = hdr.checkState() == Qt.CheckState.Checked
+        n = self.table.rowCount()
+        checked = sum(
+            1 for i in range(n)
+            if (it := self.table.item(i, 0)) is not None and it.checkState() == Qt.CheckState.Checked
+        )
+        want_checked = not (n > 0 and checked == n)
         self.table.blockSignals(True)
         try:
-            for i in range(self.table.rowCount()):
+            for i in range(n):
                 it = self.table.item(i, 0)
                 if it is not None:
                     it.setCheckState(Qt.CheckState.Checked if want_checked else Qt.CheckState.Unchecked)
@@ -1864,7 +1872,8 @@ class SettingsPage(QWidget):
         self.model_edit.setPlaceholderText("deepseek-chat")
         self.api_key_edit = QLineEdit()
         self.api_key_edit.setEchoMode(QLineEdit.EchoMode.Password)
-        self.api_key_edit.setPlaceholderText("可选；也可用环境变量 MUSIC_SORTER_API_KEY")
+        self.api_key_edit.setPlaceholderText("可选；也可用环境变量提供")
+        self.api_key_edit.setToolTip("也可用环境变量 MUSIC_SORTER_API_KEY 提供")
         for label, w in (("接口地址", self.base_url_edit), ("模型", self.model_edit), ("API Key", self.api_key_edit)):
             col = QVBoxLayout()
             col.setSpacing(4)

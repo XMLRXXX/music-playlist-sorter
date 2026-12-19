@@ -449,7 +449,80 @@ class UiSmokeTest(unittest.TestCase):
             self.assertEqual(w.previews[0]["matched_count"], 2)
             self.assertEqual(w.preview_table.rowCount(), 1)
             self.assertEqual(w.preview_table.item(0, 1).text(), "测试方案")
+            # 同步操作卡固定在滚动区外，默认窗口无需滚到底部即可点到「开始同步」
+            self.assertFalse(w.preview_scroll.isAncestorOf(w.apply_btn))
             w.close()
+
+    def test_sync_step_actions_side_by_side_and_log_pinned(self):
+        import time
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        try:
+            from PySide6.QtWidgets import QApplication
+        except Exception as e:  # pragma: no cover
+            self.skipTest(f"PySide6 not available: {e}")
+        from music_sorter.app import AppState
+        from music_sorter.ui.main_window import MainWindow
+        app = QApplication.instance() or QApplication([])
+        with tempfile.TemporaryDirectory() as tmp:
+            state = AppState(Path(tmp))
+            state.providers["qq"] = FakeProvider()
+            pdir = state.paths("qq")["dir"]; pdir.mkdir(parents=True, exist_ok=True)
+            rows = [make_row("华1", "周杰伦", "华语流行", "流行 Pop", "华语流行", "2021")]
+            write_csv(state.paths("qq")["classified"], rows, prepare_classified_fields(rows))
+            win = MainWindow(state)
+            win.resize(1360, 860)
+            win.show()
+            w = win.pages["wizard"]
+            w.account_status = {"logged_in": True, "account": "测试", "user_id": "1"}
+            w._reload_data()
+            w._update_sync_ui()
+            w._go_to(1)
+            deadline = time.time() + 0.3
+            while time.time() < deadline:
+                app.processEvents(); time.sleep(0.01)
+            a, b = w.sync_btn.geometry(), w.import_btn.geometry()
+            self.assertFalse(a.intersects(b))
+            self.assertLess(a.right(), b.left())
+            self.assertFalse(w.sync_scroll.isAncestorOf(w.sync_log))
+            self.assertTrue(w.sync_log.isVisibleTo(w))
+            win.close()
+
+    def test_likes_select_all_header_states(self):
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        try:
+            from PySide6.QtCore import Qt
+            from PySide6.QtWidgets import QApplication
+        except Exception as e:  # pragma: no cover
+            self.skipTest(f"PySide6 not available: {e}")
+        from music_sorter.app import AppState
+        from music_sorter.ui.main_window import MainWindow
+        from music_sorter.ui.widgets import SelectAllHeaderView
+        app = QApplication.instance() or QApplication([])
+        with tempfile.TemporaryDirectory() as tmp:
+            state = AppState(Path(tmp))
+            pdir = state.paths("qq")["dir"]; pdir.mkdir(parents=True, exist_ok=True)
+            rows = [make_row("华1", "周杰伦", "华语流行", "流行 Pop", "华语流行", "2021"),
+                    make_row("古1", "某歌手", "古风", "国风与民族", "古风", "2022")]
+            write_csv(state.paths("qq")["classified"], rows, prepare_classified_fields(rows))
+            win = MainWindow(state)
+            win.show_page("likes")
+            lp = win.likes_page
+            tbl = lp.table
+            self.assertIsInstance(tbl.horizontalHeader(), SelectAllHeaderView)
+            hdr = tbl.horizontalHeaderItem(0)
+            self.assertEqual(hdr.checkState(), Qt.CheckState.Unchecked)
+            tbl.item(0, 0).setCheckState(Qt.CheckState.Checked)
+            self.assertEqual(hdr.checkState(), Qt.CheckState.PartiallyChecked)
+            lp._on_header_clicked(0)
+            self.assertEqual(hdr.checkState(), Qt.CheckState.Checked)
+            self.assertEqual(
+                sum(tbl.item(i, 0).checkState() == Qt.CheckState.Checked for i in range(tbl.rowCount())),
+                tbl.rowCount())
+            lp._on_header_clicked(0)
+            self.assertEqual(hdr.checkState(), Qt.CheckState.Unchecked)
+            self.assertEqual(
+                sum(tbl.item(i, 0).checkState() == Qt.CheckState.Checked for i in range(tbl.rowCount())), 0)
+            win.close()
 
 
 

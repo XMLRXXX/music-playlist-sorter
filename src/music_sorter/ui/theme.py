@@ -121,6 +121,7 @@ _DARK = {
 _ACTIVE_MODE = "light"
 _THEME_PREF = "system"
 globals().update(_LIGHT)
+_CHEVRON_DOWN = ""
 
 # 8pt 栅格 / 字号 / 圆角 / 尺寸
 GRID = 8
@@ -180,10 +181,11 @@ def resolve_mode(pref: str) -> str:
 
 def set_mode(mode: str) -> str:
     """切换当前生效的浅色/深色 token（不负责重绘，apply_theme 会处理 QSS 与调色板）。"""
-    global _ACTIVE_MODE
+    global _ACTIVE_MODE, _CHEVRON_DOWN
     actual = "dark" if str(mode).lower() == "dark" else "light"
     _ACTIVE_MODE = actual
     globals().update(_DARK if actual == "dark" else _LIGHT)
+    _CHEVRON_DOWN = (_UI_ASSETS / ("chevron_down_dark.png" if actual == "dark" else "chevron_down_light.png")).as_posix()
     return actual
 
 
@@ -711,6 +713,7 @@ _CHECK_ICON = (_UI_ASSETS / "check_white.png").as_posix()
 _DASH_ICON = (_UI_ASSETS / "dash_white.png").as_posix()
 _SPIN_UP_ICON = (_ICON_DIR / "spin-up.svg").as_posix()
 _SPIN_DOWN_ICON = (_ICON_DIR / "spin-down.svg").as_posix()
+_CHEVRON_DOWN = (_UI_ASSETS / "chevron_down_light.png").as_posix()
 
 
 def build_stylesheet() -> str:
@@ -925,6 +928,7 @@ QLineEdit, QPlainTextEdit, QTextEdit, QSpinBox, QDoubleSpinBox, QComboBox {{
     selection-background-color: #b9dcff;
     selection-color: {TEXT};
 }}
+QComboBox {{ padding-right: 30px; }}
 QLineEdit:focus, QPlainTextEdit:focus, QTextEdit:focus, QSpinBox:focus, QDoubleSpinBox:focus, QComboBox:focus {{
     border: 1px solid {ACCENT};
 }}
@@ -979,9 +983,17 @@ QSpinBox::down-arrow, QDoubleSpinBox::down-arrow {{
     height: 8px;
 }}
 QComboBox::drop-down {{
+    subcontrol-origin: padding;
+    subcontrol-position: center right;
     border: none;
-    width: 24px;
+    width: 28px;
 }}
+QComboBox::down-arrow {{
+    image: url("{_CHEVRON_DOWN}");
+    width: 12px;
+    height: 12px;
+}}
+QComboBox::down-arrow:disabled {{ image: none; }}
 QComboBox QAbstractItemView {{
     background: {SURFACE};
     border: 1px solid {BORDER};
@@ -1026,6 +1038,30 @@ QCheckBox::indicator:checked:disabled {{
     background: #b9d8fa;
     border-color: #b9d8fa;
     image: url("{_CHECK_ICON}");
+}}
+QTableView::indicator, QTableWidget::indicator, QHeaderView::indicator {{
+    width: 16px;
+    height: 16px;
+    border-radius: 5px;
+    border: 1.5px solid #c7c7cc;
+    background: {SURFACE};
+}}
+QTableView::indicator:hover, QTableWidget::indicator:hover, QHeaderView::indicator:hover {{
+    border-color: {ACCENT};
+}}
+QTableView::indicator:checked, QTableWidget::indicator:checked, QHeaderView::indicator:checked {{
+    background: {ACCENT};
+    border-color: {ACCENT};
+    image: url("{_CHECK_ICON}");
+}}
+QTableView::indicator:indeterminate, QTableWidget::indicator:indeterminate, QHeaderView::indicator:indeterminate {{
+    background: {ACCENT};
+    border-color: {ACCENT};
+    image: url("{_DASH_ICON}");
+}}
+QTableView::indicator:disabled, QTableWidget::indicator:disabled, QHeaderView::indicator:disabled {{
+    background: #ececef;
+    border-color: #d8d8dd;
 }}
 QTreeWidget, QTableWidget, QListWidget {{
     background: {SURFACE};
@@ -1628,13 +1664,13 @@ QPushButton#primary:disabled {{ background: {SURFACE_ALT}; color: {TEXT_TERTIARY
 QPushButton#secondary {{
     background: {GLASS_BG_STRONG};
     color: {TEXT};
-    border: 1px solid {GLASS_LINE};
+    border: 1px solid {BORDER_STRONG};
     border-radius: 19px;
     padding: 7px 16px;
     min-height: 22px;
 }}
 QPushButton#secondary:hover {{ background: {SURFACE_SOLID}; border-color: {ACCENT}; }}
-QPushButton#secondary:disabled {{ color: {TEXT_TERTIARY}; background: {SURFACE_ALT}; border-color: {GLASS_LINE}; }}
+QPushButton#secondary:disabled {{ color: {TEXT_TERTIARY}; background: {SURFACE_ALT}; border-color: {BORDER_STRONG}; }}
 QPushButton#ghost {{
     background: transparent;
     color: {ACCENT};
@@ -1727,6 +1763,7 @@ QLineEdit, QPlainTextEdit, QTextEdit, QSpinBox, QDoubleSpinBox, QComboBox {{
     selection-background-color: {ACCENT_SOFT};
     selection-color: {TEXT};
 }}
+QComboBox {{ padding-right: 30px; }}
 QLineEdit:focus, QPlainTextEdit:focus, QTextEdit:focus, QSpinBox:focus, QDoubleSpinBox:focus, QComboBox:focus {{
     border: 1px solid {ACCENT};
     background: {SURFACE_SOLID};
@@ -1768,6 +1805,30 @@ QCheckBox::indicator:hover {{ border-color: {ACCENT}; }}
 QCheckBox::indicator:checked {{ background: {ACCENT}; border-color: {ACCENT}; image: url("{_CHECK_ICON}"); }}
 QCheckBox::indicator:indeterminate {{ background: {ACCENT}; border-color: {ACCENT}; image: url("{_DASH_ICON}"); }}
 QCheckBox::indicator:disabled {{ background: {SURFACE_ALT}; border-color: {BORDER}; }}
+QTableView::indicator, QTableWidget::indicator, QHeaderView::indicator {{
+    width: 16px;
+    height: 16px;
+    border-radius: 5px;
+    border: 1.5px solid {BORDER_STRONG};
+    background: {GLASS_BG_STRONG};
+}}
+QTableView::indicator:hover, QTableWidget::indicator:hover, QHeaderView::indicator:hover {{
+    border-color: {ACCENT};
+}}
+QTableView::indicator:checked, QTableWidget::indicator:checked, QHeaderView::indicator:checked {{
+    background: {ACCENT};
+    border-color: {ACCENT};
+    image: url("{_CHECK_ICON}");
+}}
+QTableView::indicator:indeterminate, QTableWidget::indicator:indeterminate, QHeaderView::indicator:indeterminate {{
+    background: {ACCENT};
+    border-color: {ACCENT};
+    image: url("{_DASH_ICON}");
+}}
+QTableView::indicator:disabled, QTableWidget::indicator:disabled, QHeaderView::indicator:disabled {{
+    background: {SURFACE_ALT};
+    border-color: {BORDER};
+}}
 QTreeWidget, QTableWidget, QListWidget {{
     background: transparent;
     border: none;
