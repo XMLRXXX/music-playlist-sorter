@@ -229,6 +229,26 @@ def apply_theme(app=None, pref: str | None = None) -> str:
     return actual
 
 
+def apply_windows_popup_chrome(widget) -> None:
+    """Windows 11：去掉 DWM 给顶层弹层加的系统方形描边与外层圆角，只保留自绘卡片。"""
+    if not sys.platform.startswith("win"):
+        return
+    try:
+        import ctypes
+        hwnd = int(widget.winId())
+        if not hwnd:
+            return
+        dwm = ctypes.windll.dwmapi
+        border = ctypes.c_uint(0xFFFFFFFE)  # DWMWA_COLOR_NONE
+        dwm.DwmSetWindowAttribute(ctypes.c_void_p(hwnd), ctypes.c_uint(34),
+                                  ctypes.byref(border), ctypes.c_uint(4))
+        corner = ctypes.c_int(1)  # DWMWCP_DONOTROUND
+        dwm.DwmSetWindowAttribute(ctypes.c_void_p(hwnd), ctypes.c_uint(33),
+                                  ctypes.byref(corner), ctypes.c_uint(4))
+    except Exception:
+        pass
+
+
 def color_token(token: str, alpha: int | None = None) -> QColor:
     """把主题 token 名或 CSS 颜色字符串解析成 QColor；支持 rgba(r,g,b,a)（a 为 0~255）。"""
     raw = globals().get(str(token), token)
@@ -1062,36 +1082,23 @@ QComboBox QAbstractItemView::item {{
     padding: 4px 8px;
 }}
 QCheckBox {{
-    spacing: 7px;
+    spacing: 8px;
     font-size: 10pt;
     color: {TEXT};
 }}
-QCheckBox::indicator {{
-    width: 17px;
-    height: 17px;
-    border-radius: 5px;
-    border: 1px solid #c7c7cc;
-    background: {SURFACE};
-}}
-QCheckBox::indicator:hover {{ border-color: {ACCENT}; }}
-QCheckBox::indicator:checked {{
-    background: {ACCENT};
-    border-color: {ACCENT};
-    image: url("{_CHECK_ICON}");
-}}
-QCheckBox::indicator:indeterminate {{
-    background: {ACCENT};
-    border-color: {ACCENT};
-    image: url("{_DASH_ICON}");
-}}
-QCheckBox::indicator:disabled {{
-    background: #ececef;
-    border-color: #d8d8dd;
-}}
+/* 独立复选框统一由 CleanCheckBox 按设备像素自绘（与表格/流派树同一套 16px 指示器）。 */
+QCheckBox::indicator,
+QCheckBox::indicator:hover,
+QCheckBox::indicator:checked,
+QCheckBox::indicator:indeterminate,
+QCheckBox::indicator:disabled,
 QCheckBox::indicator:checked:disabled {{
-    background: #b9d8fa;
-    border-color: #b9d8fa;
-    image: url("{_CHECK_ICON}");
+    width: 16px;
+    height: 16px;
+    border: none;
+    border-radius: 0px;
+    background: transparent;
+    image: none;
 }}
 /* 表格复选框统一由 CleanCheckDelegate 按设备像素自绘，QSS 只保留 16px 点击热区。 */
 QTableView::indicator, QTableWidget::indicator, QHeaderView::indicator,
@@ -1857,17 +1864,20 @@ QCheckBox {{
     color: {TEXT};
     spacing: 8px;
 }}
-QCheckBox::indicator {{
-    width: 18px;
-    height: 18px;
-    border-radius: 6px;
-    border: 1.5px solid {BORDER_STRONG};
-    background: {GLASS_BG_STRONG};
+/* 独立复选框统一由 CleanCheckBox 按设备像素自绘（与表格/流派树同一套 16px 指示器）。 */
+QCheckBox::indicator,
+QCheckBox::indicator:hover,
+QCheckBox::indicator:checked,
+QCheckBox::indicator:indeterminate,
+QCheckBox::indicator:disabled,
+QCheckBox::indicator:checked:disabled {{
+    width: 16px;
+    height: 16px;
+    border: none;
+    border-radius: 0px;
+    background: transparent;
+    image: none;
 }}
-QCheckBox::indicator:hover {{ border-color: {ACCENT}; }}
-QCheckBox::indicator:checked {{ background: {ACCENT}; border-color: {ACCENT}; image: url("{_CHECK_ICON}"); }}
-QCheckBox::indicator:indeterminate {{ background: {ACCENT}; border-color: {ACCENT}; image: url("{_DASH_ICON}"); }}
-QCheckBox::indicator:disabled {{ background: {SURFACE_ALT}; border-color: {BORDER}; }}
 /* 表格复选框统一由 CleanCheckDelegate 按设备像素自绘，QSS 只保留 16px 点击热区。 */
 QTableView::indicator, QTableWidget::indicator, QHeaderView::indicator,
 QTableView::indicator:hover, QTableWidget::indicator:hover, QHeaderView::indicator:hover,

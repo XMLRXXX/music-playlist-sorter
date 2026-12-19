@@ -16,15 +16,16 @@ from PySide6.QtGui import QColor, QImage, QPainter, QPixmap
 from PySide6.QtWidgets import QApplication, QHeaderView, QTableWidget, QTableWidgetItem
 
 from music_sorter.app import AppState
-from music_sorter.ui import theme
+from music_sorter.ui import theme, pages as pages_mod, wizard as wizard_mod
 from music_sorter.ui.dialogs import _setup_table
 from music_sorter.ui.main_window import MainWindow, WindowControlButton
+from music_sorter.ui.pages import TaxonomyPage
 from music_sorter.ui.player import (
     FADE_IN_MS, FADE_OUT_MS, FADE_TICK_MS, GlassPopupCard, PLAY_MODE_ORDER,
-    PlayModePopup, PlayerController, _blur_backdrop_pixmap, smoothstep,
+    PlayModePopup, PlayerController, QualityPopup, _blur_backdrop_pixmap, smoothstep,
 )
 from music_sorter.ui.widgets import (
-    CleanCheckDelegate, GenreCheckDelegate, SelectAllHeaderView, configure_table,
+    CleanCheckBox, CleanCheckDelegate, GenreCheckDelegate, SelectAllHeaderView, configure_table,
     install_clean_check_delegate, paint_clean_check_indicator,
 )
 
@@ -316,6 +317,88 @@ class FadeControllerTests(unittest.TestCase):
         self.assertIn("_pending_pause", inspect.getsource(PlayerController.toggle_play))
         self.assertIn("_cancel_fade", inspect.getsource(PlayerController.stop))
         self.assertIn("_switch_with_fade_out", inspect.getsource(PlayerController.set_quality))
+
+
+class StandaloneCheckBoxTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+        cls.app.setStyle("Fusion")
+
+    def setUp(self):
+        theme.apply_theme(self.app, "light")
+
+    def test_clean_checkbox_draws_same_vector_indicator(self):
+        cb = CleanCheckBox("减少动效（关闭按钮涟漪与滑动过渡）")
+        self.assertGreaterEqual(cb.sizeHint().height(), 24)
+        cb.resize(cb.sizeHint())
+        cb.setChecked(True)
+        img = QImage(cb.size(), QImage.Format.Format_ARGB32_Premultiplied)
+        img.fill(Qt.GlobalColor.transparent)
+        p = QPainter(img)
+        cb.render(p, cb.rect().topLeft())
+        p.end()
+        accent = QColor(theme.ACCENT)
+        accent_px = sum(1 for y in range(cb.height()) for x in range(22)
+                        if img.pixelColor(x, y).alpha() > 180 and
+                        abs(img.pixelColor(x, y).red() - accent.red()) < 12 and
+                        abs(img.pixelColor(x, y).green() - accent.green()) < 12 and
+                        abs(img.pixelColor(x, y).blue() - accent.blue()) < 12)
+        self.assertGreater(accent_px, 40)
+        # 文本起点在 18px 指示器 + 8px 间距之后，不被方框覆盖
+        text_area = QImage(cb.size(), QImage.Format.Format_ARGB32_Premultiplied)
+        text_area.fill(Qt.GlobalColor.transparent)
+        p2 = QPainter(text_area)
+        cb.render(p2, cb.rect().topLeft())
+        p2.end()
+        bright_text = sum(1 for y in range(cb.height()) for x in range(27, cb.width())
+                          if text_area.pixelColor(x, y).alpha() > 80)
+        self.assertGreater(bright_text, 30)
+
+    def test_no_raw_qcheckbox_left_and_settings_uses_clean(self):
+        for mod in (pages_mod, wizard_mod):
+            self.assertNotIn("QCheckBox(", inspect.getsource(mod))
+        with tempfile.TemporaryDirectory() as tmp:
+            win = MainWindow(AppState(Path(tmp)))
+            self.assertIsInstance(win.pages["settings"].reduce_motion_check, CleanCheckBox)
+            self.assertIsInstance(win.pages["wizard"].multi_playlist_check, CleanCheckBox)
+            win.close()
+
+
+class PopupChromeAndTaxonomyTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+        cls.app.setStyle("Fusion")
+
+    def setUp(self):
+        theme.apply_theme(self.app, "light")
+
+    def test_popups_strip_windows_dwm_border(self):
+        self.assertIn("apply_windows_popup_chrome", inspect.getsource(PlayModePopup.showEvent))
+        self.assertIn("apply_windows_popup_chrome", inspect.getsource(QualityPopup.showEvent))
+        helper = inspect.getsource(theme.apply_windows_popup_chrome)
+        self.assertIn("0xFFFFFFFE", helper)  # DWMWA_COLOR_NONE
+        self.assertIn("ctypes.c_uint(34)", helper)  # DWMWA_BORDER_COLOR
+        # 非 Windows 下调用安全空操作
+        theme.apply_windows_popup_chrome(SimpleNamespace())
+        popup = PlayModePopup("list_loop")
+        self.assertEqual(popup.width(), 180)
+        popup.close()
+        quality = QualityPopup([], current_mode="", loading=False)
+        quality.close()
+
+    def test_taxonomy_tree_items_are_not_checkable(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            page = TaxonomyPage(AppState(Path(tmp)))
+            self.assertGreater(page.tree.topLevelItemCount(), 0)
+            for i in range(page.tree.topLevelItemCount()):
+                top = page.tree.topLevelItem(i)
+                self.assertFalse(bool(top.flags() & Qt.ItemFlag.ItemIsUserCheckable))
+                for j in range(top.childCount()):
+                    child = top.child(j)
+                    self.assertFalse(bool(child.flags() & Qt.ItemFlag.ItemIsUserCheckable))
+            page.close()
 
 
 if __name__ == "__main__":

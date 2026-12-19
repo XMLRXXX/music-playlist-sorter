@@ -6,7 +6,7 @@ from pathlib import Path
 from PySide6.QtCore import QCoreApplication, QEvent, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QColor, QDesktopServices, QPixmap
 from PySide6.QtWidgets import (
-    QAbstractItemView, QCheckBox, QDoubleSpinBox, QFileDialog, QFrame, QGridLayout,
+    QAbstractItemView, QDoubleSpinBox, QFileDialog, QFrame, QGridLayout,
     QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMessageBox, QPlainTextEdit,
     QPushButton, QScrollArea, QSizePolicy, QSpinBox, QStackedWidget, QTableWidget,
     QTableWidgetItem, QVBoxLayout, QWidget,
@@ -15,7 +15,7 @@ from PySide6.QtWidgets import (
 from . import theme
 from .dialogs import LabelEditorDialog, QuickLookDialog, RiskControlDialog, SchemeFilterDialog
 from .widgets import (
-    ElidedLabel, FilterEditorWidget, RiskBanner, SlidingPill, StableComboBox, StatCard, StepRail, TagChip,
+    CleanCheckBox, ElidedLabel, FilterEditorWidget, RiskBanner, SlidingPill, StableComboBox, StatCard, StepRail, TagChip,
     Toast, configure_table, danger_button, ghost_button, hbox, install_auto_hide_scrollbar, make_card,
     make_label, page_header, primary_button, secondary_button, vbox,
 )
@@ -1506,7 +1506,7 @@ class WizardPage(QWidget):
 
         multi_row = hbox()
         multi_row.setSpacing(8)
-        self.multi_playlist_check = QCheckBox("允许同一首歌进入多个歌单（各歌单内去重）")
+        self.multi_playlist_check = CleanCheckBox("允许同一首歌进入多个歌单（各歌单内去重）")
         self.multi_playlist_check.setChecked(True)
         self.multi_playlist_check.setToolTip(
             "开启：多标签歌曲可以进入多个不同歌单，但同一歌单内不会重复；\n"

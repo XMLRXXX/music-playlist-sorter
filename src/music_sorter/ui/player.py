@@ -1451,6 +1451,10 @@ class QualityPopup(QFrame):
             cl.addWidget(msg)
         self.setFixedWidth(236)
 
+    def showEvent(self, event) -> None:  # noqa: N802
+        super().showEvent(event)
+        theme.apply_windows_popup_chrome(self)
+
     def _choose(self, mode: str) -> None:
         self.quality_selected.emit(normalize_quality(mode))
         self.close()
@@ -1737,6 +1741,7 @@ class PlayModePopup(QFrame):
     def showEvent(self, event) -> None:  # noqa: N802
         self._capture_backdrop()
         super().showEvent(event)
+        theme.apply_windows_popup_chrome(self)
         if not getattr(theme, "REDUCE_MOTION", False):
             try:
                 self.setWindowOpacity(0.0)

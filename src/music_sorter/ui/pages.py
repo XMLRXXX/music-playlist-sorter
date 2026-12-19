@@ -11,7 +11,7 @@ from pathlib import Path
 from PySide6.QtCore import Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QColor, QDesktopServices, QFont
 from PySide6.QtWidgets import (
-    QAbstractItemView, QCheckBox, QComboBox, QFileDialog, QFrame, QHBoxLayout, QHeaderView, QInputDialog,
+    QAbstractItemView, QComboBox, QFileDialog, QFrame, QHBoxLayout, QHeaderView, QInputDialog,
     QLabel, QLineEdit, QListWidget, QListWidgetItem, QMessageBox, QScrollArea,
     QSplitter, QStackedWidget, QTableWidget, QTableWidgetItem, QTreeWidget,
     QTreeWidgetItem, QVBoxLayout, QWidget,
@@ -20,7 +20,7 @@ from PySide6.QtWidgets import (
 from . import theme
 from .dialogs import LabelEditorDialog, ReLikeDialog, RiskControlDialog, TrackPickerDialog
 from .widgets import (
-    ElidedLabel, MetricCard, RiskBanner, SelectAllHeaderView, SlidingPill, StatCard, TagChip, Toast,
+    CleanCheckBox, ElidedLabel, MetricCard, RiskBanner, SelectAllHeaderView, SlidingPill, StatCard, TagChip, Toast,
     configure_table, danger_button, ghost_button, hbox, install_auto_hide_scrollbar, make_card, make_label,
     page_header, primary_button, secondary_button, vbox,
 )
@@ -1556,12 +1556,16 @@ class TaxonomyPage(QWidget):
         self.tree.clear()
         for big in self.taxonomy:
             top = QTreeWidgetItem([f"{big['name']}    {big_counts.get(big['name'], 0)} 首"])
+            # 分类树只做选择/双击重命名，不是勾选清单；去掉默认的 ItemIsUserCheckable，
+            # 避免 Windows 样式在行首画出一个无字的空勾选框。
+            top.setFlags(top.flags() & ~Qt.ItemFlag.ItemIsUserCheckable)
             font = top.font(0)
             font.setWeight(QFont.Weight.DemiBold)
             top.setFont(0, font)
             top.setData(0, Qt.ItemDataRole.UserRole, ("big", big["name"]))
             for small in big.get("children") or []:
                 child = QTreeWidgetItem([f"{small}    {small_counts.get(small, 0)} 首"])
+                child.setFlags(child.flags() & ~Qt.ItemFlag.ItemIsUserCheckable)
                 child.setData(0, Qt.ItemDataRole.UserRole, ("small", big["name"], small))
                 top.addChild(child)
             self.tree.addTopLevelItem(top)
@@ -1819,7 +1823,7 @@ class SettingsPage(QWidget):
         ac.addWidget(make_label(
             "Liquid Glass 玻璃视觉支持浅色与深色，可跟随系统自动切换，也可在这里或顶栏按钮手动指定。"
             "按钮点击涟漪、分段控件滑动胶囊等轻动效默认开启，关闭后立即生效，适合低配设备或不喜欢动态效果时使用。", "muted", wrap=True))
-        self.reduce_motion_check = QCheckBox("减少动效（关闭按钮涟漪与滑动过渡）")
+        self.reduce_motion_check = CleanCheckBox("减少动效（关闭按钮涟漪与滑动过渡）")
         self.reduce_motion_check.toggled.connect(self._on_reduce_motion_toggled)
         ac.addWidget(self.reduce_motion_check)
         self.motion_status = make_label("", "tinyMuted")

@@ -1374,6 +1374,72 @@ def paint_clean_check_indicator(painter: QPainter, rect, state, *, enabled: bool
         painter.restore()
 
 
+class CleanCheckBox(QCheckBox):
+    """全应用统一复选框：与表格、流派树共用同一设备像素自绘指示器。"""
+
+    BOX_SLOT = 18
+    GAP = 8
+
+    def __init__(self, text: str = "", parent=None):
+        super().__init__(text, parent)
+        self._hovered = False
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setAttribute(Qt.WidgetAttribute.WA_Hover, True)
+
+    def sizeHint(self) -> QSize:  # noqa: N802
+        fm = self.fontMetrics()
+        width = self.BOX_SLOT + (self.GAP if self.text() else 0) + fm.horizontalAdvance(self.text()) + 2
+        height = max(24, fm.height() + 4)
+        return QSize(width, height)
+
+    def minimumSizeHint(self) -> QSize:  # noqa: N802
+        return self.sizeHint()
+
+    def enterEvent(self, event) -> None:  # noqa: N802
+        self._hovered = True
+        self.update()
+        super().enterEvent(event)
+
+    def leaveEvent(self, event) -> None:  # noqa: N802
+        self._hovered = False
+        self.update()
+        super().leaveEvent(event)
+
+    def paintEvent(self, event) -> None:  # noqa: N802
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        rect = QRectF(self.rect())
+        enabled = self.isEnabled()
+        rtl = self.layoutDirection() == Qt.LayoutDirection.RightToLeft
+        box_x = rect.width() - self.BOX_SLOT if rtl else 0.0
+        indicator = QRectF(box_x, (rect.height() - self.BOX_SLOT) / 2.0, self.BOX_SLOT, self.BOX_SLOT)
+        paint_clean_check_indicator(
+            painter, indicator, self.checkState(), enabled=enabled,
+            hovered=self._hovered and enabled,
+        )
+        text = self.text()
+        if text:
+            gap = self.GAP
+            if rtl:
+                text_rect = QRectF(0.0, 0.0, max(0.0, rect.width() - self.BOX_SLOT - gap), rect.height())
+                align = Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
+            else:
+                text_rect = QRectF(self.BOX_SLOT + gap, 0.0,
+                                   max(0.0, rect.width() - self.BOX_SLOT - gap), rect.height())
+                align = Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
+            painter.setFont(self.font())
+            painter.setPen(theme.color_token("TEXT") if enabled else theme.color_token("TEXT_TERTIARY"))
+            elided = self.fontMetrics().elidedText(text, Qt.TextElideMode.ElideRight, int(text_rect.width()))
+            painter.drawText(text_rect, int(align), elided)
+        if self.hasFocus():
+            focus_pen = QPen(theme.color_token("ACCENT"))
+            focus_pen.setWidthF(1.0)
+            painter.setPen(focus_pen)
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawRoundedRect(rect.adjusted(0.5, 0.5, -0.5, -0.5), 6.0, 6.0)
+        painter.end()
+
+
 class CleanCheckDelegate(QStyledItemDelegate):
     """表格/树统一复选框委托：保留 Qt 的 16px 勾选热区，按设备像素自绘清晰底框与矢量对勾。"""
 
@@ -1451,7 +1517,7 @@ class FilterEditorWidget(QWidget):
         card = make_card()
         l = vbox(card, (18, 14, 18, 14), 8)
         top = hbox()
-        self.genre_check = QCheckBox("按流派")
+        self.genre_check = CleanCheckBox("按流派")
         self.genre_check.setStyleSheet(f"font-size: {theme.fs(11)}; font-weight: 700;")
         self.genre_hint = make_label("小类多选为“或”，大类自动半选；点大类 = 整类", "muted", wrap=True)
         top.addWidget(self.genre_check)
@@ -1504,7 +1570,7 @@ class FilterEditorWidget(QWidget):
         card = make_card()
         l = vbox(card, (18, 14, 18, 14), 8)
         top = hbox()
-        self.artist_check = QCheckBox("按歌手")
+        self.artist_check = CleanCheckBox("按歌手")
         self.artist_check.setStyleSheet(f"font-size: {theme.fs(11)}; font-weight: 700;")
         self.artist_summary = make_label("未选择歌手", "muted", wrap=True)
         self.artist_btn = secondary_button("选择歌手…")
@@ -1524,7 +1590,7 @@ class FilterEditorWidget(QWidget):
         card = make_card()
         l = vbox(card, (18, 14, 18, 14), 8)
         top = hbox()
-        self.time_check = QCheckBox("按上线时间（发行时间）")
+        self.time_check = CleanCheckBox("按上线时间（发行时间）")
         self.time_check.setStyleSheet(f"font-size: {theme.fs(11)}; font-weight: 700;")
         top.addWidget(self.time_check)
         top.addStretch(1)
@@ -1536,9 +1602,9 @@ class FilterEditorWidget(QWidget):
         grid.setContentsMargins(0, 2, 0, 0)
         grid.setHorizontalSpacing(14)
         grid.setVerticalSpacing(8)
-        self.period_checks: dict[str, QCheckBox] = {}
+        self.period_checks: dict[str, CleanCheckBox] = {}
         for idx, (key, label, _lo, _hi) in enumerate(TIME_PERIODS):
-            cb = QCheckBox(label)
+            cb = CleanCheckBox(label)
             cb.toggled.connect(self._on_time_criterion_changed)
             grid.addWidget(cb, idx // 3, idx % 3)
             self.period_checks[key] = cb
