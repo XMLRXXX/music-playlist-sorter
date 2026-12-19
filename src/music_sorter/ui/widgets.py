@@ -8,14 +8,14 @@ from PySide6.QtCore import (
     QVariantAnimation, Property, Signal,
 )
 from PySide6.QtGui import (
-    QColor, QFont, QGuiApplication, QLinearGradient, QPainter, QPainterPath, QPen, QRegularExpressionValidator,
-    QPalette,
+    QColor, QFont, QGuiApplication, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap,
+    QRegularExpressionValidator, QPalette,
 )
 from PySide6.QtWidgets import (
-    QAbstractItemView, QCheckBox, QComboBox, QFrame, QGraphicsDropShadowEffect,
+    QAbstractItemView, QApplication, QCheckBox, QComboBox, QFrame, QGraphicsDropShadowEffect,
     QGraphicsOpacityEffect, QGridLayout, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QListView,
-    QPushButton, QSizePolicy, QSpinBox, QStackedWidget, QStyledItemDelegate, QTreeWidget,
-    QTreeWidgetItem, QVBoxLayout, QWidget,
+    QPushButton, QSizePolicy, QSpinBox, QStackedWidget, QStyle, QStyledItemDelegate,
+    QStyleOptionViewItem, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
 )
 from PySide6.QtCore import QRegularExpression
 
@@ -1280,6 +1280,107 @@ class MetricCard(QFrame):
             self.caption_label.setText(caption)
 
 
+_CHECK_PIXMAP_CACHE: dict[str, QPixmap] = {}
+
+
+def _check_indicator_pixmap(kind: str) -> QPixmap:
+    path = theme.indicator_icon_path(kind)
+    pixmap = _CHECK_PIXMAP_CACHE.get(path)
+    if pixmap is None:
+        pixmap = QPixmap(path)
+        _CHECK_PIXMAP_CACHE[path] = pixmap
+    return pixmap
+
+
+def paint_clean_check_indicator(painter: QPainter, rect, state, *, enabled: bool = True,
+                                hovered: bool = False) -> None:
+    """按整数设备像素绘制 16px 复选框，避免 QSS 小数边框在 125%/150% 下发虚。
+
+    对勾、横杠继续复用 resources/ui 下现有 3x 原图，仅将底框改为 QPainter 绘制。
+    """
+    try:
+        state = Qt.CheckState(state)
+    except Exception:
+        return
+    try:
+        dpr = max(1.0, float(painter.device().devicePixelRatioF()))
+    except Exception:
+        dpr = 1.0
+
+    side_px = max(8, int(math.floor(16.0 * dpr + 0.5)))
+    cx = float(rect.x()) + float(rect.width()) / 2.0
+    cy = float(rect.y()) + float(rect.height()) / 2.0
+    x0_px = int(math.floor(cx * dpr - side_px / 2.0 + 0.5))
+    y0_px = int(math.floor(cy * dpr - side_px / 2.0 + 0.5))
+    box = QRectF(x0_px / dpr, y0_px / dpr, side_px / dpr, side_px / dpr)
+    radius_px = max(2.0, float(math.floor(4.0 * dpr + 0.5)))
+    radius_px = min(radius_px, side_px / 2.0)
+    stroke_px = max(1, int(math.floor(1.25 * dpr + 0.5)))
+
+    accent = theme.color_token("ACCENT")
+    if not enabled:
+        fill = QColor("#EEF2F8") if theme.current_mode() == "light" else QColor("#1B2338")
+        border = QColor("#D5DDEA") if theme.current_mode() == "light" else QColor("#34405A")
+    elif state in (Qt.CheckState.Checked, Qt.CheckState.PartiallyChecked):
+        fill = QColor(accent)
+        border = QColor(accent)
+    else:
+        fill = QColor("#F8FBFF") if theme.current_mode() == "light" else QColor("#1B2440")
+        border = QColor(accent) if hovered else (
+            QColor("#B7C3D7") if theme.current_mode() == "light" else QColor("#6F7F9F")
+        )
+
+    painter.save()
+    try:
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+        outer_radius = radius_px / dpr
+        fill_path = QPainterPath()
+        fill_path.addRoundedRect(box, outer_radius, outer_radius)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(fill)
+        painter.drawPath(fill_path)
+
+        stroke = stroke_px / dpr
+        inset = stroke / 2.0
+        border_rect = box.adjusted(inset, inset, -inset, -inset)
+        inner_radius = max(0.0, (radius_px - stroke_px / 2.0) / dpr)
+        border_path = QPainterPath()
+        border_path.addRoundedRect(border_rect, inner_radius, inner_radius)
+        pen = QPen(border, stroke)
+        pen.setCapStyle(Qt.PenCapStyle.FlatCap)
+        pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+        painter.setPen(pen)
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.drawPath(border_path)
+
+        if state in (Qt.CheckState.Checked, Qt.CheckState.PartiallyChecked):
+            pixmap = _check_indicator_pixmap("dash" if state == Qt.CheckState.PartiallyChecked else "check")
+            if not pixmap.isNull():
+                painter.drawPixmap(box, pixmap, QRectF(pixmap.rect()))
+    finally:
+        painter.restore()
+
+
+class GenreCheckDelegate(QStyledItemDelegate):
+    """第 3 步流派树专用：让 Qt 保留 16px 勾选热区，自绘清晰底框。"""
+
+    def paint(self, painter, option, index):  # noqa: N802
+        super().paint(painter, option, index)
+        if index.data(Qt.ItemDataRole.CheckStateRole) is None:
+            return
+        opt = QStyleOptionViewItem(option)
+        self.initStyleOption(opt, index)
+        widget = opt.widget
+        style = widget.style() if widget is not None else QApplication.style()
+        check_rect = style.subElementRect(QStyle.SubElement.SE_ItemViewItemCheckIndicator, opt, widget)
+        if not check_rect.isValid() or check_rect.isEmpty():
+            return
+        enabled = bool(opt.state & QStyle.StateFlag.State_Enabled)
+        hovered = bool(opt.state & QStyle.StateFlag.State_MouseOver)
+        paint_clean_check_indicator(painter, check_rect, opt.checkState, enabled=enabled, hovered=hovered)
+
+
 class FilterEditorWidget(QWidget):
     """按维度分段的筛选编辑器：流派 / 歌手 / 上线时间。
 
@@ -1364,6 +1465,8 @@ class FilterEditorWidget(QWidget):
 
         self.tree = QTreeWidget()
         self.tree.setObjectName("genreTree")
+        self.tree.setItemDelegate(GenreCheckDelegate(self.tree))
+        self.tree.setMouseTracking(True)
         self.tree.setHeaderHidden(True)
         self.tree.setIndentation(18)
         self.tree.setMinimumHeight(0)

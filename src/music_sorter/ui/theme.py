@@ -711,6 +711,12 @@ _ICON_DIR = Path(__file__).resolve().parent.parent / "resources" / "icons" / "ta
 _TABLER_CACHE: dict[tuple[str, str, int], QIcon] = {}
 _CHECK_ICON = (_UI_ASSETS / "check_white.png").as_posix()
 _DASH_ICON = (_UI_ASSETS / "dash_white.png").as_posix()
+
+
+def indicator_icon_path(kind: str = "check") -> str:
+    """流派树自绘复选框用的 3x 原图路径（不重绘图标）。"""
+    name = "dash_white@3x.png" if str(kind) == "dash" else "check_white@3x.png"
+    return (_UI_ASSETS / name).as_posix()
 _SPIN_UP_ICON = (_ICON_DIR / "spin-up.svg").as_posix()
 _SPIN_DOWN_ICON = (_ICON_DIR / "spin-down.svg").as_posix()
 _CHEVRON_DOWN = (_UI_ASSETS / "chevron_down_light.png").as_posix()
@@ -2029,5 +2035,18 @@ QListWidget#lyricsList::item:selected {{ background: transparent; color: {ACCENT
 QListWidget#queueList::item {{ padding: 8px 10px; border-radius: 10px; color: {TEXT}; }}
 QListWidget#queueList::item:selected {{ background: {ACCENT_SOFT}; color: {TEXT}; }}
 QDialog#commentsDialog {{ background: {SURFACE_SOLID}; }}
+/* 第 3 步流派树：勾选框只保留 16px 热区，底框与勾选态由 GenreCheckDelegate 按设备像素自绘 */
+QTreeWidget#genreTree::indicator,
+QTreeWidget#genreTree::indicator:hover,
+QTreeWidget#genreTree::indicator:checked,
+QTreeWidget#genreTree::indicator:indeterminate,
+QTreeWidget#genreTree::indicator:disabled {{
+    width: 16px;
+    height: 16px;
+    border: none;
+    border-radius: 0px;
+    background: transparent;
+    image: none;
+}}
 """
 

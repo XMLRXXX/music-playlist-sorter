@@ -524,6 +524,102 @@ class UiSmokeTest(unittest.TestCase):
                 sum(tbl.item(i, 0).checkState() == Qt.CheckState.Checked for i in range(tbl.rowCount())), 0)
             win.close()
 
+    def test_genre_tree_checkbox_pixel_aligned_and_clickable(self):
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        try:
+            import math
+            from PySide6.QtCore import Qt, QRectF
+            from PySide6.QtGui import QImage, QPainter
+            from PySide6.QtTest import QTest
+            from PySide6.QtWidgets import QApplication, QStyle, QStyleOptionViewItem
+        except Exception as e:  # pragma: no cover
+            self.skipTest(f"PySide6 is unavailable: {e}")
+        from music_sorter.ui import theme
+        from music_sorter.ui.widgets import (
+            FilterEditorWidget, GenreCheckDelegate, paint_clean_check_indicator,
+        )
+        app = QApplication.instance() or QApplication([])
+        prev_mode = theme.preferred_mode()
+        try:
+            theme.apply_theme(app, "light")
+            ed = FilterEditorWidget(tm.default_taxonomy(), [], sm.empty_filter())
+            self.assertIsInstance(ed.tree.itemDelegate(), GenreCheckDelegate)
+            ed.resize(620, 760)
+            ed.show()
+            app.processEvents()
+            tree = ed.tree
+            top = tree.topLevelItem(0)
+            child = top.child(0)
+            idx = tree.indexFromItem(child)
+            opt = QStyleOptionViewItem()
+            tree.itemDelegate().initStyleOption(opt, idx)
+            opt.widget = tree
+            opt.rect = tree.visualItemRect(child)
+            check_rect = tree.style().subElementRect(QStyle.SubElement.SE_ItemViewItemCheckIndicator, opt, tree)
+            self.assertEqual((check_rect.width(), check_rect.height()), (16, 16))
+            QTest.mouseClick(tree.viewport(), Qt.MouseButton.LeftButton,
+                             Qt.KeyboardModifier.NoModifier, check_rect.center())
+            app.processEvents()
+            self.assertEqual(child.checkState(0), Qt.CheckState.Checked)
+            self.assertEqual(top.checkState(0), Qt.CheckState.PartiallyChecked)
+            self.assertTrue(ed.genre_check.isChecked())
+            QTest.mouseClick(tree.viewport(), Qt.MouseButton.LeftButton,
+                             Qt.KeyboardModifier.NoModifier, check_rect.center())
+            app.processEvents()
+            self.assertEqual(child.checkState(0), Qt.CheckState.Unchecked)
+            self.assertEqual(top.checkState(0), Qt.CheckState.Unchecked)
+            self.assertFalse(ed.genre_check.isChecked())
+            ed.close()
+
+            for mode, border_hex, fill_hex in (
+                ("light", "#b7c3d7", "#f8fbff"),
+                ("dark", "#6f7f9f", "#1b2440"),
+            ):
+                theme.apply_theme(app, mode)
+                for dpr in (1.0, 1.25, 1.5, 1.75, 2.0):
+                    img = QImage(128, 128, QImage.Format.Format_ARGB32_Premultiplied)
+                    img.fill(Qt.GlobalColor.transparent)
+                    img.setDevicePixelRatio(dpr)
+                    painter = QPainter(img)
+                    paint_clean_check_indicator(
+                        painter, QRectF(0, 0, 128 / dpr, 128 / dpr),
+                        Qt.CheckState.Unchecked, enabled=True,
+                    )
+                    painter.end()
+                    side = max(8, int(math.floor(16 * dpr + 0.5)))
+                    x0 = (128 - side) // 2
+                    stroke = max(1, int(math.floor(1.25 * dpr + 0.5)))
+                    # 边框外沿必须紧贴整数设备像素，不允许半透明虚边
+                    self.assertEqual(img.pixelColor(x0 - 1, 64).alpha(), 0, (mode, dpr))
+                    self.assertEqual(img.pixelColor(x0 + side, 64).alpha(), 0, (mode, dpr))
+                    self.assertEqual(img.pixelColor(64, x0 - 1).alpha(), 0, (mode, dpr))
+                    self.assertEqual(img.pixelColor(64, x0 + side).alpha(), 0, (mode, dpr))
+                    for i in range(stroke):
+                        self.assertEqual(img.pixelColor(x0 + i, 64).name(), border_hex, (mode, dpr, i))
+                        self.assertEqual(img.pixelColor(x0 + side - 1 - i, 64).name(), border_hex, (mode, dpr, i))
+                    self.assertEqual(img.pixelColor(x0 + stroke, 64).name(), fill_hex, (mode, dpr))
+                    self.assertEqual(img.pixelColor(64, x0 + stroke).name(), fill_hex, (mode, dpr))
+
+            theme.apply_theme(app, "dark")
+            img = QImage(128, 128, QImage.Format.Format_ARGB32_Premultiplied)
+            img.fill(Qt.GlobalColor.transparent)
+            img.setDevicePixelRatio(1.5)
+            painter = QPainter(img)
+            paint_clean_check_indicator(
+                painter, QRectF(0, 0, 128 / 1.5, 128 / 1.5),
+                Qt.CheckState.Checked, enabled=True,
+            )
+            painter.end()
+            white_pixels = [
+                img.pixelColor(x, y)
+                for x in range(56, 72) for y in range(56, 72)
+                if img.pixelColor(x, y).red() > 220 and img.pixelColor(x, y).green() > 220
+                and img.pixelColor(x, y).blue() > 220
+            ]
+            self.assertTrue(white_pixels)
+        finally:
+            theme.apply_theme(app, prev_mode)
+
 
 
 class FeedbackV201Test(unittest.TestCase):
