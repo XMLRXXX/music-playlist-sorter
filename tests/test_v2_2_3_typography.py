@@ -74,10 +74,13 @@ class TypographyTests(unittest.TestCase):
             try:
                 win.show()
                 self.app.processEvents()
-                for key, button in win.nav_buttons.items():
-                    y = button.mapTo(win, QPoint(0, 0)).y()
-                    self.assertEqual(y % 2, 0, f"{key} y={y} 会导致 150% 下落到半设备像素")
-                    self.assertEqual(button.height() % 2, 0)
+                for collapsed in (False, True):
+                    win._set_sidebar_collapsed(collapsed)
+                    self.app.processEvents()
+                    for key, button in win.nav_buttons.items():
+                        y = button.mapTo(win, QPoint(0, 0)).y()
+                        self.assertEqual(y % 2, 0, f"{key} collapsed={collapsed} y={y} 会导致 150% 下落到半设备像素")
+                        self.assertEqual(button.height() % 2, 0)
             finally:
                 win.close()
 
