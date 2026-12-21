@@ -162,7 +162,7 @@ class VersionAndDocsTests(unittest.TestCase):
         for heading in ("## Windows 桌面版 2.7.2", "## Android 手机版 0.5.30"):
             seg = changelog[changelog.index(heading):]
             self.assertIn("剔除歌手", seg[:seg.find("\n## ", 5)] if "\n## " in seg[5:] else seg)
-        self.assertIn("MusicSorter-Android-v0.5.30.apk", (ROOT / "README.md").read_text(encoding="utf-8"))
+        self.assertIn(f"MusicSorter-Android-v{ver}.apk", (ROOT / "README.md").read_text(encoding="utf-8"))
         self.assertIn("test_v2_7_2_exclude_artists.py", (ROOT / "docs/DEV.md").read_text(encoding="utf-8"))
 
 

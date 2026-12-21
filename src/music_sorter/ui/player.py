@@ -1,16 +1,18 @@
 from __future__ import annotations
 
 import html as html_mod
+import json
 import os
 import random
 import re
 import time
 from bisect import bisect_right
+from pathlib import Path
 from urllib.parse import urlparse
 
 import requests
 from PySide6.QtCore import (
-    QEasingCurve, QElapsedTimer, QObject, QPoint, QPointF, QPropertyAnimation, QRect, QRectF, QSize, Qt,
+    QEasingCurve, QElapsedTimer, QEvent, QObject, QPoint, QPointF, QPropertyAnimation, QRect, QRectF, QSize, Qt,
     QTimer, QUrl, Signal,
 )
 from PySide6.QtGui import (
@@ -72,6 +74,49 @@ PLAY_MODE_ICONS = {
 FADE_IN_MS = 220
 FADE_OUT_MS = 140
 FADE_TICK_MS = 16
+SESSION_FILE = "player_session.json"
+SUPPORTED_PLATFORMS = ("qq", "netease")
+
+
+def _session_path(data_dir) -> Path | None:
+    if data_dir is None:
+        return None
+    try:
+        return Path(data_dir) / SESSION_FILE
+    except Exception:
+        return None
+
+
+def read_player_session(data_dir) -> dict | None:
+    """读取上次播放会话（只含公开曲目信息与进度，不含账号凭据）。"""
+    path = _session_path(data_dir)
+    if path is None:
+        return None
+    try:
+        if not path.exists():
+            return None
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else None
+    except Exception:
+        return None
+
+
+def load_last_platform(data_dir) -> str:
+    """上次播放会话所属平台；没有有效会话时返回空串。"""
+    data = read_player_session(data_dir)
+    if not isinstance(data, dict):
+        return ""
+    platform = str(data.get("platform") or "")
+    if platform not in SUPPORTED_PLATFORMS:
+        return ""
+    rows = data.get("queue")
+    try:
+        idx = int(data.get("index", -1))
+    except (TypeError, ValueError):
+        return ""
+    if not isinstance(rows, list) or not rows or not (0 <= idx < len(rows)):
+        return ""
+    return platform
 
 
 def smoothstep(t: float) -> float:
@@ -393,6 +438,97 @@ class PlayerController(QObject):
         self._save_timer = QTimer(self)
         self._save_timer.setSingleShot(True)
         self._save_timer.timeout.connect(self._write_settings)
+        self._restore_session = read_player_session(getattr(state, "data_dir", None))
+        self._last_position_ms = 0
+        self._last_session_save = 0.0
+        self._session_timer = QTimer(self)
+        self._session_timer.setSingleShot(True)
+        self._session_timer.setInterval(1200)
+        self._session_timer.timeout.connect(self._save_session)
+
+    # ---------- 播放会话持久化（重启恢复） ----------
+    def _session_snapshot(self) -> dict:
+        row = self._current_row
+        index = self.index
+        if row is None and isinstance(index, int) and 0 <= index < len(self.queue):
+            row = self.queue[index]
+        pos = self._last_position_ms
+        if self._player is not None and row is not None:
+            try:
+                if self._player.source().isValid():
+                    current = int(self._player.position() or 0)
+                    if current > 0:
+                        pos = current
+            except Exception:
+                pass
+        return {
+            "version": 1,
+            "platform": self.platform,
+            "queue": [dict(r) for r in self.queue if isinstance(r, dict)],
+            "index": int(index) if row is not None else -1,
+            "position_ms": max(0, int(pos or 0)),
+            "duration_ms": max(0, int(self._duration_ms or 0)),
+            "liked_all": bool(self._liked_all),
+            "saved_at": int(time.time()),
+        }
+
+    def _schedule_session_save(self) -> None:
+        try:
+            if not self._session_timer.isActive():
+                self._session_timer.start()
+        except Exception:
+            pass
+
+    def _save_session(self, force: bool = False) -> None:
+        path = _session_path(getattr(self.state, "data_dir", None))
+        if path is None:
+            return
+        now = time.time()
+        if not force and now - self._last_session_save < 1.0:
+            return
+        self._last_session_save = now
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = path.with_name(path.name + ".tmp")
+            tmp.write_text(json.dumps(self._session_snapshot(), ensure_ascii=False), encoding="utf-8")
+            os.replace(tmp, path)
+        except Exception:
+            pass
+
+    def restore_last_session(self) -> bool:
+        """恢复上次播放的队列、歌曲与进度（不自动出声）。"""
+        session = self._restore_session
+        if not isinstance(session, dict):
+            return False
+        platform = str(session.get("platform") or "")
+        if platform != self.platform:
+            return False
+        rows = session.get("queue")
+        try:
+            idx = int(session.get("index", -1))
+            pos = max(0, int(session.get("position_ms", 0) or 0))
+        except (TypeError, ValueError):
+            return False
+        if not isinstance(rows, list) or not rows or not (0 <= idx < len(rows)):
+            return False
+        clean_rows = [dict(r) for r in rows if isinstance(r, dict)]
+        if len(clean_rows) != len(rows):
+            return False
+        self._restore_session = None
+        self.stop()
+        self.queue = clean_rows
+        self.index = idx
+        self._current_row = dict(clean_rows[idx])
+        self._liked_all = bool(session.get("liked_all"))
+        self._shuffle_history = []
+        self._last_position_ms = pos
+        if self._liked_all:
+            self._liked_set(platform).update(song_key(r) for r in clean_rows)
+        self.queue_changed.emit(list(self.queue))
+        self._load_current(autoplay=False, resume_ms=pos)
+        if pos > 0:
+            self.message.emit(f"已恢复上次播放进度：{format_time(pos)}")
+        return True
 
     # ---------- 基础状态 ----------
     def current_row(self) -> dict | None:
@@ -594,6 +730,7 @@ class PlayerController(QObject):
         self.play_mode_changed.emit(self.play_mode)
         self.shuffle_changed.emit(self.shuffle)
         self.playback_changed.emit(False)
+        self._save_session(force=True)
 
     def play_queue(self, platform: str, rows, index: int, liked_all: bool = False) -> None:
         rows_list = [dict(r) for r in (rows or []) if isinstance(r, dict)]
@@ -614,6 +751,7 @@ class PlayerController(QObject):
             if liked_all:
                 self._liked_set(self.platform).update(song_key(r) for r in rows_list)
             self._shuffle_history = []
+            self._last_position_ms = 0
             self.queue_changed.emit(list(self.queue))
             self._load_current(autoplay=True, resume_ms=0)
 
@@ -629,8 +767,87 @@ class PlayerController(QObject):
                 if self.play_mode == PLAY_MODE_RANDOM and self.index != idx and self.index >= 0:
                     self._shuffle_history.append(self.index)
                 self.index = idx
+                self._last_position_ms = 0
                 self._load_current(autoplay=autoplay, resume_ms=0)
             self._switch_with_fade_out(start)
+
+    # ---------- 正在播放页的队列操作 ----------
+    def play_next(self, index: int) -> bool:
+        """把队列中的某一首移到当前歌曲之后，作为下一首播放。"""
+        try:
+            idx = int(index)
+        except (TypeError, ValueError):
+            return False
+        if not (0 <= idx < len(self.queue)) or idx == self.index:
+            return False
+        row = self.queue.pop(idx)
+        if self.index >= 0 and idx < self.index:
+            self.index -= 1
+        if self.index >= 0:
+            insert_at = min(len(self.queue), self.index + 1)
+        else:
+            insert_at = 0
+        self.queue.insert(insert_at, row)
+        self._shuffle_history = []
+        self.queue_changed.emit(list(self.queue))
+        self._schedule_session_save()
+        return True
+
+    def remove_from_queue(self, index: int) -> bool:
+        """从队列移除一首；移除正在播放的歌曲时自动切到下一首（若还有）。"""
+        try:
+            idx = int(index)
+        except (TypeError, ValueError):
+            return False
+        if not (0 <= idx < len(self.queue)):
+            return False
+        if idx != self.index:
+            self.queue.pop(idx)
+            if self.index > idx:
+                self.index -= 1
+                self._last_position_ms = 0
+            self.queue_changed.emit(list(self.queue))
+            self._schedule_session_save()
+            return True
+        if len(self.queue) <= 1:
+            self.clear_queue()
+            return True
+        remaining = self.queue[:idx] + self.queue[idx + 1:]
+
+        def start():
+            self.queue = remaining
+            self.index = min(idx, len(remaining) - 1)
+            self._shuffle_history = []
+            self._last_position_ms = 0
+            self.queue_changed.emit(list(self.queue))
+            self._load_current(autoplay=True, resume_ms=0)
+
+        self._switch_with_fade_out(start)
+        return True
+
+    def clear_queue(self) -> None:
+        """清空播放队列并停止当前播放。"""
+        try:
+            self.stop()
+        except Exception:
+            pass
+        self.queue = []
+        self.index = -1
+        self._current_row = None
+        self._info = None
+        self._liked_all = False
+        self._shuffle_history = []
+        self._duration_ms = 0
+        self._resume_ms = 0
+        self._last_position_ms = 0
+        self.queue_changed.emit([])
+        self.lyrics_loaded.emit([])
+        self.track_changed.emit(None)
+        self.position_changed.emit(0, 0)
+        self.comments_ready.emit({"count": 0, "display": "", "loading": False})
+        self.cover_changed.emit(None)
+        self.liked_changed.emit(False)
+        self._save_session(force=True)
 
     def _next_random_index(self) -> int:
         if len(self.queue) <= 1:
@@ -707,6 +924,7 @@ class PlayerController(QObject):
         self._info = None
         self._pending_autoplay = bool(autoplay)
         self._resume_ms = max(0, int(resume_ms or 0))
+        self._last_position_ms = self._resume_ms
         self._duration_ms = 0
         self._fallback_for_token = -1
         self._loading = True
@@ -731,6 +949,7 @@ class PlayerController(QObject):
             "requested": quality, "loading": True,
         })
         self.position_changed.emit(self._resume_ms, 0)
+        self._schedule_session_save()
 
         info_key = (platform, key, quality)
         cached_info = self._info_cache.get(info_key)
@@ -904,6 +1123,7 @@ class PlayerController(QObject):
             self.position_changed.emit(self._resume_ms, self._duration_ms)
         except Exception as e:  # noqa: BLE001
             self.error.emit(f"播放器启动失败：{e}")
+        self._schedule_session_save()
 
     def toggle_play(self) -> None:
         if not self.queue or self.index < 0:
@@ -1039,7 +1259,9 @@ class PlayerController(QObject):
                 total = 0
         if total <= 0:
             total = self._duration_ms
-        self.position_changed.emit(int(ms or 0), max(0, total))
+        self._last_position_ms = int(ms or 0)
+        self.position_changed.emit(self._last_position_ms, max(0, total))
+        self._schedule_session_save()
 
     def _on_player_duration(self, dur) -> None:
         try:
@@ -1061,6 +1283,7 @@ class PlayerController(QObject):
         if playing and self._pending_fade_in:
             self._begin_fade_in()
         self.playback_changed.emit(bool(playing))
+        self._schedule_session_save()
 
     def _on_media_status(self, status) -> None:
         if QMediaPlayer is None:
@@ -1289,6 +1512,7 @@ class PlayerController(QObject):
 
     def shutdown(self) -> None:
         """关闭窗口时完整停止并销毁播放器，避免 QtMultimedia / FFmpeg 线程拖住进程退出。"""
+        self._save_session(force=True)
         try:
             self.stop()
         except Exception:
@@ -1301,6 +1525,8 @@ class PlayerController(QObject):
         try:
             if self._save_timer.isActive():
                 self._save_timer.stop()
+            if self._session_timer.isActive():
+                self._session_timer.stop()
         except Exception:
             pass
         try:
@@ -1774,12 +2000,15 @@ class PlayModePopup(QFrame):
 class PlayerBar(QFrame):
     toggle_lyrics_requested = Signal()
     toggle_queue_requested = Signal()
+    open_now_playing_requested = Signal()
+    mini_mode_requested = Signal()
 
     _TABLER = {
         "play": "player-play", "pause": "player-pause", "prev": "player-track-prev",
         "next": "player-track-next", "shuffle": "shuffle", "volume": "volume-2",
         "mute": "volume-off", "heart": "heart", "heart_filled": "heart-filled",
         "queue": "playlist", "comment": "message-circle",
+        "expand": "maximize", "mini": "pip",
     }
 
     def __init__(self, controller: PlayerController, parent=None):
@@ -1832,14 +2061,19 @@ class PlayerBar(QFrame):
 
         # ---------- 左：封面 + 歌名/歌手 + 喜欢/评论/更多 ----------
         left = QWidget()
+        self._left_click_area = left
         left.setMinimumWidth(200)
         left.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+        left.setCursor(Qt.CursorShape.PointingHandCursor)
+        left.setToolTip("点击展开正在播放页")
+        left.installEventFilter(self)
         ll = QHBoxLayout(left)
         ll.setContentsMargins(0, 0, 0, 0)
         ll.setSpacing(10)
         self.cover_label = QLabel()
         self.cover_label.setFixedSize(48, 48)
         self.cover_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.cover_label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
         ll.addWidget(self.cover_label, 0, Qt.AlignmentFlag.AlignVCenter)
         info = QVBoxLayout()
         info.setContentsMargins(0, 0, 0, 0)
@@ -1849,6 +2083,7 @@ class PlayerBar(QFrame):
         title_row.setSpacing(5)
         self.title_label = ElidedLabel("未在播放")
         self.title_label.setObjectName("playerTitle")
+        self.title_label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
         self.vip_badge = QLabel("VIP")
         self.vip_badge.setObjectName("vipBadge")
         self.vip_badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -1943,7 +2178,7 @@ class PlayerBar(QFrame):
         right.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
         rl = QHBoxLayout(right)
         rl.setContentsMargins(0, 0, 0, 0)
-        rl.setSpacing(4)
+        rl.setSpacing(3)
         rl.addStretch(1)
         self.volume_btn = self._icon_button("volume", "静音", 18)
         self.volume_slider = QSlider(Qt.Orientation.Horizontal)
@@ -1970,7 +2205,12 @@ class PlayerBar(QFrame):
         self.lyrics_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.lyrics_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.queue_btn = self._icon_button("queue", "播放队列", 18, checkable=True)
-        for w in (self.volume_btn, self.volume_slider, sep, self.quality_btn, self.lyrics_btn, self.queue_btn):
+        self.expand_btn = self._icon_button("expand", "展开正在播放页", 17)
+        self.expand_btn.setFixedSize(28, 28)
+        self.mini_btn = self._icon_button("mini", "迷你播放模式", 17)
+        self.mini_btn.setFixedSize(28, 28)
+        for w in (self.volume_btn, self.volume_slider, sep, self.quality_btn, self.lyrics_btn,
+                  self.queue_btn, self.expand_btn, self.mini_btn):
             rl.addWidget(w)
         root.addWidget(right, 0, 2, 1, 1, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         root.setColumnStretch(0, 1)
@@ -1980,6 +2220,14 @@ class PlayerBar(QFrame):
     def resizeEvent(self, event) -> None:  # noqa: N802
         super().resizeEvent(event)
         self._apply_responsive()
+
+    def eventFilter(self, obj, event) -> bool:  # noqa: N802
+        if obj is getattr(self, "_left_click_area", None):
+            if event.type() == QEvent.Type.MouseButtonRelease and event.button() == Qt.MouseButton.LeftButton:
+                if self._for_row:
+                    self.open_now_playing_requested.emit()
+                    return True
+        return super().eventFilter(obj, event)
 
     def _apply_responsive(self) -> None:
         """窄窗（<1040px）折叠音量滑条，仅保留静音按钮；加宽后恢复。"""
@@ -2005,6 +2253,8 @@ class PlayerBar(QFrame):
         self.quality_btn.clicked.connect(self._open_quality_popup)
         self.lyrics_btn.clicked.connect(self.toggle_lyrics_requested.emit)
         self.queue_btn.clicked.connect(self.toggle_queue_requested.emit)
+        self.expand_btn.clicked.connect(self.open_now_playing_requested.emit)
+        self.mini_btn.clicked.connect(self.mini_mode_requested.emit)
 
         c.track_changed.connect(self._on_track_changed)
         c.playback_changed.connect(self._on_playback_changed)
@@ -2063,6 +2313,8 @@ class PlayerBar(QFrame):
         self.play_btn.setToolTip("播放")
         self.lyrics_btn.setEnabled(False)
         self.queue_btn.setEnabled(False)
+        self.expand_btn.setEnabled(False)
+        self.mini_btn.setEnabled(False)
         self.seek_slider.setEnabled(False)
         self.seek_slider.blockSignals(True)
         self.seek_slider.setRange(0, 0)
@@ -2116,6 +2368,8 @@ class PlayerBar(QFrame):
         self.more_btn.setEnabled(True)
         self.lyrics_btn.setEnabled(True)
         self.queue_btn.setEnabled(True)
+        self.expand_btn.setEnabled(True)
+        self.mini_btn.setEnabled(True)
         if meta.get("loading"):
             self.comment_btn.setText("")
             self.comment_btn.setToolTip("正在读取评论数…")

@@ -4,16 +4,17 @@ import os
 import sys
 import threading
 
-from PySide6.QtCore import QEasingCurve, QEvent, QPoint, QPropertyAnimation, QRect, QSize, Qt, QTimer
-from PySide6.QtGui import QColor, QCursor, QPainter, QPainterPath, QPen
+from PySide6.QtCore import QEasingCurve, QEvent, QPoint, QPropertyAnimation, QRect, QSize, Qt, QTimer, QUrl
+from PySide6.QtGui import QAction, QColor, QCursor, QKeySequence, QPainter, QPainterPath, QPen, QShortcut
 from PySide6.QtWidgets import (
-    QApplication, QButtonGroup, QFrame, QHBoxLayout, QLabel, QMainWindow, QMessageBox,
-    QPushButton, QSizePolicy, QStackedWidget, QVBoxLayout, QWidget,
+    QApplication, QButtonGroup, QFrame, QHBoxLayout, QLabel, QMainWindow, QMenu, QMessageBox,
+    QPushButton, QSizePolicy, QStackedWidget, QSystemTrayIcon, QVBoxLayout, QWidget,
 )
 
 from . import theme
 from .pages import LikesPage, PlaylistPage, SettingsPage, TaxonomyPage
-from .player import LyricsPanel, PlayerBar, PlayerController, QueuePanel
+from .player import LyricsPanel, PlayerBar, PlayerController, QueuePanel, load_last_platform
+from .player_extras import DesktopLyricsWindow, MiniPlayerWindow, NowPlayingPage
 from .widgets import AmbientBackground, SegmentedControl, hbox, make_label, vbox
 from .wizard import WizardPage
 from .workers import run_task
@@ -27,6 +28,7 @@ _PAGE_TITLES = {
     "likes": "喜欢管理",
     "taxonomy": "分类与命名",
     "settings": "设置",
+    "nowplaying": "",
 }
 
 _NAV_ITEMS = (
@@ -126,8 +128,22 @@ class MainWindow(QMainWindow):
         self._closing = False
         self._shutdown_done = False
         self._force_exit_on_close = False
-        self.platform = "qq"
+        self.platform = load_last_platform(getattr(state, "data_dir", None)) or "qq"
         self._current_page = "wizard"
+        self._now_return_page = "wizard"
+        self._immersive = False
+        self._outer_layout = None
+        self._topbar = None
+        self._tray = None
+        self._tray_menu = None
+        self._tray_play_action = None
+        self._tray_lyrics_action = None
+        self._tray_mini_action = None
+        self._lyrics_overlay: DesktopLyricsWindow | None = None
+        self._mini_window: MiniPlayerWindow | None = None
+        self._app_shortcuts: list[QShortcut] = []
+        self._hotkeys_registered = False
+        self._restore_session_scheduled = False
         self._sidebar_collapsed = self._load_sidebar_collapsed()
         self._nav_toggle_buttons: dict[str, tuple[QPushButton, str, str]] = {}
         self.setWindowTitle("MusicSorter · 歌单整理工作台")
@@ -147,14 +163,17 @@ class MainWindow(QMainWindow):
         self._titlebar_no_drag_widgets: list[QWidget] = []
         self._win_handle_ready = False
         self._build_ui()
+        self._setup_player_extras()
         self._connect_system_theme_watch()
         self.refresh_account_async()
+        QTimer.singleShot(0, self._restore_player_session)
 
     def _build_ui(self) -> None:
         """构建整窗界面；主题切换时可在保留数据状态的前提下重建一套新皮肤。"""
         root = AmbientBackground()
         self.setCentralWidget(root)
         outer = QHBoxLayout(root)
+        self._outer_layout = outer
         outer.setContentsMargins(12, 12, 12, 12)
         outer.setSpacing(12)
         outer.addWidget(self._build_sidebar())
@@ -165,7 +184,8 @@ class MainWindow(QMainWindow):
         cl = QVBoxLayout(content)
         cl.setContentsMargins(0, 0, 0, 0)
         cl.setSpacing(10)
-        cl.addWidget(self._build_topbar())
+        self._topbar = self._build_topbar()
+        cl.addWidget(self._topbar)
         self.stack = QStackedWidget()
         cl.addWidget(self.stack, 1)
         self.player = PlayerController(self.state, self)
@@ -178,12 +198,14 @@ class MainWindow(QMainWindow):
         self.likes_page = LikesPage(self.state, self.platform)
         self.taxonomy_page = TaxonomyPage(self.state, self.platform)
         self.settings_page = SettingsPage(self.state, self.platform)
+        self.now_playing_page = NowPlayingPage(self.player)
         self.pages = {
             "wizard": self.wizard,
             "playlist": self.playlist_page,
             "likes": self.likes_page,
             "taxonomy": self.taxonomy_page,
             "settings": self.settings_page,
+            "nowplaying": self.now_playing_page,
         }
         for page in self.pages.values():
             self.stack.addWidget(page)
@@ -199,18 +221,26 @@ class MainWindow(QMainWindow):
         self.queue_panel.closed.connect(lambda: self.player_bar.set_external_toggle("queue", False))
         self.player_bar.toggle_lyrics_requested.connect(self._toggle_lyrics_panel)
         self.player_bar.toggle_queue_requested.connect(self._toggle_queue_panel)
+        self.player_bar.open_now_playing_requested.connect(self._open_now_playing)
+        self.player_bar.mini_mode_requested.connect(self._toggle_mini_mode)
+        self.now_playing_page.back_requested.connect(self._exit_now_playing)
+        self.now_playing_page.immersive_requested.connect(self._set_immersive)
+        self.now_playing_page.desktop_lyrics_requested.connect(self._toggle_desktop_lyrics)
+        self.now_playing_page.mini_mode_requested.connect(self._toggle_mini_mode)
         self.player.vip_corrected.connect(self._on_vip_corrected)
 
         self.nav_buttons["wizard"].setChecked(True)
         self.stack.setCurrentWidget(self.wizard)
         self._current_page = "wizard"
+        self._immersive = False
         if self.platform != "qq":
             self.platform_seg.set_current(self.platform, emit=False)
             self.wizard.set_platform(self.platform)
             self.playlist_page.set_platform(self.platform)
             self.likes_page.set_platform(self.platform)
             self.taxonomy_page.set_platform(self.platform)
-            self.player.set_platform(self.platform)
+            # 仅恢复平台字段；不调用 set_platform，避免在 UI 构建阶段把待恢复的磁盘会话清空。
+            self.player.platform = self.platform
 
     def _current_page_key(self) -> str:
         for key, page in getattr(self, "pages", {}).items():
@@ -264,6 +294,10 @@ class MainWindow(QMainWindow):
         page = self._current_page_key()
         platform = self.platform
         try:
+            self._teardown_player_extras()
+        except Exception:
+            pass
+        try:
             self.wizard.shutdown()
         except Exception:
             pass
@@ -274,8 +308,10 @@ class MainWindow(QMainWindow):
         self._build_ui()
         self._current_page = page
         self.show_page(page)
+        self._setup_player_extras()
         self._apply_native_window_style()
         self.refresh_account_async()
+        QTimer.singleShot(0, self._restore_player_session)
 
     # ---------------- 左侧边栏 ----------------
     def _load_sidebar_collapsed(self) -> bool:
@@ -647,6 +683,9 @@ class MainWindow(QMainWindow):
                     return True, 0
                 if msg.message == 0x0084:  # WM_NCHITTEST
                     return True, self._win_hit_test(hwnd)
+                if msg.message == 0x0312:  # WM_HOTKEY
+                    self._handle_global_hotkey(int(msg.wParam))
+                    return True, 0
             except Exception:
                 pass
         return super().nativeEvent(eventType, message)
@@ -656,12 +695,20 @@ class MainWindow(QMainWindow):
         if not self._win_handle_ready:
             self._win_handle_ready = True
             self._apply_native_window_style()
+        self._register_global_hotkeys()
+        if getattr(self, "_pending_lyrics_show", False) and self._lyrics_overlay is not None:
+            self._pending_lyrics_show = False
+            if self._lyrics_overlay.preference_enabled():
+                self._lyrics_overlay.show_lyrics()
+                self._sync_lyrics_overlay_state(True)
         QTimer.singleShot(0, self._sync_nav_indicator)
 
     def show_page(self, key: str) -> None:
         page = self.pages.get(key)
         if page is None:
             return
+        if key != "nowplaying" and self._immersive:
+            self._set_immersive(False)
         self.stack.setCurrentWidget(page)
         self._current_page = key
         if hasattr(self, "_topbar_title"):
@@ -730,6 +777,11 @@ class MainWindow(QMainWindow):
         self.player_bar.set_external_toggle("lyrics", False)
         self.player_bar.set_external_toggle("queue", False)
         self.player.set_platform(key)
+        if self._immersive:
+            self._set_immersive(False)
+        if self._current_page == "nowplaying":
+            self.show_page(self._now_return_page or "wizard")
+            self._now_return_page = "wizard"
         current = self.stack.currentWidget()
         if current is not self.wizard and hasattr(current, "on_show"):
             current.on_show()
@@ -856,6 +908,299 @@ class MainWindow(QMainWindow):
             self.queue_panel.hide()
         self.player_bar.set_external_toggle("queue", show)
 
+    # ---------------- 正在播放 / 沉浸 / 迷你 / 桌面歌词 ----------------
+    def _open_now_playing(self) -> None:
+        current = self._current_page_key()
+        if current != "nowplaying":
+            self._now_return_page = current
+        self.lyrics_panel.hide()
+        self.queue_panel.hide()
+        self.player_bar.set_external_toggle("lyrics", False)
+        self.player_bar.set_external_toggle("queue", False)
+        self.show_page("nowplaying")
+        self.now_playing_page.on_show()
+
+    def _exit_now_playing(self) -> None:
+        if self._immersive:
+            self._set_immersive(False)
+        target = self._now_return_page or "wizard"
+        if target == "nowplaying":
+            target = "wizard"
+        self._now_return_page = "wizard"
+        self.show_page(target)
+
+    def _handle_escape(self) -> None:
+        if self._immersive:
+            self._set_immersive(False)
+            return
+        if self._current_page_key() == "nowplaying":
+            self._exit_now_playing()
+
+    def _set_immersive(self, enabled: bool) -> None:
+        enabled = bool(enabled)
+        if enabled == self._immersive:
+            self.now_playing_page.set_immersive_state(enabled)
+            return
+        self._immersive = enabled
+        if self._immersive:
+            self.lyrics_panel.hide()
+            self.queue_panel.hide()
+            self.player_bar.set_external_toggle("lyrics", False)
+            self.player_bar.set_external_toggle("queue", False)
+            self._sidebar.hide()
+            if self._topbar is not None:
+                self._topbar.hide()
+            self.player_bar.hide()
+            if self._outer_layout is not None:
+                self._outer_layout.setContentsMargins(0, 0, 0, 0)
+        else:
+            self._sidebar.show()
+            if self._topbar is not None:
+                self._topbar.show()
+            self.player_bar.show()
+            if self._outer_layout is not None:
+                self._outer_layout.setContentsMargins(12, 12, 12, 12)
+            self._apply_sidebar_collapsed_state()
+        self.now_playing_page.set_immersive_state(self._immersive)
+
+    def _setup_player_extras(self) -> None:
+        self._tray_playing = False
+        self._pending_lyrics_show = False
+        self._lyrics_overlay = DesktopLyricsWindow(self.player, getattr(self.state, "data_dir", None))
+        self._lyrics_overlay.visibilityChanged.connect(self._sync_lyrics_overlay_state)
+        self._mini_window = MiniPlayerWindow(self.player)
+        self._mini_window.restore_requested.connect(self._restore_from_mini)
+        self.player.playback_changed.connect(self._on_playback_for_tray)
+        self.player.track_changed.connect(self._refresh_tray_state)
+        self._setup_tray()
+        self._setup_app_shortcuts()
+        if self._lyrics_overlay.preference_enabled():
+            if self.isVisible():
+                self._lyrics_overlay.show_lyrics()
+            else:
+                self._pending_lyrics_show = True
+        self._sync_lyrics_overlay_state(self._lyrics_overlay.isVisible())
+        self._refresh_tray_state()
+
+    def _teardown_player_extras(self) -> None:
+        self._unregister_global_hotkeys()
+        for sc in self._app_shortcuts:
+            try:
+                sc.deleteLater()
+            except Exception:
+                pass
+        self._app_shortcuts = []
+        if self._tray is not None:
+            try:
+                self._tray.hide()
+                self._tray.deleteLater()
+            except Exception:
+                pass
+            self._tray = None
+            self._tray_menu = None
+            self._tray_play_action = None
+            self._tray_lyrics_action = None
+            self._tray_mini_action = None
+        if self._mini_window is not None:
+            try:
+                self._mini_window.shutdown()
+                self._mini_window.deleteLater()
+            except Exception:
+                pass
+            self._mini_window = None
+        if self._lyrics_overlay is not None:
+            try:
+                self._lyrics_overlay.shutdown()
+                self._lyrics_overlay.deleteLater()
+            except Exception:
+                pass
+            self._lyrics_overlay = None
+        self._pending_lyrics_show = False
+
+    def _setup_tray(self) -> None:
+        if not QSystemTrayIcon.isSystemTrayAvailable():
+            return
+        tray = QSystemTrayIcon(theme.app_icon(), self)
+        tray.setToolTip("MusicSorter")
+        menu = QMenu(self)
+        act_show = menu.addAction("显示主窗口")
+        act_show.triggered.connect(self._restore_main_window)
+        self._tray_play_action = menu.addAction("播放")
+        self._tray_play_action.triggered.connect(self.player.toggle_play)
+        act_prev = menu.addAction("上一首")
+        act_prev.triggered.connect(self.player.previous)
+        act_next = menu.addAction("下一首")
+        act_next.triggered.connect(self.player.next)
+        menu.addSeparator()
+        self._tray_mini_action = menu.addAction("迷你模式")
+        self._tray_mini_action.triggered.connect(self._toggle_mini_mode)
+        self._tray_lyrics_action = menu.addAction("桌面歌词")
+        self._tray_lyrics_action.setCheckable(True)
+        self._tray_lyrics_action.triggered.connect(self._set_desktop_lyrics_visible)
+        menu.addSeparator()
+        act_quit = menu.addAction("退出 MusicSorter")
+        act_quit.triggered.connect(self._quit_from_tray)
+        self._tray_menu = menu
+        self._tray = tray
+        tray.setContextMenu(menu)
+        tray.activated.connect(self._on_tray_activated)
+        tray.show()
+
+    def _setup_app_shortcuts(self) -> None:
+        bindings = [
+            ("Esc", self._handle_escape, Qt.ShortcutContext.WindowShortcut),
+            ("Ctrl+Alt+Space", self.player.toggle_play, Qt.ShortcutContext.ApplicationShortcut),
+            ("Ctrl+Alt+Left", self.player.previous, Qt.ShortcutContext.ApplicationShortcut),
+            ("Ctrl+Alt+Right", self.player.next, Qt.ShortcutContext.ApplicationShortcut),
+            ("Ctrl+Alt+L", self._toggle_desktop_lyrics, Qt.ShortcutContext.ApplicationShortcut),
+            ("Ctrl+Alt+M", self._toggle_mini_mode, Qt.ShortcutContext.ApplicationShortcut),
+        ]
+        for seq, slot, context in bindings:
+            sc = QShortcut(QKeySequence(seq), self)
+            sc.setContext(context)
+            sc.activated.connect(slot)
+            self._app_shortcuts.append(sc)
+
+    def _on_playback_for_tray(self, playing: bool) -> None:
+        self._tray_playing = bool(playing)
+        self._refresh_tray_state()
+
+    def _refresh_tray_state(self, *_args) -> None:
+        if self._tray is None:
+            return
+        row = self.player.current_row() if self.player is not None else None
+        if isinstance(row, dict) and row:
+            title = str(row.get("歌名") or "未知歌曲")
+            artist = str(row.get("歌手") or "")
+            self._tray.setToolTip(f"MusicSorter · {title}" + (f" - {artist}" if artist else ""))
+        else:
+            self._tray.setToolTip("MusicSorter")
+        if self._tray_play_action is not None:
+            self._tray_play_action.setText("暂停" if getattr(self, "_tray_playing", False) else "播放")
+        if self._tray_mini_action is not None:
+            visible = bool(self._mini_window and self._mini_window.isVisible())
+            self._tray_mini_action.setText("返回主窗口" if visible else "迷你模式")
+        if self._tray_lyrics_action is not None:
+            visible = bool(self._lyrics_overlay and self._lyrics_overlay.isVisible())
+            self._tray_lyrics_action.setChecked(visible)
+
+    def _on_tray_activated(self, reason) -> None:
+        try:
+            reasons = (QSystemTrayIcon.ActivationReason.Trigger, QSystemTrayIcon.ActivationReason.DoubleClick)
+            if reason in reasons:
+                self._restore_main_window()
+        except Exception:
+            pass
+
+    def _toggle_mini_mode(self) -> None:
+        if self._mini_window is None:
+            return
+        if self._mini_window.isVisible():
+            self._restore_from_mini()
+            return
+        if self._immersive:
+            self._set_immersive(False)
+        self.lyrics_panel.hide()
+        self.queue_panel.hide()
+        self.player_bar.set_external_toggle("lyrics", False)
+        self.player_bar.set_external_toggle("queue", False)
+        self.hide()
+        self._mini_window.show_mini()
+        self._refresh_tray_state()
+
+    def _restore_from_mini(self) -> None:
+        if self._mini_window is not None:
+            self._mini_window.hide()
+        self.bring_to_front()
+        self._refresh_tray_state()
+
+    def _restore_main_window(self) -> None:
+        if self._mini_window is not None and self._mini_window.isVisible():
+            self._mini_window.hide()
+        self.bring_to_front()
+        self._refresh_tray_state()
+
+    def _toggle_desktop_lyrics(self) -> None:
+        overlay = self._lyrics_overlay
+        if overlay is None:
+            return
+        if overlay.isVisible():
+            overlay.hide_lyrics()
+        else:
+            overlay.show_lyrics()
+        self._sync_lyrics_overlay_state(overlay.isVisible())
+
+    def _set_desktop_lyrics_visible(self, visible: bool) -> None:
+        overlay = self._lyrics_overlay
+        if overlay is None:
+            return
+        if visible:
+            overlay.show_lyrics()
+        else:
+            overlay.hide_lyrics()
+        self._sync_lyrics_overlay_state(overlay.isVisible())
+
+    def _sync_lyrics_overlay_state(self, visible: bool) -> None:
+        if hasattr(self, "now_playing_page") and self.now_playing_page is not None:
+            self.now_playing_page.set_desktop_lyrics_state(bool(visible))
+        if self._tray_lyrics_action is not None:
+            self._tray_lyrics_action.setChecked(bool(visible))
+
+    def _restore_player_session(self) -> None:
+        if self.player is None:
+            return
+        try:
+            if self.player.restore_last_session():
+                self._refresh_tray_state()
+        except Exception:
+            pass
+
+    def _quit_from_tray(self) -> None:
+        self.close()
+
+    def _register_global_hotkeys(self) -> None:
+        if self._hotkeys_registered or not sys.platform.startswith("win"):
+            return
+        try:
+            import ctypes
+            self._global_hotkey_hwnd = int(self.winId())
+            user32 = ctypes.windll.user32
+            mods = 0x0002 | 0x0001 | 0x4000  # MOD_CONTROL | MOD_ALT | MOD_NOREPEAT
+            mapping = {0x4D51: 0x20, 0x4D52: 0x25, 0x4D53: 0x27}  # 空格 / 左 / 右
+            any_ok = False
+            for hid, vk in mapping.items():
+                try:
+                    if user32.RegisterHotKey(self._global_hotkey_hwnd, hid, mods, vk):
+                        any_ok = True
+                except Exception:
+                    pass
+            self._hotkeys_registered = any_ok
+        except Exception:
+            pass
+
+    def _unregister_global_hotkeys(self) -> None:
+        if not self._hotkeys_registered or not sys.platform.startswith("win"):
+            return
+        try:
+            import ctypes
+            hwnd = getattr(self, "_global_hotkey_hwnd", int(self.winId()))
+            for hid in (0x4D51, 0x4D52, 0x4D53):
+                try:
+                    ctypes.windll.user32.UnregisterHotKey(hwnd, hid)
+                except Exception:
+                    pass
+        except Exception:
+            pass
+        self._hotkeys_registered = False
+
+    def _handle_global_hotkey(self, hid: int) -> None:
+        if hid == 0x4D51:
+            self.player.toggle_play()
+        elif hid == 0x4D52:
+            self.player.previous()
+        elif hid == 0x4D53:
+            self.player.next()
+
     def resizeEvent(self, event) -> None:  # noqa: N802
         super().resizeEvent(event)
         QTimer.singleShot(0, self._sync_nav_indicator)
@@ -878,6 +1223,10 @@ class MainWindow(QMainWindow):
         if self._shutdown_done:
             return
         self._shutdown_done = True
+        try:
+            self._teardown_player_extras()
+        except Exception:
+            pass
         for name in ("lyrics_panel", "queue_panel"):
             panel = getattr(self, name, None)
             if panel is not None:
@@ -885,6 +1234,11 @@ class MainWindow(QMainWindow):
                     panel.hide()
                 except Exception:
                     pass
+        try:
+            if hasattr(self, "now_playing_page"):
+                self.now_playing_page.shutdown()
+        except Exception:
+            pass
         try:
             self.wizard.shutdown()
         except Exception:

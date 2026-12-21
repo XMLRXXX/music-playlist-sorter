@@ -392,7 +392,7 @@ class UiSmokeTest(unittest.TestCase):
                     make_row("古1", "某歌手", "古风", "国风与民族", "古风", "2022")]
             write_csv(state.paths("qq")["classified"], rows, prepare_classified_fields(rows))
             win = MainWindow(state)
-            self.assertEqual(set(win.pages), {"wizard", "playlist", "likes", "taxonomy", "settings"})
+            self.assertEqual(set(win.pages), {"wizard", "playlist", "likes", "taxonomy", "settings", "nowplaying"})
             win.show_page("taxonomy")
             self.assertEqual(win.taxonomy_page.tree.topLevelItemCount(), 9)
             win.show_page("likes")

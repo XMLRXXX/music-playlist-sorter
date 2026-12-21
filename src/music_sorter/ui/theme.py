@@ -720,37 +720,61 @@ def apply_button_icon(button, name: str, color: str | None = None, size: int = 1
     button.setIconSize(QSize(18, 18))
 
 
+_APP_ICON_FILE = Path(__file__).resolve().parent.parent / "resources" / "ui" / "app_icon.png"
+
+
 def _paint_app_icon(painter: QPainter, size: int) -> None:
+    """C1「MS 音轨标」的矢量兜底绘制（正常情况下直接加载打包的 app_icon.png）。"""
     painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-    rect = QRectF(4, 4, size - 8, size - 8)
+    rect = QRectF(0, 0, size, size)
+    radius = size * 0.2266
     grad = QLinearGradient(rect.topLeft(), rect.bottomRight())
-    grad.setColorAt(0.0, QColor("#42a5ff"))
-    grad.setColorAt(1.0, QColor("#0056d6"))
+    grad.setColorAt(0.0, QColor("#2ba0ff"))
+    grad.setColorAt(1.0, QColor("#0052d6"))
     path = QPainterPath()
-    path.addRoundedRect(rect, size * 0.235, size * 0.235)
+    path.addRoundedRect(rect, radius, radius)
     painter.fillPath(path, QBrush(grad))
-    painter.setPen(QPen(QColor(255, 255, 255, 50), 1.2))
+    painter.setPen(QPen(QColor(255, 255, 255, 60), max(1.0, size / 170.0)))
     painter.setBrush(Qt.BrushStyle.NoBrush)
-    painter.drawRoundedRect(rect.adjusted(0.8, 0.8, -0.8, -0.8), size * 0.23, size * 0.23)
-    painter.setPen(QPen(QColor(255, 255, 255, 245), size * 0.055, Qt.PenStyle.SolidLine,
-                        Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
-    s = size
-    painter.setBrush(QColor(255, 255, 255, 245))
-    painter.drawEllipse(QPointF(s * 0.37, s * 0.69), s * 0.092, s * 0.074)
-    painter.drawEllipse(QPointF(s * 0.67, s * 0.61), s * 0.092, s * 0.074)
-    npath = QPainterPath()
-    npath.moveTo(s * 0.455, s * 0.69)
-    npath.lineTo(s * 0.455, s * 0.305)
-    npath.lineTo(s * 0.755, s * 0.235)
-    npath.lineTo(s * 0.755, s * 0.61)
+    inset = max(0.8, size * 0.008)
+    painter.drawRoundedRect(rect.adjusted(inset, inset, -inset, -inset), radius * 0.97, radius * 0.97)
+
+    def pt(x: float, y: float) -> QPointF:
+        return QPointF(x / 512.0 * size, y / 512.0 * size)
+
+    pen = QPen(QColor(255, 255, 255, 248), size * (48.0 / 512.0), Qt.PenStyle.SolidLine,
+               Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
+    painter.setPen(pen)
     painter.setBrush(Qt.BrushStyle.NoBrush)
-    painter.drawPath(npath)
-    painter.setPen(QPen(QColor(255, 255, 255, 180), s * 0.042, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
-    painter.drawLine(QPointF(s * 0.455, s * 0.43), QPointF(s * 0.755, s * 0.36))
+
+    mpath = QPainterPath()
+    mpath.moveTo(pt(99, 348))
+    mpath.lineTo(pt(99, 178))
+    mpath.lineTo(pt(166, 278))
+    mpath.lineTo(pt(233, 178))
+    mpath.lineTo(pt(233, 348))
+    painter.drawPath(mpath)
+
+    spath = QPainterPath()
+    spath.moveTo(pt(408, 208))
+    spath.cubicTo(pt(408, 186), pt(386, 172), pt(358, 172))
+    spath.cubicTo(pt(328, 172), pt(306, 188), pt(306, 212))
+    spath.cubicTo(pt(306, 237), pt(328, 248), pt(360, 258))
+    spath.cubicTo(pt(392, 268), pt(416, 282), pt(416, 310))
+    spath.cubicTo(pt(416, 336), pt(390, 349), pt(356, 349))
+    spath.cubicTo(pt(326, 349), pt(304, 336), pt(294, 314))
+    painter.drawPath(spath)
 
 
 def app_icon(size: int = 128) -> QIcon:
     icon = QIcon()
+    source = QPixmap(str(_APP_ICON_FILE)) if _APP_ICON_FILE.exists() else QPixmap()
+    if not source.isNull():
+        for px in (16, 24, 32, 48, 64, 128, 256):
+            icon.addPixmap(source.scaled(
+                px, px, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation
+            ))
+        return icon
     for px in (16, 24, 32, 48, 64, 128, 256):
         pix = QPixmap(px, px)
         pix.fill(Qt.GlobalColor.transparent)
@@ -2508,5 +2532,164 @@ QLabel#rowDesc {{
     color: {TEXT_SECONDARY};
     background: transparent;
 }}
+QWidget#nowPlayingPage {{
+    background: transparent;
+}}
+QLabel#npHeaderTitle {{
+    font-size: 14pt;
+    font-weight: 700;
+    color: {TEXT};
+    background: transparent;
+}}
+QLabel#npBadge {{
+    background: {ACCENT_SOFT};
+    color: {ACCENT};
+    border: 1px solid {ACCENT};
+    border-radius: 9px;
+    padding: 2px 8px;
+    font-size: 8.5pt;
+    font-weight: 700;
+}}
+QLabel#npBadgeWarn {{
+    background: {WARNING_SOFT};
+    color: {WARNING};
+    border: 1px solid {WARNING};
+    border-radius: 9px;
+    padding: 2px 8px;
+    font-size: 8.5pt;
+    font-weight: 700;
+}}
+QFrame#npPanel {{
+    background: {GLASS_BG_STRONG};
+    border: 1px solid {SEPARATOR};
+    border-radius: 20px;
+}}
+QFrame#npTransport {{
+    background: {GLASS_BG_STRONG};
+    border: 1px solid {SEPARATOR};
+    border-radius: 18px;
+}}
+QLabel#npSectionTitle {{
+    font-size: 11pt;
+    font-weight: 700;
+    color: {TEXT};
+    background: transparent;
+}}
+QLabel#npTrackTitle {{
+    font-size: 16pt;
+    font-weight: 700;
+    color: {TEXT};
+    background: transparent;
+}}
+QLabel#npTrackArtist {{
+    font-size: 10.5pt;
+    color: {TEXT_SECONDARY};
+    background: transparent;
+}}
+QLabel#npTrackAlbum {{
+    font-size: 8.5pt;
+    color: {TEXT_TERTIARY};
+    background: transparent;
+}}
+QLabel#npTimeLabel {{
+    font-size: 8.5pt;
+    color: {TEXT_SECONDARY};
+    background: transparent;
+}}
+QPushButton#npPillBtn {{
+    background: {GLASS_BG};
+    border: 1px solid {GLASS_EDGE};
+    border-radius: 16px;
+    padding: 3px 12px;
+    min-height: 0px;
+    max-height: 32px;
+    color: {TEXT};
+    font-size: 9pt;
+    font-weight: 400;
+}}
+QPushButton#npPillBtn:hover {{
+    background: {ACCENT_SOFT};
+    border-color: {ACCENT};
+    color: {ACCENT};
+}}
+QPushButton#npPillBtn:checked {{
+    background: {ACCENT_SOFT};
+    color: {ACCENT};
+    border-color: {ACCENT};
+}}
+QPushButton#npIconBtn {{
+    background: transparent;
+    border: none;
+    border-radius: 16px;
+    padding: 0px;
+}}
+QPushButton#npIconBtn:hover {{ background: {SURFACE_ALT}; }}
+QPushButton#npIconBtn:disabled {{ background: transparent; }}
+QPushButton#npActionBtn {{
+    background: {SURFACE_ALT};
+    border: 1px solid {GLASS_LINE};
+    border-radius: 17px;
+    padding: 0px 12px;
+    color: {TEXT};
+    font-size: 9.5pt;
+    font-weight: 400;
+}}
+QPushButton#npActionBtn:hover {{
+    background: {ACCENT_SOFT};
+    border-color: {ACCENT};
+    color: {ACCENT};
+}}
+QPushButton#npActionBtn:disabled {{ color: {TEXT_TERTIARY}; }}
+QPushButton#npSmallBtn {{
+    background: transparent;
+    border: 1px solid transparent;
+    border-radius: 10px;
+    padding: 4px 8px;
+    min-height: 0px;
+    color: {ACCENT};
+    font-size: 8.5pt;
+    font-weight: 400;
+}}
+QPushButton#npSmallBtn:hover {{ background: {ACCENT_SOFT}; }}
+QPushButton#npSmallBtn:disabled {{ color: {TEXT_TERTIARY}; background: transparent; }}
+QListWidget#npLyricsList {{
+    background: transparent;
+    border: none;
+    outline: none;
+}}
+QListWidget#npLyricsList::item {{ border-radius: 10px; padding: 2px 4px; }}
+QListWidget#npLyricsList::item:hover {{ background: {SURFACE_HOVER}; }}
+QListWidget#npQueueList {{
+    background: transparent;
+    border: none;
+    outline: none;
+}}
+QListWidget#npQueueList::item {{ border-radius: 8px; padding: 2px 6px; }}
+QListWidget#npQueueList::item:hover {{ background: {SURFACE_HOVER}; }}
+QListWidget#npQueueList::item:selected {{ background: {ACCENT_SOFT}; color: {TEXT}; }}
+QPushButton#npPlayBtn {{
+    background: {ACCENT};
+    border: none;
+    border-radius: 27px;
+    padding: 0px;
+}}
+QPushButton#npPlayBtn:hover {{ background: {ACCENT_HOVER}; }}
+QPushButton#npPlayBtn:pressed {{ background: {ACCENT_PRESSED}; }}
+QPushButton#npPlayBtn:disabled {{ background: {SURFACE_ALT}; }}
+QPushButton#miniBtn {{
+    background: transparent;
+    border: 1px solid transparent;
+    border-radius: 14px;
+    padding: 0px;
+}}
+QPushButton#miniBtn:hover {{ background: {ACCENT_SOFT}; }}
+QPushButton#miniPlayBtn {{
+    background: {ACCENT};
+    border: none;
+    border-radius: 17px;
+    padding: 0px;
+}}
+QPushButton#miniPlayBtn:hover {{ background: {ACCENT_HOVER}; }}
+QPushButton#miniPlayBtn:disabled {{ background: {SURFACE_ALT}; }}
 """
 

@@ -69,7 +69,7 @@ class AndroidV0530Tests(unittest.TestCase):
         self.assertLess(changelog.index("## Android 手机版 0.5.30"), changelog.index("## Android 手机版 0.5.29"))
         seg = changelog[changelog.index("## Android 手机版 0.5.30"):changelog.index("## Windows 桌面版 2.7.1")]
         self.assertIn("剔除歌手", seg)
-        self.assertIn("MusicSorter-Android-v0.5.30.apk", read(ROOT / "README.md"))
+        self.assertIn(f"MusicSorter-Android-v{ver_text}.apk", read(ROOT / "README.md"))
         self.assertIn("test_android_v0_5_30.py", read(ROOT / "docs/DEV.md"))
 
     def test_exclude_artist_ui_and_wire_up(self):
