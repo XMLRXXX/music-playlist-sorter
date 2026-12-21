@@ -25,6 +25,7 @@ def empty_filter() -> dict:
     return {
         "genres": {"enabled": False, "big": [], "small": []},
         "artists": {"enabled": False, "names": []},
+        "exclude_artists": {"enabled": False, "names": []},
         "time": {"enabled": False, "periods": [], "custom_start": None, "custom_end": None},
         "legacy": {"enabled": False, "names": []},
     }
@@ -48,7 +49,7 @@ def normalize_filter(filters: dict | None) -> dict:
     base = empty_filter()
     if not isinstance(filters, dict):
         return base
-    for key in ("genres", "artists", "time", "legacy"):
+    for key in ("genres", "artists", "exclude_artists", "time", "legacy"):
         raw = filters.get(key)
         if isinstance(raw, dict):
             base[key].update(raw)
@@ -70,6 +71,9 @@ def normalize_filter(filters: dict | None) -> dict:
     if migrated:
         base["genres"]["migrated"] = migrated
     base["artists"]["names"] = [str(x) for x in (base["artists"].get("names") or []) if str(x).strip()]
+    raw_excluded = [str(x).strip() for x in (base["exclude_artists"].get("names") or []) if str(x).strip()]
+    seen_excluded = set()
+    base["exclude_artists"]["names"] = [x for x in raw_excluded if not (x in seen_excluded or seen_excluded.add(x))]
     base["legacy"]["names"] = [str(x) for x in (base["legacy"].get("names") or []) if str(x).strip()]
     base["time"]["periods"] = [str(x) for x in (base["time"].get("periods") or []) if str(x) in PERIOD_LABELS]
     for key in ("custom_start", "custom_end"):
@@ -80,6 +84,7 @@ def normalize_filter(filters: dict | None) -> dict:
             base["time"][key] = None
     for key in ("genres", "artists", "time", "legacy"):
         base[key]["enabled"] = bool(base[key].get("enabled"))
+    base["exclude_artists"]["enabled"] = bool(base["exclude_artists"].get("enabled")) or bool(base["exclude_artists"]["names"])
     return base
 
 
@@ -98,7 +103,11 @@ def normalize_scheme(scheme: dict) -> dict:
 
 def filter_enabled(filters: dict | None) -> bool:
     f = normalize_filter(filters)
-    return bool(f["genres"]["enabled"] or f["artists"]["enabled"] or f["time"]["enabled"] or f["legacy"]["enabled"])
+    return bool(
+        f["genres"]["enabled"] or f["artists"]["enabled"]
+        or f["exclude_artists"]["names"]
+        or f["time"]["enabled"] or f["legacy"]["enabled"]
+    )
 
 
 def primary_artist(artist: str) -> str:
@@ -200,6 +209,11 @@ def match_row(row: dict, filters: dict | None, taxonomy: list[dict] | None = Non
         active = True
         if not _artist_match(row, f["artists"]):
             return False
+    excluded_artists = f["exclude_artists"].get("names") or []
+    if excluded_artists:
+        active = True
+        if primary_artist(row.get("歌手", "")) in excluded_artists:
+            return False
     if f["time"]["enabled"]:
         active = True
         if not _time_match(row, f["time"]):
@@ -241,6 +255,10 @@ def summarize_filter(filters: dict | None) -> str:
         names = f["artists"].get("names") or []
         shown = "、".join(names[:4]) + (" 等" if len(names) > 4 else "")
         parts.append("歌手：" + (shown or "未选择"))
+    excluded = f["exclude_artists"].get("names") or []
+    if excluded:
+        shown = "、".join(excluded[:4]) + (" 等" if len(excluded) > 4 else "")
+        parts.append("剔除歌手：" + shown)
     if f["time"]["enabled"]:
         bits = [PERIOD_LABELS.get(k, k) for k in (f["time"].get("periods") or [])]
         lo, hi = f["time"].get("custom_start"), f["time"].get("custom_end")

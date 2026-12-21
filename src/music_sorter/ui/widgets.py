@@ -1465,6 +1465,7 @@ class FilterEditorWidget(QWidget):
         self._loading = False
         self._legacy = {"enabled": False, "names": []}
         self._artist_names: list[str] = []
+        self._exclude_artist_names: list[str] = []
         self._tree_items: list[tuple[dict, QTreeWidgetItem, list[QTreeWidgetItem]]] = []
         if isinstance(filters, dict) and isinstance(filters.get("legacy"), dict):
             self._legacy = {
@@ -1565,6 +1566,28 @@ class FilterEditorWidget(QWidget):
         l.addLayout(top)
         self.artist_hint = make_label("选好后会自动启用按歌手；按第一主歌手归类，多选为“或”。", "tinyMuted", wrap=True)
         l.addWidget(self.artist_hint)
+        l.addSpacing(4)
+
+        exclude_head = hbox()
+        exclude_head.setSpacing(8)
+        exclude_title = make_label("剔除这些歌手（选填）", "muted")
+        exclude_title.setStyleSheet(f"font-size: {theme.fs(11)}; font-weight: 700;")
+        exclude_head.addWidget(exclude_title)
+        self.exclude_artist_summary = make_label("未剔除歌手", "muted", wrap=True)
+        exclude_head.addWidget(self.exclude_artist_summary, 1)
+        self.exclude_artist_clear_btn = ghost_button("清空")
+        self.exclude_artist_clear_btn.setFixedHeight(28)
+        self.exclude_artist_clear_btn.clicked.connect(self._clear_exclude_artists)
+        exclude_head.addWidget(self.exclude_artist_clear_btn)
+        self.exclude_artist_btn = secondary_button("选择要剔除的歌手…")
+        self.exclude_artist_btn.clicked.connect(self._pick_exclude_artists)
+        exclude_head.addWidget(self.exclude_artist_btn)
+        l.addLayout(exclude_head)
+        self.exclude_artist_hint = make_label(
+            "先按流派 / 歌手 / 时间筛选，再减掉这里选中的歌手；按第一主歌手匹配，命中任意一位即剔除。",
+            "tinyMuted", wrap=True,
+        )
+        l.addWidget(self.exclude_artist_hint)
         l.addStretch(1)
         self.artist_check.toggled.connect(self._on_artist_toggled)
         return card
@@ -1669,6 +1692,13 @@ class FilterEditorWidget(QWidget):
             self._artist_names = [str(x) for x in (artists.get("names") or []) if str(x).strip()]
             self.artist_check.setChecked(bool(artists.get("enabled")))
             self._update_artist_summary()
+            excluded = filters.get("exclude_artists") or {}
+            self._exclude_artist_names = []
+            for raw_name in (excluded.get("names") or []):
+                name = str(raw_name).strip()
+                if name and name not in self._exclude_artist_names:
+                    self._exclude_artist_names.append(name)
+            self._update_exclude_artist_summary()
 
             time_f = filters.get("time") or {}
             self.time_check.setChecked(bool(time_f.get("enabled")))
@@ -1702,6 +1732,7 @@ class FilterEditorWidget(QWidget):
         return {
             "genres": {"enabled": self.genre_check.isChecked(), "big": big_sel, "small": small_sel},
             "artists": {"enabled": self.artist_check.isChecked(), "names": list(self._artist_names)},
+            "exclude_artists": {"enabled": bool(self._exclude_artist_names), "names": list(self._exclude_artist_names)},
             "time": {
                 "enabled": self.time_check.isChecked(), "periods": periods,
                 "custom_start": start, "custom_end": end,
@@ -1840,6 +1871,18 @@ class FilterEditorWidget(QWidget):
         else:
             self.artist_summary.setText(f"已选 {len(names)} 位：" + "、".join(names[:5]) + " 等")
 
+    def _update_exclude_artist_summary(self) -> None:
+        if not hasattr(self, "exclude_artist_summary"):
+            return
+        names = self._exclude_artist_names
+        if not names:
+            self.exclude_artist_summary.setText("未剔除歌手")
+        elif len(names) <= 5:
+            self.exclude_artist_summary.setText(f"已剔除 {len(names)} 位：" + "、".join(names))
+        else:
+            self.exclude_artist_summary.setText(f"已剔除 {len(names)} 位：" + "、".join(names[:5]) + " 等")
+        self.exclude_artist_clear_btn.setVisible(bool(names))
+
     def _update_range_hint(self) -> None:
         start_valid = self.start_year.isValid()
         end_valid = self.end_year.isValid()
@@ -1946,17 +1989,18 @@ class FilterEditorWidget(QWidget):
         f = self.get_filter()
         ng = len(f["genres"].get("big") or []) + len(f["genres"].get("small") or [])
         na = len(f["artists"].get("names") or []) if f["artists"].get("enabled") else 0
+        ne = len(f["exclude_artists"].get("names") or [])
         nt = len(f["time"].get("periods") or [])
         if f["time"].get("custom_start") or f["time"].get("custom_end"):
             nt += 1
         labels = {
             "genres": f"流派 {ng}" if ng else "流派",
-            "artists": f"歌手 {na}" if na else "歌手",
+            "artists": f"歌手 {na + ne}" if (na or ne) else "歌手",
             "time": f"上线时间 {nt}" if nt else "上线时间",
         }
         if hasattr(self, "tabs"):
             self.tabs.set_options([(k, labels[k]) for k, _ in self.DIM_OPTIONS])
-        total = ng + na + nt
+        total = ng + na + ne + nt
         self.selected_summary.setText(f"已选 {total} 项" if total else "未选择条件")
 
     def _apply_artist_selection(self, names: list[str]) -> None:
@@ -1973,6 +2017,32 @@ class FilterEditorWidget(QWidget):
         dialog = ArtistPickerDialog(self.rows, self._artist_names, self.window())
         if dialog.exec():
             self._apply_artist_selection(dialog.selected_names())
+
+    def _apply_exclude_artist_selection(self, names: list[str]) -> None:
+        cleaned: list[str] = []
+        for name in names or []:
+            text = str(name).strip()
+            if text and text not in cleaned:
+                cleaned.append(text)
+        self._exclude_artist_names = cleaned
+        self._update_exclude_artist_summary()
+        self._after_change(emit=True)
+
+    def _clear_exclude_artists(self) -> None:
+        if not self._exclude_artist_names:
+            return
+        self._exclude_artist_names = []
+        self._update_exclude_artist_summary()
+        self._after_change(emit=True)
+
+    def _pick_exclude_artists(self) -> None:
+        dialog = ArtistPickerDialog(
+            self.rows, self._exclude_artist_names, self.window(),
+            title="选择要剔除的歌手",
+            hint="按第一主歌手归类。勾选多位歌手时，命中任意一位就剔除；剔除优先于“按歌手”。",
+        )
+        if dialog.exec():
+            self._apply_exclude_artist_selection(dialog.selected_names())
 
 
 class RiskBanner(QFrame):

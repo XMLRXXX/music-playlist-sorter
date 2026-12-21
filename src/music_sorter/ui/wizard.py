@@ -1307,7 +1307,16 @@ class WizardPage(QWidget):
             self.hit_caption.setText(f"当前共有 {total} 首；请勾选至少一个条件。")
             self.view_hit_btn.setEnabled(False)
         elif matched:
-            self.hit_caption.setText(f"当前共有 {total} 首 · {schemes_mod.summarize_filter(self.current_filter)}")
+            excluded_note = ""
+            excluded_names = ((self.current_filter or {}).get("exclude_artists") or {}).get("names") or []
+            if excluded_names:
+                base = copy.deepcopy(self.current_filter)
+                base["exclude_artists"] = {"enabled": False, "names": []}
+                before = len(filter_rows(self.rows, base, self.taxonomy)) if filter_enabled(base) else total
+                removed = max(0, before - len(matched))
+                if removed:
+                    excluded_note = f" · 已剔除 {removed} 首"
+            self.hit_caption.setText(f"当前共有 {total} 首 · {schemes_mod.summarize_filter(self.current_filter)}{excluded_note}")
             self.view_hit_btn.setEnabled(True)
         else:
             self.hit_caption.setText(f"当前共有 {total} 首；没有歌曲符合当前条件，请放宽条件。")

@@ -315,6 +315,55 @@ class AndroidUiSmokeTests(unittest.TestCase):
         finally:
             context.close()
 
+    def test_wizard_exclude_artist_flow(self):
+        context, page, errors = self._open_page()
+        try:
+            # 进入第 3 步「分类与筛选」
+            page.click('#nav [data-tab="wizard"]')
+            page.wait_for_selector('#main [data-action="wz-next"]')
+            page.click('#main [data-action="wz-next"]')
+            page.wait_for_timeout(120)
+            page.click('#main [data-action="wz-next"]')
+            page.wait_for_selector('.wizard-filter-card')
+            self.assertIn("命中 2 首歌曲", page.locator(".wizard-result-title").inner_text())
+
+            # 打开剔除歌手弹层，搜索并勾选周杰伦
+            page.click('[data-action="open-wizard-exclude-artist"]')
+            page.wait_for_selector('#wz-exclude-artist-body')
+            self.assertEqual(page.locator('.sheet-title').inner_text(), "选择要剔除的歌手")
+            page.fill('#wz-exclude-artist-search', '周')
+            page.wait_for_timeout(80)
+            self.assertEqual(page.locator('.wz-artist-list .wz-artist-name').all_inner_texts(), ["周杰伦"])
+            page.click('.wz-artist-item[data-artist="周杰伦"]')
+            self.assertIn("周杰伦", page.locator('.selected-tag').inner_text())
+            self.assertIn("已剔除歌手（1）", page.locator('#wz-exclude-artist-body').inner_text())
+            page.click('.sheet-close')
+            page.wait_for_timeout(160)
+
+            # 列表只剩买辣椒也用券，摘要与剔除数量同步更新
+            row_text = page.locator('[data-action="open-wizard-exclude-artist"]').inner_text()
+            self.assertIn("已剔除：周杰伦", row_text)
+            self.assertIn("命中 1 首歌曲", page.locator(".wizard-result-title").inner_text())
+            result_sub = page.locator(".wizard-result-sub").inner_text()
+            self.assertIn("剔除歌手：周杰伦", result_sub)
+            self.assertIn("已剔除 1 首", result_sub)
+            self.assertEqual(page.locator('.wz-song-title').all_inner_texts(), ["起风了"])
+
+            # 下一步自动生成的歌单方案沿用剔除条件
+            page.click('#main [data-action="wz-next"]')
+            page.wait_for_selector('.scheme-card')
+            self.assertIn("剔除歌手：周杰伦", page.locator('.scheme-card').first.inner_text())
+            self.assertIn("命中 1 首", page.locator('.scheme-card').first.inner_text())
+            stored = page.evaluate(
+                "() => { const raw = JSON.parse(localStorage.getItem('musicsorter_android_v1'));"
+                " const p = Object.values(raw.profiles || {})[0] || {};"
+                " return (p.wizard && p.wizard.schemes && p.wizard.schemes[0] && p.wizard.schemes[0].filter) || null; }"
+            )
+            self.assertEqual((stored or {}).get("excludeArtists"), ["周杰伦"])
+            self.assertEqual(errors, [])
+        finally:
+            context.close()
+
     def test_divider_rules_do_not_tint_whole_rows(self):
         context, page, errors = self._open_page()
         try:
@@ -329,19 +378,19 @@ class AndroidUiSmokeTests(unittest.TestCase):
                 return page.evaluate(
                     "Array.from(document.querySelectorAll('.wizard-filter-card .setting-row')).map(b => getComputedStyle(b).backgroundColor)"
                 )
-            self.assertEqual(wizard_row_bgs(), ["rgba(0, 0, 0, 0)", "rgba(0, 0, 0, 0)"])
+            self.assertEqual(wizard_row_bgs(), ["rgba(0, 0, 0, 0)", "rgba(0, 0, 0, 0)", "rgba(0, 0, 0, 0)"])
 
             # 打开并关闭歌手弹层后，行背景仍保持干净
             page.click('[data-action="open-wizard-artist"]')
             page.wait_for_selector('#sheet-root .sheet-close')
             page.click('#sheet-root .sheet-close')
             page.wait_for_timeout(180)
-            self.assertEqual(wizard_row_bgs(), ["rgba(0, 0, 0, 0)", "rgba(0, 0, 0, 0)"])
+            self.assertEqual(wizard_row_bgs(), ["rgba(0, 0, 0, 0)", "rgba(0, 0, 0, 0)", "rgba(0, 0, 0, 0)"])
 
             # 深色模式同样不整行渲染成分隔线底色
             page.evaluate("document.documentElement.setAttribute('data-theme', 'dark')")
             page.wait_for_timeout(80)
-            self.assertEqual(wizard_row_bgs(), ["rgba(0, 0, 0, 0)", "rgba(0, 0, 0, 0)"])
+            self.assertEqual(wizard_row_bgs(), ["rgba(0, 0, 0, 0)", "rgba(0, 0, 0, 0)", "rgba(0, 0, 0, 0)"])
             page.evaluate("document.documentElement.setAttribute('data-theme', 'light')")
 
             # 歌单详情：除选中/播放行外，其余曲目行保持透明底，仅保留 1px 分隔线

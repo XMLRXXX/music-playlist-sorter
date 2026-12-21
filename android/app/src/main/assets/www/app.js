@@ -2,8 +2,8 @@
 (function () {
   'use strict';
 
-  const APP_VERSION = '0.5.29';
-  const DESKTOP_VERSION = '2.7.1';
+  const APP_VERSION = '0.5.30';
+  const DESKTOP_VERSION = '2.7.2';
   const STORAGE_KEY = 'musicsorter_android_v1';
   const BACKUP_VERSION = 2;
   const SNAPSHOT_LIMIT = 3;
@@ -348,6 +348,7 @@
     ui.pickerCat = null;
     ui.unlikedPick = new Set();
     ui.wizardArtistQuery = '';
+    ui.wizardExcludeArtistQuery = '';
     const root = qs('#sheet-root');
     if (root) root.innerHTML = '';
     if (typeof syncBodyLock === 'function') syncBodyLock();
@@ -479,6 +480,7 @@
     wizardMergeSel: new Set(),
     wizardMergeDraft: null,
     wizardArtistQuery: '',
+    wizardExcludeArtistQuery: '',
     promptCb: null,
     actionBusy: false,
     actionMessage: '',
@@ -608,7 +610,7 @@
   ];
   const WIZARD_STEPS = ['登录', '同步', '分类与筛选', '方案与命名', '预览与同步', '核对与维护'];
   function emptyFilter() {
-    return { bigs: [], smalls: [], artists: [], periods: [], customFrom: '', customTo: '' };
+    return { bigs: [], smalls: [], artists: [], excludeArtists: [], periods: [], customFrom: '', customTo: '' };
   }
   function normalizeFilter(f) {
     const src = f && typeof f === 'object' ? f : {};
@@ -617,6 +619,7 @@
     out.bigs = arr(src.bigs);
     out.smalls = arr(src.smalls);
     out.artists = arr(src.artists);
+    out.excludeArtists = arr(src.excludeArtists).filter(function (x, i, a) { return a.indexOf(x) === i; });
     out.periods = arr(src.periods).filter(function (id) { return PERIODS.some(function (p) { return p.id === id; }); });
     out.customFrom = String(src.customFrom || '').replace(/[^0-9]/g, '').slice(0, 4);
     out.customTo = String(src.customTo || '').replace(/[^0-9]/g, '').slice(0, 4);
@@ -6164,6 +6167,11 @@
     const prim = rowPrimaryArtist(row);
     return f.artists.indexOf(prim) >= 0 || f.artists.indexOf(String(row.artist || '')) >= 0;
   }
+  function rowMatchesExcludeArtistFilter(row, f) {
+    if (!f.excludeArtists.length) return true;
+    const prim = rowPrimaryArtist(row);
+    return f.excludeArtists.indexOf(prim) < 0;
+  }
   function periodRange(id) {
     return PERIODS.find(function (p) { return p.id === id; }) || null;
   }
@@ -6191,11 +6199,11 @@
   function rowsForFilter(f) {
     const ff = normalizeFilter(f);
     return state.likes.filter(function (row) {
-      return rowMatchesGenre(row, ff) && rowMatchesArtistFilter(row, ff) && rowMatchesPeriodFilter(row, ff);
+      return rowMatchesGenre(row, ff) && rowMatchesArtistFilter(row, ff) && rowMatchesExcludeArtistFilter(row, ff) && rowMatchesPeriodFilter(row, ff);
     });
   }
   function filterIsEmpty(f) {
-    return !f.bigs.length && !f.smalls.length && !f.artists.length && !f.periods.length && !String(f.customFrom || '') && !String(f.customTo || '');
+    return !f.bigs.length && !f.smalls.length && !f.artists.length && !f.excludeArtists.length && !f.periods.length && !String(f.customFrom || '') && !String(f.customTo || '');
   }
   function wizardGenreSummary(f) {
     const parts = [];
@@ -6206,6 +6214,16 @@
   function wizardArtistSummary(f) {
     if (!f.artists.length) return '全部歌手（未限制）';
     return f.artists.length <= 2 ? f.artists.join('、') : f.artists.slice(0, 2).join('、') + ' 等 ' + f.artists.length + ' 位';
+  }
+  function wizardExcludedArtistSummary(f) {
+    if (!f.excludeArtists.length) return '未剔除歌手';
+    return '已剔除：' + (f.excludeArtists.length <= 2 ? f.excludeArtists.join('、') : f.excludeArtists.slice(0, 2).join('、') + ' 等 ' + f.excludeArtists.length + ' 位');
+  }
+  function wizardExcludedCount(f, rows) {
+    if (!f || !f.excludeArtists || !f.excludeArtists.length) return 0;
+    const base = cloneFilter(f);
+    base.excludeArtists = [];
+    return Math.max(0, rowsForFilter(base).length - rows.length);
   }
   function wizardPeriodSummary(f) {
     const parts = [];
@@ -6218,6 +6236,7 @@
     const parts = [];
     if (f.bigs.length || f.smalls.length) parts.push(wizardGenreSummary(f));
     if (f.artists.length) parts.push(wizardArtistSummary(f));
+    if (f.excludeArtists.length) parts.push('剔除歌手：' + wizardExcludedArtistSummary(f).replace(/^已剔除：/, ''));
     if (f.periods.length || String(f.customFrom || '') || String(f.customTo || '')) parts.push(wizardPeriodSummary(f));
     return parts.join(' · ');
   }
@@ -6354,6 +6373,45 @@
     saveState();
     updateWizardSheetBody('wz-artist-body', wizardArtistSheetBodyHtml());
     const input = document.getElementById('wz-artist-search');
+    if (input) { try { input.focus(); } catch (e) {} }
+    haptic();
+  }
+  function openWizardExcludeArtistSheet() {
+    ui.sheet = 'wz-exclude-artist';
+    ui.wizardExcludeArtistQuery = '';
+    qs('#sheet-root').innerHTML = '<div class="sheet-backdrop" data-action="close-sheet"></div><div class="sheet sheet-tall" role="dialog" aria-modal="true">' +
+      '<div class="sheet-handle"></div><div class="sheet-head"><div><div class="sheet-title">选择要剔除的歌手</div><div class="sheet-sub">按主歌手匹配，可多选或搜索；命中任意一位就剔除</div></div><button class="sheet-close" type="button" data-action="close-sheet" aria-label="关闭">' + icon('x') + '</button></div>' +
+      '<div class="sheet-scroll" id="wz-exclude-artist-body">' + wizardExcludeArtistSheetBodyHtml() + '</div></div>';
+    syncBodyLock();
+  }
+  function wizardExcludeArtistSheetBodyHtml() {
+    const f = wz().filter;
+    const selected = f.excludeArtists.map(function (a) {
+      return '<span class="selected-tag">' + esc(a) + '<button class="tag-x" type="button" data-action="wz-toggle-exclude-artist" data-artist="' + attr(a) + '" aria-label="移除 ' + attr(a) + '">' + icon('x') + '</button></span>';
+    }).join('');
+    let html = '<div class="wz-artist-selected"><div class="selected-tags-label">已剔除歌手（' + f.excludeArtists.length + '）</div><div class="selected-tags">' + (selected || '<span class="selected-empty">还没有剔除歌手</span>') + '</div></div>';
+    html += '<div class="search-box wz-artist-search">' + icon('search') + '<input id="wz-exclude-artist-search" type="text" placeholder="搜索歌手" value="' + attr(ui.wizardExcludeArtistQuery) + '" autocomplete="off"></div>';
+    html += '<div id="wz-exclude-artist-list">' + wizardExcludeArtistListHtml() + '</div>';
+    return html;
+  }
+  function wizardExcludeArtistListHtml() {
+    const f = wz().filter;
+    const q = ui.wizardExcludeArtistQuery.trim().toLowerCase();
+    const list = allPrimaryArtists().filter(function (a) { return !q || a.name.toLowerCase().indexOf(q) >= 0; });
+    if (!list.length) return '<div class="wz-list-empty">没有匹配的歌手</div>';
+    return '<div class="wz-artist-list">' + list.slice(0, 150).map(function (a) {
+      const on = f.excludeArtists.indexOf(a.name) >= 0;
+      return '<button class="wz-artist-item ' + (on ? 'selected' : '') + '" type="button" data-action="wz-toggle-exclude-artist" data-artist="' + attr(a.name) + '">' +
+        '<span class="check" aria-checked="' + (on ? 'true' : 'false') + '">' + icon('check') + '</span><span class="wz-artist-name">' + esc(a.name) + '</span><span class="wz-artist-count">' + a.count + ' 首</span></button>';
+    }).join('') + '</div>';
+  }
+  function wzToggleExcludeArtist(name) {
+    const f = wz().filter;
+    const i = f.excludeArtists.indexOf(name);
+    if (i >= 0) f.excludeArtists.splice(i, 1); else f.excludeArtists.push(name);
+    saveState();
+    updateWizardSheetBody('wz-exclude-artist-body', wizardExcludeArtistSheetBodyHtml());
+    const input = document.getElementById('wz-exclude-artist-search');
     if (input) { try { input.focus(); } catch (e) {} }
     haptic();
   }
@@ -6882,14 +6940,16 @@
   function wizardFilterStepHtml() {
     const f = wz().filter;
     const rows = rowsForFilter(f);
+    const excludedCount = wizardExcludedCount(f, rows);
     const validCount = rows.filter(function (r) { return !playlistAddBlockedSong(r); }).length;
     const invalidCount = rows.length - validCount;
     const preview = rows.slice(0, 80).map(wizardSongRowHtml).join('');
     return '<div class="wizard-step-body">' +
-      '<div class="wizard-step-head"><div class="wizard-step-kicker">第 3 步 / 共 6 步</div><div class="wizard-step-title">分类与筛选</div><div class="wizard-step-desc">按流派、歌手、时间筛选，不选即全部。</div></div>' +
+      '<div class="wizard-step-head"><div class="wizard-step-kicker">第 3 步 / 共 6 步</div><div class="wizard-step-title">分类与筛选</div><div class="wizard-step-desc">按流派、歌手、时间筛选，可额外剔除指定歌手，不选即全部。</div></div>' +
       '<div class="settings-card wizard-filter-card">' +
         '<button class="setting-row" type="button" data-action="open-wizard-genre"><span class="setting-icon">' + icon('tag') + '</span><span class="setting-main"><span class="setting-title">流派（大类 / 小类）</span><span class="setting-sub">' + esc(wizardGenreSummary(f)) + '</span></span>' + icon('chevron-right') + '</button>' +
         '<button class="setting-row" type="button" data-action="open-wizard-artist"><span class="setting-icon">' + icon('note') + '</span><span class="setting-main"><span class="setting-title">歌手</span><span class="setting-sub">' + esc(wizardArtistSummary(f)) + '</span></span>' + icon('chevron-right') + '</button>' +
+        '<button class="setting-row" type="button" data-action="open-wizard-exclude-artist"><span class="setting-icon">' + icon('x') + '</span><span class="setting-main"><span class="setting-title">剔除歌手</span><span class="setting-sub">' + esc(wizardExcludedArtistSummary(f)) + '</span></span>' + icon('chevron-right') + '</button>' +
         '<div class="setting-block"><div class="setting-block-head"><div><div class="setting-title">上线时间</div><div class="setting-sub">' + esc(wizardPeriodSummary(f)) + '</div></div></div>' +
           '<div class="wz-period-chips">' + PERIODS.map(function (p) {
             const on = f.periods.indexOf(p.id) >= 0;
@@ -6899,8 +6959,8 @@
         '</div>' +
       '</div>' +
       '<div class="wizard-result-head"><div class="wizard-result-title">命中 <b>' + rows.length + '</b> 首歌曲</div><button class="text-btn" type="button" data-action="wz-clear-filter">清空条件</button></div>' +
-      '<div class="wizard-result-sub">' + esc(wizardFilterSummary(f)) + (invalidCount ? ' · 有效 ' + validCount + ' 首 · 失效 ' + invalidCount + ' 首（仅本地归类，不写入歌单）' : '') + '</div>' +
-      (rows.length ? '<div class="list-card wz-song-box wz-scroll-box"><div class="wz-step-scroll wz-song-scroll" id="wz-song-scroll">' + preview + '</div><div class="wz-step-scrollbar" id="wz-song-scrollbar" aria-hidden="true"><span id="wz-song-scroll-thumb"></span></div></div>' + (rows.length > 80 ? '<div class="settings-footer">仅显示前 80 首</div>' : '') : '<div class="list-card"><div class="empty-state"><div class="empty-icon">' + icon('search') + '</div><div class="empty-title">当前筛选没有命中歌曲</div><div class="empty-sub">放宽流派、歌手或时间条件后再试。</div></div></div>') +
+      '<div class="wizard-result-sub">' + esc(wizardFilterSummary(f)) + (excludedCount ? ' · 已剔除 ' + excludedCount + ' 首' : '') + (invalidCount ? ' · 有效 ' + validCount + ' 首 · 失效 ' + invalidCount + ' 首（仅本地归类，不写入歌单）' : '') + '</div>' +
+      (rows.length ? '<div class="list-card wz-song-box wz-scroll-box"><div class="wz-step-scroll wz-song-scroll" id="wz-song-scroll">' + preview + '</div><div class="wz-step-scrollbar" id="wz-song-scrollbar" aria-hidden="true"><span id="wz-song-scroll-thumb"></span></div></div>' + (rows.length > 80 ? '<div class="settings-footer">仅显示前 80 首</div>' : '') : '<div class="list-card"><div class="empty-state"><div class="empty-icon">' + icon('search') + '</div><div class="empty-title">当前筛选没有命中歌曲</div><div class="empty-sub">放宽流派、歌手、剔除歌手或时间条件后再试。</div></div></div>') +
     '</div>';
   }
   function updateWizardScrollbar() {
@@ -9508,10 +9568,12 @@
       case 'wz-set-target': wzSetTarget(el.dataset.type, el.dataset.id); break;
       case 'open-wizard-genre': openWizardGenreSheet(); break;
       case 'open-wizard-artist': openWizardArtistSheet(); break;
+      case 'open-wizard-exclude-artist': openWizardExcludeArtistSheet(); break;
       case 'wz-toggle-big': wzToggleBig(el.dataset.big); break;
       case 'wz-toggle-small': wzToggleSmall(el.dataset.small); break;
       case 'wz-clear-genre': wzClearGenre(); break;
       case 'wz-toggle-artist': wzToggleArtist(el.dataset.artist); break;
+      case 'wz-toggle-exclude-artist': wzToggleExcludeArtist(el.dataset.artist); break;
       case 'wz-toggle-period': wzTogglePeriod(el.dataset.period); break;
       case 'wz-clear-filter': wzClearAllFilter(); break;
       case 'open-playlist':
@@ -9659,6 +9721,12 @@
       ui.wizardArtistQuery = e.target.value || '';
       const list = qs('#wz-artist-list');
       if (list) list.innerHTML = wizardArtistListHtml();
+      return;
+    }
+    if (e.target && e.target.id === 'wz-exclude-artist-search') {
+      ui.wizardExcludeArtistQuery = e.target.value || '';
+      const list = qs('#wz-exclude-artist-list');
+      if (list) list.innerHTML = wizardExcludeArtistListHtml();
       return;
     }
     if (e.target && e.target.id === 'nt-phone-input') {

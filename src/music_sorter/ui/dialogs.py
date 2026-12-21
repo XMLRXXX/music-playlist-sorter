@@ -163,16 +163,22 @@ class CheckableTableDialog(QDialog):
 
 
 class ArtistPickerDialog(QDialog):
-    def __init__(self, rows: list[dict], selected: list[str] | None = None, parent=None):
+    def __init__(self, rows: list[dict], selected: list[str] | None = None, parent=None,
+                 title: str = "选择歌手", hint: str | None = None):
         super().__init__(parent)
-        self.setWindowTitle("选择歌手")
+        self.setWindowTitle(title)
         self.resize(560, 620)
-        self._counts = artist_counts(rows)
+        counts = artist_counts(rows)
         self._selected = set(selected or [])
+        seen = {name for name, _count in counts}
+        for name in sorted(self._selected - seen):
+            counts.append((name, 0))
+        self._counts = counts
         root = QVBoxLayout(self)
         root.setContentsMargins(24, 22, 24, 20)
         root.setSpacing(12)
-        _dialog_header(root, "选择歌手", "按第一主歌手归类。列表按歌曲数排序；勾选多位歌手时，命中任意一位就算。")
+        subtitle = hint or "按第一主歌手归类。列表按歌曲数排序；勾选多位歌手时，命中任意一位就算。"
+        _dialog_header(root, title, subtitle)
         top = QHBoxLayout()
         self.search = QLineEdit()
         self.search.setPlaceholderText("搜索歌手…")
