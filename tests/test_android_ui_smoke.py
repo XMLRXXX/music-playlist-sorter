@@ -192,7 +192,7 @@ class AndroidUiSmokeTests(unittest.TestCase):
             page.click('#nav [data-tab="profile"]')
             page.wait_for_selector(".about-card")
             body = page.locator("#main").inner_text()
-            self.assertRegex(body, r"桌面端 v2\.6\.0 · Android 0\.5\.\d+")
+            self.assertRegex(body, r"桌面端 v2\.7\.0 · Android 0\.5\.\d+")
             self.assertIn("导出完整备份", body)
             self.assertIn("导入备份或桌面端数据", body)
             self.assertIn("本地存储", body)

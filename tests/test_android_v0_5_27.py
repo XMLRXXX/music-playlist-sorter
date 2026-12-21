@@ -158,7 +158,7 @@ class AndroidV0527Tests(unittest.TestCase):
         if not node:
             self.skipTest("node unavailable")
         for name in ["app.js", "like-web.js", "transfer-core.js", "playlist-cache.js"]:
-            proc = subprocess.run([node, "--check", str(WWW / name)], capture_output=True, text=True, timeout=30)
+            proc = subprocess.run([node, "--check", str(WWW / name)], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30)
             self.assertEqual(proc.returncode, 0, name + ": " + proc.stderr[-2000:])
 
     def test_playlist_cache_module_behavior_with_node(self):
@@ -193,7 +193,7 @@ console.log(JSON.stringify({
   mismatchTs: mismatch.detailFetchedAt, mismatchKeepsDetail: mismatch.detailTracks.length
 }));
 """
-        proc = subprocess.run([node, "-e", script], capture_output=True, text=True, timeout=30)
+        proc = subprocess.run([node, "-e", script], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30)
         self.assertEqual(proc.returncode, 0, proc.stderr)
         out = json.loads(proc.stdout.strip().splitlines()[-1])
         self.assertEqual(out["mergedTracks"], ["晴天|周杰伦", "夜曲|周杰伦"])
@@ -226,7 +226,7 @@ console.log(JSON.stringify({
   dir: api.dirLabel('netease')
 }));
 """
-        proc = subprocess.run([node, "-e", script], capture_output=True, text=True, timeout=30)
+        proc = subprocess.run([node, "-e", script], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30)
         self.assertEqual(proc.returncode, 0, proc.stderr)
         out = json.loads(proc.stdout.strip().splitlines()[-1])
         self.assertEqual(out["diff"]["matched"], 2)

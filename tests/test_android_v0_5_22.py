@@ -59,7 +59,7 @@ class PrimaryButtonGlossTests(unittest.TestCase):
         if not node:
             self.skipTest("node unavailable")
         proc = subprocess.run([node, "--check", str(WWW / "app.js")],
-                              capture_output=True, text=True, timeout=30)
+                              capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30)
         self.assertEqual(proc.returncode, 0, proc.stderr[-2000:])
 
 

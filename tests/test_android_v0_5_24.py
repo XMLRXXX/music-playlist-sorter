@@ -95,7 +95,7 @@ class TransferLinkFlowTests(unittest.TestCase):
         node = shutil.which("node")
         if not node:
             self.skipTest("node unavailable")
-        proc = subprocess.run([node, "--check", str(WWW / "app.js")], capture_output=True, text=True, timeout=30)
+        proc = subprocess.run([node, "--check", str(WWW / "app.js")], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30)
         self.assertEqual(proc.returncode, 0, proc.stderr[-2000:])
 
 
@@ -111,7 +111,7 @@ class TransferDiffLogicTests(unittest.TestCase):
         if not node:
             self.skipTest("node unavailable")
         script = self.pure_js + "\nconst api = (typeof MSTransferCore !== 'undefined') ? MSTransferCore : globalThis.MSTransferCore;\nconst out = api.diffTracks(" + json.dumps(source) + ", " + json.dumps(target) + ");\nconsole.log(JSON.stringify(out));\n"
-        proc = subprocess.run([node, "-e", script], capture_output=True, text=True, timeout=30)
+        proc = subprocess.run([node, "-e", script], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30)
         self.assertEqual(proc.returncode, 0, proc.stderr)
         return json.loads(proc.stdout)
 

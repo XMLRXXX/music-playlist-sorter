@@ -306,7 +306,9 @@ class MainWindow(QMainWindow):
         layout.setSpacing(4)
         self._sidebar_layout = layout
 
-        brand = QHBoxLayout()
+        brand_wrap = QWidget()
+        brand_wrap.setFixedHeight(44)
+        brand = QHBoxLayout(brand_wrap)
         brand.setContentsMargins(8 if not self._sidebar_collapsed else 4, 2, 4, 0)
         brand.setSpacing(10)
         self._brand_row = brand
@@ -331,8 +333,8 @@ class MainWindow(QMainWindow):
         brand.addWidget(self._brand_text, 1)
         if self._sidebar_collapsed:
             self._brand_text.hide()
-        layout.addLayout(brand)
-        layout.addSpacing(18 if not self._sidebar_collapsed else 22)
+        layout.addWidget(brand_wrap)
+        layout.addSpacing(19)
 
         self.nav_buttons: dict[str, QPushButton] = {}
         self._nav_group = QButtonGroup(self)
