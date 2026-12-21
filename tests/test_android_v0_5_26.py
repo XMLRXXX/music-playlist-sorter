@@ -20,9 +20,14 @@ class EditSheetSelectionAndFlickerTests(unittest.TestCase):
         cls.manifest = MANIFEST.read_text(encoding="utf-8")
 
     def test_version_bumped(self):
-        self.assertIn('android:versionCode="51"', self.manifest)
-        self.assertIn('android:versionName="0.5.26"', self.manifest)
-        self.assertIn("const APP_VERSION = '0.5.26';", self.js)
+        code = int(re.search(r'android:versionCode="(\d+)"', self.manifest).group(1))
+        name = re.search(r'android:versionName="([^"]+)"', self.manifest).group(1)
+        app_ver = re.search(r"const APP_VERSION = '([^']+)';", self.js).group(1)
+        def ver_tuple(v):
+            return tuple(int(x) for x in v.split('.'))
+        self.assertGreaterEqual(code, 51)
+        self.assertGreaterEqual(ver_tuple(name), (0, 5, 26))
+        self.assertEqual(name, app_ver)
 
     def test_single_save_clears_selection_and_closes_bar(self):
         start = self.js.index("function saveEdit() {")
@@ -53,7 +58,7 @@ class EditSheetSelectionAndFlickerTests(unittest.TestCase):
         # 普通按钮重绘仍调用不带 enter 的 render()
         filter_case = self.js.index("case 'filter':")
         filter_body = self.js[filter_case:filter_case + 220]
-        self.assertIn("render();", filter_body)
+        self.assertIn("refreshLikesResultsLocal();", filter_body)
         self.assertNotIn("enter: true", filter_body)
 
     def test_page_in_animation_requires_page_enter_class(self):

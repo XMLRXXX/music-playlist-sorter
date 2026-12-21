@@ -72,7 +72,7 @@ class RiskCooldownFixTests(unittest.TestCase):
         self.assertIn("syncNeteaseCookiesToWebView()", self.main)
         self.assertIn("startNeteaseReadWebTask(\"library\", new JSONObject())", self.main)
         self.assertIn("startNeteaseReadWebTask(\"playlist\", job)", self.main)
-        self.assertIn('w.addJavascriptInterface(new NeteaseReadBridge(kind, gen), "MSReadBridge")', self.main)
+        self.assertIn('w.addJavascriptInterface(new NeteaseReadBridge(), "MSReadBridge")', self.main)
         self.assertIn("window.msRunNeteaseLibraryRead({});void 0;", self.main)
         self.assertIn("window.msRunNeteasePlaylistRead(", self.main)
         self.assertIn("window.msRunNeteaseLibraryRead", self.webjs)
@@ -89,7 +89,7 @@ class RiskCooldownFixTests(unittest.TestCase):
         node = shutil.which("node")
         if not node:
             self.skipTest("node unavailable")
-        for name in ["app.js", "like-web.js"]:
+        for name in ["app.js", "like-web.js", "transfer-core.js", "playlist-cache.js"]:
             proc = subprocess.run([node, "--check", str(WWW / name)], capture_output=True, text=True, timeout=30)
             self.assertEqual(proc.returncode, 0, name + ": " + proc.stderr[-2000:])
 

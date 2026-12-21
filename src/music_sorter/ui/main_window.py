@@ -629,6 +629,7 @@ class MainWindow(QMainWindow):
         self.playlist_page.set_platform(key)
         self.likes_page.set_platform(key)
         self.taxonomy_page.set_platform(key)
+        self.settings_page.platform = key
         self.lyrics_panel.hide()
         self.queue_panel.hide()
         self.player_bar.set_external_toggle("lyrics", False)

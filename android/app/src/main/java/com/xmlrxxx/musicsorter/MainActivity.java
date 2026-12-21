@@ -137,6 +137,7 @@ public class MainActivity extends Activity {
     private Runnable likeWebTimeout;
     private WebView neteaseReadWebView;
     private boolean neteaseReadWebStarted = false;
+    private boolean neteaseReadWebReady = false;
     private Runnable neteaseReadWebTimeout;
     private String neteaseReadKind = "";
     private String neteaseReadPayloadJson = "{}";
@@ -513,6 +514,7 @@ public class MainActivity extends Activity {
         neteaseQrGen++;
         cleanupNeteaseQrOverlay();
         cleanupLoginWebView();
+        cleanupNeteaseReadWebView();
         if (webView != null) {
             webView.removeJavascriptInterface("AppBridge");
             webView.loadUrl("about:blank");
@@ -1134,18 +1136,16 @@ public class MainActivity extends Activity {
 
     // ---------------- v0.5.25：隐藏 WebView 官方网页会话只读同步/歌单详情 ----------------
     private class NeteaseReadBridge {
-        private final String kind;
-        private final int gen;
-        NeteaseReadBridge(String kind, int gen) { this.kind = kind; this.gen = gen; }
         @JavascriptInterface
         public void progress(final String msg) {
             mainHandler.post(() -> {
-                if (gen != neteaseReadGen) return;
+                if (neteaseReadWebView == null) return;
+                String kind = neteaseReadKind;
                 if ("playlist".equals(kind)) {
                     if (neteaseActionRunning && !neteaseActionCancelled) {
                         callJs("window.__onNeteaseActionProgress && window.__onNeteaseActionProgress(" + JSONObject.quote(msg == null ? "" : msg) + ")");
                     }
-                } else {
+                } else if ("library".equals(kind)) {
                     if (neteaseTaskRunning && !neteaseCancelled) {
                         callJs("window.__onNeteaseProgress && window.__onNeteaseProgress(" + JSONObject.quote(msg == null ? "" : msg) + ")");
                     }
@@ -1154,7 +1154,19 @@ public class MainActivity extends Activity {
         }
         @JavascriptInterface
         public void done(final String json) {
-            mainHandler.post(() -> finishNeteaseReadWeb(kind, json, gen));
+            mainHandler.post(() -> {
+                if (neteaseReadWebView == null) return;
+                String kind = neteaseReadKind;
+                int gen = neteaseReadGen;
+                try {
+                    JSONObject obj = new JSONObject(json == null ? "{}" : json);
+                    String token = obj.optString("__msToken", "");
+                    if (token.isEmpty() || !token.equals(String.valueOf(gen))) return;
+                } catch (Exception e) {
+                    return;
+                }
+                finishNeteaseReadWeb(kind, json, gen);
+            });
         }
     }
 
@@ -1192,7 +1204,9 @@ public class MainActivity extends Activity {
         WebView w = neteaseReadWebView;
         neteaseReadWebView = null;
         neteaseReadWebStarted = false;
+        neteaseReadWebReady = false;
         neteaseReadKind = "";
+        neteaseReadPayloadJson = "{}";
         neteaseReadGen++;
         if (w != null) {
             try { w.stopLoading(); } catch (Exception ignored) {}
@@ -1201,16 +1215,54 @@ public class MainActivity extends Activity {
         }
     }
 
+    private void releaseNeteaseReadWebTask() {
+        if (neteaseReadWebTimeout != null) {
+            try { mainHandler.removeCallbacks(neteaseReadWebTimeout); } catch (Exception ignored) {}
+            neteaseReadWebTimeout = null;
+        }
+        neteaseReadKind = "";
+        neteaseReadPayloadJson = "{}";
+        neteaseReadGen++;
+        // 保留 neteaseReadWebView / neteaseReadWebStarted / neteaseReadWebReady，下一次读取直接复用。
+    }
+
+    private void runNeteaseReadJs(final WebView view, final String kind, final JSONObject safeJob, final int gen) throws Exception {
+        String lib = readAssetText("www/like-web.js");
+        String token = "window.__msReadToken=" + JSONObject.quote(String.valueOf(gen)) + ";";
+        String call = "playlist".equals(kind)
+                ? "window.msRunNeteasePlaylistRead(" + (safeJob == null ? "{}" : safeJob.toString()) + ");void 0;"
+                : "window.msRunNeteaseLibraryRead({});void 0;";
+        view.evaluateJavascript(token + "\n" + lib + "\n" + call, null);
+        neteaseReadWebReady = true;
+    }
+
     private void startNeteaseReadWebTask(final String kind, final JSONObject job) {
-        cleanupNeteaseReadWebView();
-        final int gen = ++neteaseReadGen;
+        final JSONObject safeJob = job == null ? new JSONObject() : job;
         if (rootView == null) {
-            finishNeteaseReadWeb(kind, "{\"ok\":false,\"message\":\"页面尚未准备好，请稍后重试\"}", gen);
+            final int gen0 = ++neteaseReadGen;
+            neteaseReadKind = kind;
+            neteaseReadPayloadJson = safeJob.toString();
+            finishNeteaseReadWeb(kind, "{\"ok\":false,\"message\":\"页面尚未准备好，请稍后重试\"}", gen0);
             return;
         }
-        neteaseReadKind = kind;
-        neteaseReadPayloadJson = job == null ? "{}" : job.toString();
         syncNeteaseCookiesToWebView();
+        if (neteaseReadWebView != null && neteaseReadWebStarted && neteaseReadWebReady) {
+            // v0.5.27：复用已加载的隐藏 WebView，只重新注入脚本并下发任务，不再重建或重新加载 music.163.com。
+            final int gen = ++neteaseReadGen;
+            neteaseReadKind = kind;
+            neteaseReadPayloadJson = safeJob.toString();
+            try {
+                runNeteaseReadJs(neteaseReadWebView, kind, safeJob, gen);
+                return;
+            } catch (Exception e) {
+                cleanupNeteaseReadWebView();
+            }
+        } else if (neteaseReadWebView != null) {
+            cleanupNeteaseReadWebView();
+        }
+        final int gen = ++neteaseReadGen;
+        neteaseReadKind = kind;
+        neteaseReadPayloadJson = safeJob.toString();
         final WebView w = new WebView(this);
         WebSettings ws = w.getSettings();
         ws.setJavaScriptEnabled(true);
@@ -1225,25 +1277,19 @@ public class MainActivity extends Activity {
         ws.setUserAgentString(NETEASE_WEB_UA);
         w.setBackgroundColor(Color.TRANSPARENT);
         w.setAlpha(0f);
-        w.addJavascriptInterface(new NeteaseReadBridge(kind, gen), "MSReadBridge");
+        w.addJavascriptInterface(new NeteaseReadBridge(), "MSReadBridge");
         w.setWebViewClient(new WebViewClient() {
             @Override
             public void onPageFinished(WebView view, String url) {
                 if (neteaseReadWebView != view || neteaseReadWebStarted) return;
                 neteaseReadWebStarted = true;
+                neteaseReadWebReady = false;
                 if (neteaseReadWebTimeout != null) {
                     try { mainHandler.removeCallbacks(neteaseReadWebTimeout); } catch (Exception ignored) {}
                     neteaseReadWebTimeout = null;
                 }
                 try {
-                    String js = readAssetText("www/like-web.js");
-                    view.evaluateJavascript(js, null);
-                    if ("playlist".equals(kind)) {
-                        JSONObject safeJob = job == null ? new JSONObject() : job;
-                        view.evaluateJavascript("window.msRunNeteasePlaylistRead(" + safeJob.toString() + ");void 0;", null);
-                    } else {
-                        view.evaluateJavascript("window.msRunNeteaseLibraryRead({});void 0;", null);
-                    }
+                    runNeteaseReadJs(view, kind, safeJob, gen);
                 } catch (Exception e) {
                     finishNeteaseReadWeb(kind, "{\"ok\":false,\"message\":\"网页环境启动失败\"}", gen);
                 }
@@ -1277,7 +1323,7 @@ public class MainActivity extends Activity {
             try { res.put("ok", false); res.put("message", "读取结果解析失败"); } catch (Exception ignored) {}
         }
         final String payload = neteaseReadPayloadJson;
-        cleanupNeteaseReadWebView();
+        releaseNeteaseReadWebTask();
         boolean ok = res.optBoolean("ok", false);
         boolean risk = res.optBoolean("risk", false);
         boolean cancelled = res.optBoolean("cancelled", false);

@@ -257,7 +257,10 @@
     try { if (window.MSReadBridge && MSReadBridge.progress) MSReadBridge.progress(String(msg || '')); } catch (e) {}
   }
   function readBridgeDone(out) {
-    try { if (window.MSReadBridge && MSReadBridge.done) MSReadBridge.done(JSON.stringify(out)); } catch (e) {}
+    try {
+      if (out && typeof out === 'object') out.__msToken = String(window.__msReadToken || '');
+      if (window.MSReadBridge && MSReadBridge.done) MSReadBridge.done(JSON.stringify(out));
+    } catch (e) {}
     return out;
   }
 
@@ -299,9 +302,7 @@
       var likedId = likedMeta.id;
 
       readBridgeProgress('正在读取「' + (likedMeta.name || '我喜欢的音乐') + '」…');
-      var details = {};
       var likedDetail = await readPlaylistDetail(likedId);
-      details[likedId] = likedDetail;
       var likedIds = readTrackIds(likedDetail);
       readBridgeProgress('喜欢的音乐共 ' + likedIds.length + ' 首，正在读取歌曲信息…');
       var songs = {}, embedded = (likedDetail && likedDetail.tracks) || [];
@@ -316,24 +317,28 @@
         if (ls) likes.push(readSongRow(ls));
       }
 
+      // 列表优先：同步只返回歌单目录，不再逐个请求歌单详情；详情由前端在打开歌单时按需读取并缓存。
       var playlists = [];
       for (var pi = 0; pi < metas.length; pi++) {
-        if (window.__msReadCancel) return readBridgeDone({ ok: false, cancelled: true, message: '已停止' });
-        var m = metas[pi];
-        var detail = details[m.id];
-        if (!detail) {
-          readBridgeProgress('正在读取歌单 ' + (pi + 1) + '/' + metas.length + '：' + m.name);
-          detail = await readPlaylistDetail(m.id);
-          details[m.id] = detail;
-          if (pi + 1 < metas.length) await sleep(120);
+        var m2 = metas[pi];
+        if (String(m2.id) === String(likedId)) {
+          var likedIds2 = readTrackIds(likedDetail);
+          playlists.push({
+            id: m2.id, name: m2.name,
+            count: likedIds2.length ? likedIds2.length : (m2.count || 0),
+            specialType: m2.specialType || 0, subscribed: !!m2.subscribed,
+            trackIds: likedIds2, tracks: readEmbeddedTracks(likedDetail),
+            detailLoaded: true, detailFetchedAt: Date.now()
+          });
+        } else {
+          playlists.push({
+            id: m2.id, name: m2.name,
+            count: m2.count || 0,
+            specialType: m2.specialType || 0, subscribed: !!m2.subscribed,
+            trackIds: [], tracks: [],
+            detailLoaded: false, detailFetchedAt: 0
+          });
         }
-        var ids = readTrackIds(detail);
-        playlists.push({
-          id: m.id, name: m.name,
-          count: ids.length ? ids.length : (m.count || 0),
-          specialType: m.specialType || 0, subscribed: !!m.subscribed,
-          trackIds: ids, tracks: readEmbeddedTracks(detail)
-        });
       }
       return readBridgeDone({
         ok: true,

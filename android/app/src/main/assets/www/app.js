@@ -2,8 +2,14 @@
 (function () {
   'use strict';
 
-  const APP_VERSION = '0.5.26';
+  const APP_VERSION = '0.5.27';
+  const DESKTOP_VERSION = '2.6.0';
   const STORAGE_KEY = 'musicsorter_android_v1';
+  const BACKUP_VERSION = 2;
+  const SNAPSHOT_LIMIT = 3;
+  const PlaylistCache = window.MSPlaylistCache || null;
+  // 搬迁纯算法模块也需在 loadState() 之前就绪：启动时会规范化 pendingTransferLink / lastTransferAudit
+  const TransferCore = window.MSTransferCore || {};
   const AUTO_CLASSIFY_VERSION = 8;
   const UNCLS_BIG = '其他 / 未分类';
   const UNCLS_SMALL = '待定';
@@ -515,6 +521,9 @@
   let pendingImport = null;
   let startupPruned = 0;
   let startupAutoRan = 0;
+  // 存储状态必须先于 loadState() 初始化：启动迁移可能立刻调用 saveState()
+  let storageLastError = '';
+  let storageToastAt = 0;
   let state = loadState();
   // v0.3.0 迁移：旧版里已不是“未分类”的标签视为手动分类，其余按桌面 v3 规则自动分类
   (function migrateV3() {
@@ -644,7 +653,7 @@
   }
   function normalizeSnapshots(raw) {
     if (!Array.isArray(raw)) return [];
-    return raw.filter(function (x) { return x && typeof x === 'object' && Array.isArray(x.likes); }).slice(-6).map(function (x) {
+    return raw.filter(function (x) { return x && typeof x === 'object' && Array.isArray(x.likes); }).slice(-SNAPSHOT_LIMIT).map(function (x) {
       return {
         id: String(x.id || ('snap' + x.time)),
         time: Number(x.time) || 0,
@@ -661,38 +670,87 @@
     return raw.filter(function (x) { return x && typeof x === 'object' && x.song && x.song.songId; }).slice(-200);
   }
 
+  function storageErrorMessage(err) {
+    if (!err) return '未知错误';
+    if (err.name === 'QuotaExceededError' || err.code === 22 || err.code === 1014 || /quota/i.test(String(err.message || ''))) return '空间不足';
+    return String(err.message || err.name || '写入失败').slice(0, 80);
+  }
+  function storagePayload(profiles) {
+    const active = state.activePlatform === 'qq' ? 'qq' : 'netease';
+    return {
+      schema: 4,
+      activePlatform: active,
+      accountIds: state.accountIds,
+      profiles: profiles,
+      taxonomy: state.taxonomy,
+      themePref: state.themePref,
+      qualityPref: normalizeQuality(state.qualityPref),
+      playMode: normalizePlayMode(state.playMode),
+      shuffle: normalizePlayMode(state.playMode) === PLAY_MODE_RANDOM,
+      dynamicColor: state.dynamicColor,
+      netease: state.netease || { loggedIn: false, nickname: '', userId: '', lastSyncAt: 0, vip: false },
+      qq: state.qq || defaultQqMeta(),
+      artistLookup: state.artistLookup && typeof state.artistLookup === 'object' ? state.artistLookup : {},
+      autoClassifyVersion: state.autoClassifyVersion || AUTO_CLASSIFY_VERSION,
+      pendingTransferLink: state.pendingTransferLink || null,
+      lastTransferAudit: state.lastTransferAudit || null
+    };
+  }
   function saveState() {
+    const active = state.activePlatform === 'qq' ? 'qq' : 'netease';
+    if (!state.profiles || typeof state.profiles !== 'object') state.profiles = {};
+    if (!state.accountIds || typeof state.accountIds !== 'object') state.accountIds = { netease: '', qq: '' };
+    // 只持久化 profiles，不再把当前账号切片同时写到顶层，避免数据重复占用 localStorage 配额
+    state.profiles[profileKey(active, state.accountIds[active] || '')] = profileSliceFromState();
     try {
-      const active = state.activePlatform === 'qq' ? 'qq' : 'netease';
-      if (!state.profiles || typeof state.profiles !== 'object') state.profiles = {};
-      if (!state.accountIds || typeof state.accountIds !== 'object') state.accountIds = { netease: '', qq: '' };
-      state.profiles[profileKey(active, state.accountIds[active] || '')] = profileSliceFromState();
-      localStorage.setItem(STORAGE_KEY, JSON.stringify({
-        schema: 4,
-        activePlatform: active,
-        accountIds: state.accountIds,
-        profiles: state.profiles,
-        likes: state.likes,
-        taxonomy: state.taxonomy,
-        playlists: state.playlists,
-        mapping: state.mapping,
-        themePref: state.themePref,
-        qualityPref: normalizeQuality(state.qualityPref),
-        playMode: normalizePlayMode(state.playMode),
-        shuffle: normalizePlayMode(state.playMode) === PLAY_MODE_RANDOM,
-        dynamicColor: state.dynamicColor,
-        lastPlan: state.lastPlan,
-        netease: state.netease || { loggedIn: false, nickname: '', userId: '', lastSyncAt: 0, vip: false },
-        qq: state.qq || defaultQqMeta(),
-        wizard: state.wizard,
-        snapshots: state.snapshots || [],
-        unlikedHistory: state.unlikedHistory || [],
-        artistLookup: state.artistLookup && typeof state.artistLookup === 'object' ? state.artistLookup : {},
-        autoClassifyVersion: state.autoClassifyVersion || AUTO_CLASSIFY_VERSION,
-        pendingTransferLink: state.pendingTransferLink || null,
-        lastTransferAudit: state.lastTransferAudit || null
-      }));
-    } catch (e) {}
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(storagePayload(state.profiles)));
+      storageLastError = '';
+      return true;
+    } catch (e) {
+      storageLastError = storageErrorMessage(e);
+    }
+    // 空间不足时优先丢弃本地快照再重试，保证当前修改尽量落盘
+    const slimProfiles = {};
+    let droppedSnapshots = false;
+    Object.keys(state.profiles || {}).forEach(function (k) {
+      const p = state.profiles[k] && typeof state.profiles[k] === 'object' ? state.profiles[k] : {};
+      const snaps = Array.isArray(p.snapshots) ? p.snapshots : [];
+      if (snaps.length) droppedSnapshots = true;
+      slimProfiles[k] = Object.assign({}, p, { snapshots: [] });
+    });
+    if (droppedSnapshots) {
+      if (Array.isArray(state.snapshots) && state.snapshots.length) droppedSnapshots = true;
+      state.snapshots = [];
+      Object.keys(slimProfiles).forEach(function (k) { slimProfiles[k].snapshots = []; });
+      try {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(storagePayload(slimProfiles)));
+        storageLastError = '';
+        const now = Date.now();
+        if (now - storageToastAt > 3000) {
+          storageToastAt = now;
+          showToast('本地存储空间紧张，已清理旧快照以保存当前修改');
+        }
+        return true;
+      } catch (e2) {
+        storageLastError = storageErrorMessage(e2);
+      }
+    }
+    const now = Date.now();
+    if (now - storageToastAt > 3000) {
+      storageToastAt = now;
+      showToast('本地存储空间不足，刚才的修改未保存。请先导出完整备份并清理数据');
+    }
+    return false;
+  }
+  function storageUsageText() {
+    try {
+      const raw = localStorage.getItem(STORAGE_KEY) || '';
+      const kb = Math.max(0, Math.round(raw.length * 2 / 1024));
+      if (storageLastError) return '上次保存失败：' + storageLastError + ' · 已用约 ' + kb + ' KB';
+      return '已用约 ' + kb + ' KB · 快照最多保留 ' + SNAPSHOT_LIMIT + ' 个';
+    } catch (e) {
+      return storageLastError ? '上次保存失败：' + storageLastError : '本地存储不可用';
+    }
   }
 
   function ensureTaxonomy(tax) {
@@ -761,12 +819,13 @@
       });
     });
     const playlists = (Array.isArray(data.playlists) ? data.playlists : []).filter(function (p) { return p && p.name; }).map(function (p, i) {
-      const tracks = Array.isArray(p.tracks) ? p.tracks.map(String) : [];
-      const trackIds = Array.isArray(p.trackIds) ? p.trackIds.map(String) : [];
+      const cache = PlaylistCache.normalizeCacheFields(p);
+      const tracks = cache.tracks;
+      const trackIds = cache.trackIds;
       const count = Number.isFinite(Number(p.count)) ? Number(p.count) : Math.max(tracks.length, trackIds.length);
       const songlistIdRaw = p.songlistId != null ? p.songlistId : (p.songlist_id != null ? p.songlist_id : p.tid);
       const songlistId = songlistIdRaw != null && String(songlistIdRaw).trim() ? String(songlistIdRaw).trim() : '';
-      return { id: String(p.id || ('pl_' + i)), name: String(p.name), count: count, tracks: tracks, trackIds: trackIds, specialType: Number(p.specialType || 0), subscribed: !!p.subscribed, songlistId: songlistId };
+      return { id: String(p.id || ('pl_' + i)), name: String(p.name), count: count, tracks: tracks, trackIds: trackIds, specialType: Number(p.specialType || 0), subscribed: !!p.subscribed, songlistId: songlistId, detailTracks: cache.detailTracks, detailFetchedAt: cache.detailFetchedAt, detailLoaded: cache.detailLoaded };
     });
     const mapping = {};
     if (data.mapping && typeof data.mapping === 'object') {
@@ -1123,7 +1182,7 @@
       };
       state.snapshots = Array.isArray(state.snapshots) ? state.snapshots : [];
       state.snapshots.push(snap);
-      if (state.snapshots.length > 6) state.snapshots = state.snapshots.slice(-6);
+      if (state.snapshots.length > SNAPSHOT_LIMIT) state.snapshots = state.snapshots.slice(-SNAPSHOT_LIMIT);
       saveState();
     } catch (e) {}
   }
@@ -1958,6 +2017,10 @@
       '</div>' +
     '</div>';
   }
+  const PL_DETAIL_VIRTUAL_MIN = 120;
+  const PL_DETAIL_VIRTUAL_ROW_H = 60;
+  const PL_DETAIL_VIRTUAL_BUFFER = 6;
+  let plDetailV = { rows: [], start: -1, end: -1, raf: 0 };
   function playlistDetailFilteredTracks() {
     const tracks = (ui.playlistDetail && ui.playlistDetail.tracks) || [];
     const q = String(ui.playlistDetailQuery || '').trim().toLowerCase();
@@ -1985,10 +2048,55 @@
     const editable = pl ? isEditablePlaylist(pl) : false;
     const q = String(ui.playlistDetailQuery || '').trim();
     const shown = playlistDetailFilteredTracks();
+    plDetailV.rows = shown;
+    plDetailV.start = -1;
+    plDetailV.end = -1;
     if (q && !shown.length) {
       return '<div class="list-card"><div class="empty-state pl-add-empty"><div class="empty-icon">' + icon('search') + '</div><div class="empty-title">没有匹配的歌曲</div><div class="empty-sub">换个歌名或歌手关键词再试。</div><button class="btn btn-secondary btn-sm" type="button" data-action="pl-detail-clear-search" style="margin-top:12px">清空搜索</button></div></div>';
     }
+    if (shown.length >= PL_DETAIL_VIRTUAL_MIN) {
+      return '<div class="list-card pl-track-list pl-detail-vlist" id="pl-detail-vlist" style="height:' + (shown.length * PL_DETAIL_VIRTUAL_ROW_H + 2) + 'px">' +
+        '<div class="pl-detail-vlist-inner" id="pl-detail-vlist-inner" style="transform:translateY(0px)"></div>' +
+      '</div>';
+    }
     return '<div class="list-card pl-track-list">' + shown.map(function (t) { return playlistTrackRowHtml(t, editable); }).join('') + '</div>';
+  }
+  function refreshPlaylistDetailVirtual() {
+    if (ui.tab !== 'playlists' || !ui.playlistSel) return;
+    const card = qs('#pl-detail-vlist');
+    const inner = qs('#pl-detail-vlist-inner');
+    if (!card || !inner) return;
+    const rows = plDetailV.rows || [];
+    const total = rows.length;
+    if (!total) return;
+    const pl = currentPlaylist();
+    const editable = pl ? isEditablePlaylist(pl) : false;
+    const H = PL_DETAIL_VIRTUAL_ROW_H;
+    const totalH = total * H;
+    const rect = card.getBoundingClientRect();
+    const vh = window.innerHeight || 800;
+    let visTop = Math.max(0, -rect.top);
+    let visBottom = Math.min(totalH, vh - rect.top);
+    if (rect.bottom < 0) { visTop = totalH - 1; visBottom = totalH; }
+    else if (rect.top > vh) { visTop = 0; visBottom = Math.min(totalH, vh); }
+    let start = Math.floor(visTop / H) - PL_DETAIL_VIRTUAL_BUFFER;
+    let end = Math.ceil(visBottom / H) + PL_DETAIL_VIRTUAL_BUFFER;
+    start = Math.max(0, Math.min(total - 1, start));
+    end = Math.max(start + 1, Math.min(total, end));
+    if (start === plDetailV.start && end === plDetailV.end && inner.childNodes.length) return;
+    plDetailV.start = start;
+    plDetailV.end = end;
+    inner.style.transform = 'translateY(' + (start * H) + 'px)';
+    let html = '';
+    for (let i = start; i < end; i++) html += playlistTrackRowHtml(rows[i], editable);
+    inner.innerHTML = html;
+  }
+  function schedulePlaylistDetailVirtual() {
+    if (plDetailV.raf) return;
+    plDetailV.raf = requestAnimationFrame(function () {
+      plDetailV.raf = 0;
+      refreshPlaylistDetailVirtual();
+    });
   }
   function renderPlaylistDetailHtml() {
     const pl = currentPlaylist();
@@ -2057,40 +2165,59 @@
     syncBodyLock();
     haptic();
   }
+  function playlistCachedDetail(pl) { return PlaylistCache.cachedDetail(pl); }
+  function playlistCacheFresh(pl) { return PlaylistCache.isFresh(pl); }
+  function applyFetchedPlaylistDetail(pl, res) {
+    const detail = PlaylistCache.withFetchedDetail(pl, res);
+    saveState();
+    return detail;
+  }
   function openPlaylistDetail(id) {
     const pl = state.playlists.find(function (p) { return String(p.id) === String(id); });
     if (!pl) { showToast('找不到这个歌单'); return; }
     ui.playlistSel = String(id);
     ui.playlistDetail = null;
-    ui.playlistLoading = true;
+    ui.playlistLoading = false;
     ui.playlistLoadError = '';
     ui.playlistDetailQuery = '';
     ui.playlistTrackSel = new Set();
-    render();
-    window.scrollTo(0, 0);
     haptic();
     const logged = isLoggedIn();
-    if (!logged || !/^\d+$/.test(String(id))) {
+    const remote = logged && /^\d+$/.test(String(id));
+    if (!remote) {
       ui.playlistDetail = localPlaylistDetail(pl);
-      ui.playlistLoading = false;
       render();
+      window.scrollTo(0, 0);
       return;
     }
+    const canUseCache = state.activePlatform !== 'qq';
+    const cached = canUseCache ? playlistCachedDetail(pl) : null;
+    if (cached && playlistCacheFresh(pl)) {
+      // 命中缓存：直接显示完整详情，不发起任何网络请求。
+      ui.playlistDetail = cached;
+      render();
+      window.scrollTo(0, 0);
+      return;
+    }
+    ui.playlistLoading = true;
+    render();
+    window.scrollTo(0, 0);
     runNeteaseAction('读取歌单', { action: 'fetchPlaylist', playlistId: String(id), songlistId: String(pl.songlistId || '') }, function (res) {
       if (!res || !res.ok) {
-        ui.playlistLoading = false;
-        ui.playlistLoadError = actionErrorMessage(res);
-        render();
+        if (cached) {
+          ui.playlistDetail = cached;
+          ui.playlistLoading = false;
+          ui.playlistLoadError = '';
+          render();
+          showToast('读取歌单失败，已显示上次缓存');
+        } else {
+          ui.playlistLoading = false;
+          ui.playlistLoadError = actionErrorMessage(res);
+          render();
+        }
         return;
       }
-      const tracks = Array.isArray(res.tracks) ? res.tracks : [];
-      const trackIds = Array.isArray(res.trackIds) ? res.trackIds.map(String) : [];
-      ui.playlistDetail = { id: String(id), name: String(res.name || pl.name), count: Number(res.count || tracks.length), tracks: tracks, trackIds: trackIds };
-      pl.name = String(res.name || pl.name);
-      pl.count = Number(res.count || tracks.length);
-      pl.trackIds = trackIds;
-      pl.tracks = tracks.map(function (t) { return String(t.title || '') + '|' + String(t.artist || ''); });
-      saveState();
+      ui.playlistDetail = applyFetchedPlaylistDetail(pl, res);
       ui.playlistLoading = false;
       ui.playlistLoadError = '';
       render();
@@ -2101,6 +2228,7 @@
     const pl = currentPlaylist();
     if (!pl) return;
     const id = pl.id;
+    const cached = state.activePlatform !== 'qq' ? playlistCachedDetail(pl) : null;
     ui.playlistDetail = null;
     ui.playlistLoading = true;
     ui.playlistLoadError = '';
@@ -2115,38 +2243,37 @@
     }
     runNeteaseAction('读取歌单', { action: 'fetchPlaylist', playlistId: String(id), songlistId: String(pl.songlistId || '') }, function (res) {
       if (!res || !res.ok) {
-        ui.playlistLoading = false;
-        ui.playlistLoadError = actionErrorMessage(res);
-        render();
+        if (cached) {
+          ui.playlistDetail = cached;
+          ui.playlistLoading = false;
+          ui.playlistLoadError = '';
+          render();
+          showToast('刷新歌单失败，已显示上次缓存');
+        } else {
+          ui.playlistLoading = false;
+          ui.playlistLoadError = actionErrorMessage(res);
+          render();
+        }
         return;
       }
-      const tracks = Array.isArray(res.tracks) ? res.tracks : [];
-      const trackIds = Array.isArray(res.trackIds) ? res.trackIds.map(String) : [];
-      ui.playlistDetail = { id: String(id), name: String(res.name || pl.name), count: Number(res.count || tracks.length), tracks: tracks, trackIds: trackIds };
-      pl.name = String(res.name || pl.name);
-      pl.count = Number(res.count || tracks.length);
-      pl.trackIds = trackIds;
-      pl.tracks = tracks.map(function (t) { return String(t.title || '') + '|' + String(t.artist || ''); });
-      saveState();
+      ui.playlistDetail = applyFetchedPlaylistDetail(pl, res);
       ui.playlistLoading = false;
       ui.playlistLoadError = '';
       render();
     }, { initial: '正在读取歌单详情…' });
   }
-  function togglePlaylistTrack(songId) {
-    if (!songId) return;
-    if (!ui.playlistTrackSel) ui.playlistTrackSel = new Set();
-    if (ui.playlistTrackSel.has(songId)) ui.playlistTrackSel.delete(songId); else ui.playlistTrackSel.add(songId);
-    const checked = ui.playlistTrackSel.has(songId);
+  function syncPlaylistTrackSelectionDom() {
+    const pl = currentPlaylist();
+    const editable = pl ? isEditablePlaylist(pl) : false;
     document.querySelectorAll('.pl-track-row').forEach(function (rowEl) {
-      if (rowEl.dataset.plTrackId === songId) {
-        rowEl.classList.toggle('selected', checked);
-        const btn = rowEl.querySelector('.row-more');
-        if (btn) {
-          btn.classList.toggle('active', checked);
-          btn.setAttribute('aria-pressed', checked ? 'true' : 'false');
-          btn.setAttribute('aria-label', (checked ? '取消选择' : '更多与多选') + '：' + ((rowEl.querySelector('.pl-track-title') || {}).textContent || '歌曲'));
-        }
+      const sid = String(rowEl.dataset.plTrackId || rowEl.dataset.songId || '');
+      const checked = editable && !!sid && !!(ui.playlistTrackSel && ui.playlistTrackSel.has(sid));
+      rowEl.classList.toggle('selected', checked);
+      const btn = rowEl.querySelector('.row-more');
+      if (btn) {
+        btn.classList.toggle('active', checked);
+        btn.setAttribute('aria-pressed', checked ? 'true' : 'false');
+        btn.setAttribute('aria-label', (checked ? '取消选择' : '更多与多选') + '：' + ((rowEl.querySelector('.pl-track-title') || {}).textContent || '歌曲'));
       }
     });
     const meta = document.querySelector('.pl-detail-page .list-meta-text');
@@ -2154,9 +2281,15 @@
     const btn = document.querySelector('.pl-detail-page [data-action="playlist-select-all"]');
     if (btn) {
       const allIds = playlistDetailFilteredIds();
-      btn.textContent = allIds.length && allIds.every(function (x) { return ui.playlistTrackSel.has(x); }) ? '取消全选' : '全选当前';
+      btn.textContent = allIds.length && allIds.every(function (x) { return (ui.playlistTrackSel || new Set()).has(x); }) ? '取消全选' : '全选当前';
     }
     renderSelectionBar();
+  }
+  function togglePlaylistTrack(songId) {
+    if (!songId) return;
+    if (!ui.playlistTrackSel) ui.playlistTrackSel = new Set();
+    if (ui.playlistTrackSel.has(songId)) ui.playlistTrackSel.delete(songId); else ui.playlistTrackSel.add(songId);
+    syncPlaylistTrackSelectionDom();
     haptic();
   }
   function playlistSelectAll() {
@@ -2165,7 +2298,7 @@
     if (!ui.playlistTrackSel) ui.playlistTrackSel = new Set();
     const allSel = ids.every(function (x) { return ui.playlistTrackSel.has(x); });
     ids.forEach(function (id) { if (allSel) ui.playlistTrackSel.delete(id); else ui.playlistTrackSel.add(id); });
-    render();
+    syncPlaylistTrackSelectionDom();
     haptic();
   }
 
@@ -3864,7 +3997,16 @@
     if (detail) {
       pl.count = Number(detail.count || (detail.tracks || []).length);
       pl.trackIds = (detail.trackIds || []).map(String);
-      pl.tracks = (detail.tracks || []).map(function (t) { return String(t.title || '') + '|' + String(t.artist || ''); });
+      pl.tracks = (detail.tracks || []).map(function (t) { return String(t.title || '') + '|' + String(t.artist || ''); }).filter(function (x) { return x && x !== '|'; });
+      if (Array.isArray(detail.tracks)) {
+        pl.detailTracks = detail.tracks;
+        pl.detailFetchedAt = Date.now();
+        pl.detailLoaded = true;
+      } else {
+        pl.detailFetchedAt = 0;
+      }
+    } else {
+      pl.detailFetchedAt = 0;
     }
     saveState();
   }
@@ -4540,6 +4682,9 @@
           pl.count = Number(res2.count || tracks.length);
           pl.trackIds = trackIds;
           pl.tracks = tracks.map(function (t) { return String(t.title || '') + '|' + String(t.artist || ''); });
+          pl.detailTracks = tracks;
+          pl.detailFetchedAt = Date.now();
+          pl.detailLoaded = true;
           saveState();
         }
         render();
@@ -5018,10 +5163,11 @@
       '<div class="section-label">数据</div>' +
       '<div class="settings-card">' +
         '<button class="setting-row" type="button" data-action="open-transfer"><span class="setting-icon purple">' + icon('shuffle') + '</span><span class="setting-main"><span class="setting-title">跨平台歌单搬家</span><span class="setting-sub">QQ 音乐 ↔ 网易云音乐</span></span>' + icon('chevron-right') + '</button>' +
-        '<button class="setting-row" type="button" data-action="import-data"><span class="setting-icon">' + icon('upload') + '</span><span class="setting-main"><span class="setting-title">导入桌面端数据</span><span class="setting-sub">备份或分类 CSV</span></span>' + icon('chevron-right') + '</button>' +
-        '<button class="setting-row" type="button" data-action="export-data"><span class="setting-icon green">' + icon('download') + '</span><span class="setting-main"><span class="setting-title">导出当前数据</span><span class="setting-sub">.msync.json 备份</span></span>' + icon('chevron-right') + '</button>' +
+        '<button class="setting-row" type="button" data-action="import-data"><span class="setting-icon">' + icon('upload') + '</span><span class="setting-main"><span class="setting-title">导入备份或桌面端数据</span><span class="setting-sub">完整备份或分类 CSV</span></span>' + icon('chevron-right') + '</button>' +
+        '<button class="setting-row" type="button" data-action="export-data"><span class="setting-icon green">' + icon('download') + '</span><span class="setting-main"><span class="setting-title">导出完整备份</span><span class="setting-sub">.msync.json（多账号与设置）</span></span>' + icon('chevron-right') + '</button>' +
         '<button class="setting-row" type="button" data-action="export-desktop-csv"><span class="setting-icon green">' + icon('download') + '</span><span class="setting-main"><span class="setting-title">导出桌面端 CSV</span><span class="setting-sub">桌面端可直接导入</span></span>' + icon('chevron-right') + '</button>' +
-        '<button class="setting-row" type="button" data-action="open-snapshots"><span class="setting-icon">' + icon('clock') + '</span><span class="setting-main"><span class="setting-title">本地快照</span><span class="setting-sub">共 ' + ((state.snapshots || []).length) + ' 个</span></span>' + icon('chevron-right') + '</button>' +
+        '<button class="setting-row" type="button" data-action="open-snapshots"><span class="setting-icon">' + icon('clock') + '</span><span class="setting-main"><span class="setting-title">本地快照</span><span class="setting-sub">共 ' + ((state.snapshots || []).length) + ' / ' + SNAPSHOT_LIMIT + ' 个</span></span>' + icon('chevron-right') + '</button>' +
+        '<div class="setting-row"><span class="setting-icon' + (storageLastError ? ' red' : '') + '">' + icon('folder') + '</span><span class="setting-main"><span class="setting-title">本地存储</span><span class="setting-sub">' + esc(storageUsageText()) + '</span></span></div>' +
         (state.activePlatform === 'qq'
           ? '<button class="setting-row" type="button" data-action="reset-demo"><span class="setting-icon red">' + icon('refresh') + '</span><span class="setting-main"><span class="setting-title">清空当前账号数据</span><span class="setting-sub">保留登录状态</span></span>' + icon('chevron-right') + '</button>'
           : '<button class="setting-row" type="button" data-action="reset-demo"><span class="setting-icon red">' + icon('refresh') + '</span><span class="setting-main"><span class="setting-title">恢复示例数据</span><span class="setting-sub">重置为 ' + demoLikes().length + ' 首演示歌曲</span></span>' + icon('chevron-right') + '</button>') +
@@ -5033,7 +5179,7 @@
         '<div class="about-desc">网易云与 QQ 音乐双平台整理工具，数据保存在本机。</div>' +
         '<div class="about-stats"><div class="about-stat"><b>' + state.likes.length + '</b><span>喜欢歌曲</span></div><div class="about-stat"><b>' + state.playlists.length + '</b><span>已有歌单</span></div><div class="about-stat"><b>' + state.likes.filter(isUnclassified).length + '</b><span>未分类</span></div></div>' +
       '</div>' +
-      '<div class="settings-footer">桌面端 v2.4.3 · Android ' + APP_VERSION + '</div>' +
+      '<div class="settings-footer">桌面端 v' + DESKTOP_VERSION + ' · Android ' + APP_VERSION + '</div>' +
     '</div>';
   }
 
@@ -5079,6 +5225,7 @@
     // 同页局部刷新保持滚动位置；切页由调用方显式滚动到顶部
     if (!enter && prevTab === ui.tab && prevScroll > 0) window.scrollTo(0, prevScroll);
     if (ui.tab === 'likes') refreshLikesVirtual();
+    if (ui.tab === 'playlists' && ui.playlistSel) refreshPlaylistDetailVirtual();
     renderNav();
     renderSelectionBar();
     renderJoinCta();
@@ -5109,12 +5256,10 @@
       metaText.textContent = '全部 ' + rows.length + ' 首' + (invalidShown ? '（含失效 ' + invalidShown + ' 首）' : '') + selNote;
     }
   }
-  function toggleSelect(key) {
-    if (ui.selected.has(key)) ui.selected.delete(key); else ui.selected.add(key);
-    const checked = ui.selected.has(key);
-    let rowEl = null;
-    document.querySelectorAll('.song-row').forEach(function (el) { if (el.dataset.rowKey === key) rowEl = el; });
-    if (rowEl) {
+  function syncLikesSelectionDom() {
+    document.querySelectorAll('#likes-results .song-row').forEach(function (rowEl) {
+      const key = rowEl.dataset.rowKey || '';
+      const checked = ui.selected.has(key);
       rowEl.classList.toggle('selected', checked);
       const btn = rowEl.querySelector('.row-more');
       if (btn) {
@@ -5122,9 +5267,33 @@
         btn.setAttribute('aria-pressed', checked ? 'true' : 'false');
         btn.setAttribute('aria-label', (checked ? '取消选择' : '更多与多选') + '：' + ((rowEl.querySelector('.song-title') || {}).textContent || '歌曲'));
       }
-    }
+    });
     updateLikesMetaCounts();
     renderSelectionBar();
+  }
+  function refreshLikesResultsLocal() {
+    if (ui.tab !== 'likes') return;
+    const box = qs('#likes-results');
+    if (box) {
+      box.innerHTML = likesResultsHtml();
+      refreshLikesVirtual();
+    }
+    document.querySelectorAll('.library-page .segmented [data-action="filter"]').forEach(function (btn) {
+      const on = btn.dataset.filter === ui.filter;
+      btn.classList.toggle('active', on);
+      btn.setAttribute('aria-selected', on ? 'true' : 'false');
+    });
+    const input = qs('#search-input');
+    if (input && input.value !== (ui.query || '')) input.value = ui.query || '';
+    const clearBtn = qs('#search-clear');
+    if (clearBtn) clearBtn.classList.toggle('hidden', !ui.query);
+    updateLikesMetaCounts();
+    renderSelectionBar();
+    schedulePageScrollbar();
+  }
+  function toggleSelect(key) {
+    if (ui.selected.has(key)) ui.selected.delete(key); else ui.selected.add(key);
+    syncLikesSelectionDom();
     haptic();
   }
   function toggleSelectAllVisible() {
@@ -5132,12 +5301,12 @@
     if (!rows.length) return;
     const allSel = rows.every(function (r) { return ui.selected.has(r.key); });
     rows.forEach(function (r) { if (allSel) ui.selected.delete(r.key); else ui.selected.add(r.key); });
-    render();
+    syncLikesSelectionDom();
     haptic();
   }
   function clearSelection() {
     ui.selected.clear();
-    render();
+    syncLikesSelectionDom();
     haptic();
   }
   function startJoinFromSelection() {
@@ -5575,7 +5744,7 @@
       return '<div class="snap-item"><div class="snap-main"><div class="snap-label">' + esc(sn.label || '本地快照') + '</div><div class="snap-sub">' + dateText(sn.time) + ' · ' + (sn.likes || []).length + ' 首 · ' + (sn.playlists || []).length + ' 个歌单 · ' + Object.keys(sn.mapping || {}).length + ' 条映射</div></div><button class="btn btn-secondary btn-sm" type="button" data-action="restore-snapshot" data-id="' + attr(sn.id) + '">恢复</button></div>';
     }).join('') : '<div class="empty-state"><div class="empty-icon">' + icon('clock') + '</div><div class="empty-title">还没有本地快照</div><div class="empty-sub">修改分类词库、增删歌单歌曲、取消喜欢前会自动保存；也可以点下方按钮手动创建。</div></div>';
     return '<div class="sheet-backdrop" data-action="close-sheet"></div><div class="sheet sheet-tall" role="dialog" aria-modal="true">' +
-      '<div class="sheet-handle"></div><div class="sheet-head"><div><div class="sheet-title">本地快照</div><div class="sheet-sub">只备份本机数据（最多保留 6 个），不会修改音乐平台账号</div></div><button class="sheet-close" type="button" data-action="close-sheet" aria-label="关闭">' + icon('x') + '</button></div>' +
+      '<div class="sheet-handle"></div><div class="sheet-head"><div><div class="sheet-title">本地快照</div><div class="sheet-sub">只备份本机数据（最多保留 ' + SNAPSHOT_LIMIT + ' 个），不会修改音乐平台账号</div></div><button class="sheet-close" type="button" data-action="close-sheet" aria-label="关闭">' + icon('x') + '</button></div>' +
       '<div class="sheet-scroll"><div class="snap-list">' + list + '</div></div>' +
       '<div class="sheet-footer"><button class="btn btn-primary btn-block" type="button" data-action="create-snapshot">' + icon('plus') + '创建当前快照</button></div>' +
     '</div>';
@@ -7129,10 +7298,10 @@
     }, function () { startNeteaseWrite(plan, { kind: 'wizard-fix', plan: plan }); });
   }
 
-  // ── 跨平台歌单搬家：官方链接导入 + 缺失歌曲核对（v0.5.24） ──
-  function transferPlatformName(platform) { return platform === 'qq' ? 'QQ 音乐' : '网易云音乐'; }
-  function transferOtherPlatform(platform) { return platform === 'qq' ? 'netease' : 'qq'; }
-  function transferDirLabel(from) { return from === 'qq' ? 'QQ 音乐 → 网易云音乐' : '网易云音乐 → QQ 音乐'; }
+  // ── 跨平台歌单搬家：官方链接导入 + 缺失歌曲核对（v0.5.24，纯算法见 transfer-core.js） ──
+  function transferPlatformName(platform) { return TransferCore.platformName ? TransferCore.platformName(platform) : (platform === 'qq' ? 'QQ 音乐' : '网易云音乐'); }
+  function transferOtherPlatform(platform) { return TransferCore.otherPlatform ? TransferCore.otherPlatform(platform) : (platform === 'qq' ? 'netease' : 'qq'); }
+  function transferDirLabel(from) { return TransferCore.dirLabel ? TransferCore.dirLabel(from) : (from === 'qq' ? 'QQ 音乐 → 网易云音乐' : '网易云音乐 → QQ 音乐'); }
   function transferRawPlaylistsFor(platform) {
     const active = state.activePlatform === 'qq' ? 'qq' : 'netease';
     if (platform === active) return Array.isArray(state.playlists) ? state.playlists : [];
@@ -7153,199 +7322,13 @@
   function transferFindRawPlaylist(platform, id) {
     return transferRawPlaylistsFor(platform).find(function (p) { return p && String(p.id) === String(id); }) || null;
   }
-  function parseTransferTracks(rawTracks) {
-    const out = [];
-    (Array.isArray(rawTracks) ? rawTracks : []).forEach(function (t) {
-      let title = '';
-      let artist = '';
-      if (typeof t === 'string') {
-        const idx = t.indexOf('|');
-        if (idx >= 0) { title = t.slice(0, idx); artist = t.slice(idx + 1); }
-        else title = t;
-      } else if (t && typeof t === 'object') {
-        title = String(t.title || t.name || '');
-        artist = String(t.artist || t.artists || '');
-      }
-      title = title.trim();
-      artist = artist.trim() || '未知歌手';
-      if (title) out.push({ title: title, artist: artist });
-    });
-    return out;
-  }
-  function transferTrackText(tracks) {
-    return (Array.isArray(tracks) ? tracks : []).map(function (t) {
-      return String(t.title || '未知歌曲') + (t.artist ? ' - ' + String(t.artist) : '');
-    }).join('\n');
-  }
-  function transferOfficialLink(platform, pl) {
-    if (!pl) return '';
-    if (platform === 'qq') {
-      const sid = String(pl.songlistId || pl.id || '').trim();
-      if (!/^\d+$/.test(sid)) return '';
-      return 'https://y.qq.com/n/ryqq/playlist/' + encodeURIComponent(sid);
-    }
-    const id = String(pl.id || '').trim();
-    if (!/^\d+$/.test(id)) return '';
-    let link = 'https://music.163.com/playlist?id=' + encodeURIComponent(id);
-    const uid = accountIdOf('netease');
-    if (uid) link += '&userid=' + encodeURIComponent(uid);
-    return link;
-  }
-  function normalizePendingTransferLink(raw) {
-    if (!raw || typeof raw !== 'object') return null;
-    const from = raw.from === 'qq' ? 'qq' : (raw.from === 'netease' ? 'netease' : '');
-    if (!from) return null;
-    const to = raw.to === 'qq' || raw.to === 'netease' ? raw.to : transferOtherPlatform(from);
-    if (to === from) return null;
-    const tracks = parseTransferTracks(raw.tracks).slice(0, 5000);
-    if (!tracks.length) return null;
-    return {
-      version: 1,
-      id: String(raw.id || ('tl_' + (Number(raw.createdAt) || Date.now()))),
-      from: from,
-      to: to,
-      sourceId: String(raw.sourceId || ''),
-      sourceSonglistId: String(raw.sourceSonglistId || ''),
-      sourceName: String(raw.sourceName || '未命名歌单'),
-      expectedCount: Number(raw.expectedCount) || tracks.length,
-      tracks: tracks,
-      link: String(raw.link || ''),
-      baselineIds: Array.isArray(raw.baselineIds) ? raw.baselineIds.map(String) : [],
-      createdAt: Number(raw.createdAt) || Date.now()
-    };
-  }
-  function normalizeTransferAudit(raw) {
-    if (!raw || typeof raw !== 'object') return null;
-    const from = raw.from === 'qq' ? 'qq' : (raw.from === 'netease' ? 'netease' : '');
-    if (!from) return null;
-    const to = raw.to === 'qq' || raw.to === 'netease' ? raw.to : transferOtherPlatform(from);
-    const missing = parseTransferTracks(raw.missing).slice(0, 5000);
-    return {
-      version: 1,
-      from: from,
-      to: to,
-      sourceId: String(raw.sourceId || ''),
-      sourceName: String(raw.sourceName || '未命名歌单'),
-      targetId: String(raw.targetId || ''),
-      targetName: String(raw.targetName || '目标歌单'),
-      sourceTotal: Number(raw.sourceTotal) || missing.length + (Number(raw.matched) || 0),
-      targetTotal: Number(raw.targetTotal) || 0,
-      matched: Number(raw.matched) || 0,
-      missing: missing,
-      extraCount: Number(raw.extraCount) || 0,
-      at: Number(raw.at) || Date.now()
-    };
-  }
-  function transferNfkc(s) {
-    const v = String(s == null ? '' : s);
-    try { return typeof v.normalize === 'function' ? v.normalize('NFKC') : v; } catch (e) { return v; }
-  }
-  function transferStripPunct(s) {
-    return String(s == null ? '' : s).toLowerCase()
-      .replace(/[\s\u00a0·•・._\-—–'"“”‘’!?！？,，。、/\\&＆:：~～+＋]/g, '');
-  }
-  function transferTitleNorm(s) {
-    const raw = transferNfkc(s);
-    const coreRaw = raw
-      .replace(/[（(【\[].*?[）)】\]]/g, ' ')
-      .replace(/(?:\s*[-—–]\s*|\s+)(live版?|现场版?|伴奏版?|纯音乐版?|remix|dj版?|重制版|完整版|版|ver\.?|version|feat\..*)$/i, ' ');
-    return { full: transferStripPunct(raw), core: transferStripPunct(coreRaw) };
-  }
-  function transferArtistNorm(s) {
-    const raw = transferNfkc(s).toLowerCase();
-    const tokens = [];
-    function addTokens(x) {
-      String(x || '').split(/[\/、,&，；;]|\bfeat\.?(?=\s)/).forEach(function (part) {
-        const n = transferStripPunct(part);
-        if (n && tokens.indexOf(n) < 0) tokens.push(n);
-      });
-    }
-    addTokens(raw);
-    addTokens(raw.replace(/[（(【\[].*?[）)】\]]/g, ' '));
-    let m;
-    const re = /[（(【\[]([^）)】\]]+)[）)】\]]/g;
-    while ((m = re.exec(raw))) addTokens(m[1]);
-    return { full: transferStripPunct(raw), tokens: tokens };
-  }
-  function transferLevSim(a, b) {
-    if (a === b) return 1;
-    if (!a || !b) return 0;
-    const n = a.length;
-    const m = b.length;
-    if (!n || !m) return 0;
-    let prev = new Array(m + 1);
-    let cur = new Array(m + 1);
-    for (let j = 0; j <= m; j++) prev[j] = j;
-    for (let i = 1; i <= n; i++) {
-      cur[0] = i;
-      for (let j = 1; j <= m; j++) {
-        const cost = a.charCodeAt(i - 1) === b.charCodeAt(j - 1) ? 0 : 1;
-        cur[j] = Math.min(cur[j - 1] + 1, prev[j] + 1, prev[j - 1] + cost);
-      }
-      const tmp = prev;
-      prev = cur;
-      cur = tmp;
-    }
-    return 1 - prev[m] / Math.max(n, m);
-  }
-  function transferArtistMatches(srcA, tgtA) {
-    const wildcard = function (x) { return !x || x === '未知歌手' || x === '未知艺人'; };
-    if (wildcard(srcA.full) || wildcard(tgtA.full)) return true;
-    if (srcA.full.indexOf(tgtA.full) >= 0 || tgtA.full.indexOf(srcA.full) >= 0) return true;
-    if (transferLevSim(srcA.full, tgtA.full) >= 0.62) return true;
-    for (let i = 0; i < srcA.tokens.length; i++) {
-      const x = srcA.tokens[i];
-      if (x.length < 2) continue;
-      for (let j = 0; j < tgtA.tokens.length; j++) {
-        const y = tgtA.tokens[j];
-        if (y.length < 2) continue;
-        if (x.indexOf(y) >= 0 || y.indexOf(x) >= 0 || transferLevSim(x, y) >= 0.75) return true;
-      }
-    }
-    return false;
-  }
-  function transferTitleScore(a, b) {
-    if (a.full && a.full === b.full) return 1;
-    if (a.core && a.core === b.core) return 0.98;
-    return Math.max(transferLevSim(a.full, b.full), transferLevSim(a.core, b.core));
-  }
-  /** 比对源歌单与目标歌单：返回已出现数量、目标缺失歌曲（源有目标无）、目标多出数量。 */
-  function diffTransferTracks(sourceTracks, targetTracks) {
-    const srcRows = parseTransferTracks(sourceTracks);
-    const tgtRows = parseTransferTracks(targetTracks).map(function (t) {
-      return { titleRaw: t.title, artistRaw: t.artist, title: transferTitleNorm(t.title), artist: transferArtistNorm(t.artist), used: false };
-    });
-    const missing = [];
-    let matched = 0;
-    srcRows.forEach(function (src) {
-      const sTitle = transferTitleNorm(src.title);
-      const sArtist = transferArtistNorm(src.artist);
-      let bestIdx = -1;
-      let bestScore = 0;
-      for (let i = 0; i < tgtRows.length; i++) {
-        const tr = tgtRows[i];
-        if (tr.used) continue;
-        const tScore = transferTitleScore(sTitle, tr.title);
-        if (tScore < 0.82) continue;
-        if (!transferArtistMatches(sArtist, tr.artist)) continue;
-        const score = tScore * 100 + (sTitle.full === tr.title.full ? 10 : 0) + (sArtist.full === tr.artist.full ? 5 : 0);
-        if (score > bestScore) { bestScore = score; bestIdx = i; }
-      }
-      if (bestIdx >= 0) {
-        tgtRows[bestIdx].used = true;
-        matched++;
-      } else {
-        missing.push({ title: src.title, artist: src.artist });
-      }
-    });
-    return {
-      sourceTotal: srcRows.length,
-      targetTotal: tgtRows.length,
-      matched: matched,
-      missing: missing,
-      extraCount: tgtRows.filter(function (t) { return !t.used; }).length
-    };
-  }
+  function parseTransferTracks(rawTracks) { return TransferCore.parseTracks ? TransferCore.parseTracks(rawTracks) : []; }
+  function transferTrackText(tracks) { return TransferCore.trackText ? TransferCore.trackText(tracks) : ''; }
+  function transferOfficialLink(platform, pl) { return TransferCore.officialLink ? TransferCore.officialLink(platform, pl, accountIdOf('netease')) : ''; }
+  function normalizePendingTransferLink(raw) { return TransferCore.normalizePendingLink ? TransferCore.normalizePendingLink(raw) : null; }
+  function normalizeTransferAudit(raw) { return TransferCore.normalizeAudit ? TransferCore.normalizeAudit(raw) : null; }
+  function transferNfkc(s) { return TransferCore.nfkc ? TransferCore.nfkc(s) : String(s == null ? '' : s); }
+  function diffTransferTracks(sourceTracks, targetTracks) { return TransferCore.diffTracks ? TransferCore.diffTracks(sourceTracks, targetTracks) : { sourceTotal: 0, targetTotal: 0, matched: 0, missing: [], extraCount: 0 }; }
   function transferStageValue() { return ui.transferStage || 'pick'; }
   function currentTransferTask() {
     if (ui.transferTask && typeof ui.transferTask === 'object') return ui.transferTask;
@@ -7956,16 +7939,96 @@
   }
 
   // ── 导入 / 导出 / 重置 ─────────────────────────────────
-  function exportPayload() {
+  function backupProfileSlice(slice) {
+    const s = slice && typeof slice === 'object' ? slice : {};
     return {
-      app: 'MusicSorter Android',
-      schema_version: 1,
+      likes: Array.isArray(s.likes) ? s.likes : [],
+      playlists: Array.isArray(s.playlists) ? s.playlists : [],
+      mapping: s.mapping && typeof s.mapping === 'object' ? s.mapping : {},
+      wizard: s.wizard && typeof s.wizard === 'object' ? s.wizard : defaultWizard(),
+      lastPlan: s.lastPlan && s.lastPlan.stats ? s.lastPlan : null,
+      unlikedHistory: Array.isArray(s.unlikedHistory) ? s.unlikedHistory : []
+    };
+  }
+  function exportPayload() {
+    const active = state.activePlatform === 'qq' ? 'qq' : 'netease';
+    const profiles = {};
+    if (state.profiles && typeof state.profiles === 'object') {
+      Object.keys(state.profiles).forEach(function (k) {
+        if (/^(netease|qq):/.test(k)) profiles[k] = backupProfileSlice(state.profiles[k]);
+      });
+    }
+    // 当前激活账号始终取内存最新状态，避免切换后尚未 flush 的修改没进备份
+    profiles[activeProfileKey()] = backupProfileSlice(profileSliceFromState());
+    return {
+      app: 'MusicSorter',
+      schema_version: BACKUP_VERSION,
+      backup_version: BACKUP_VERSION,
       exported_at: new Date().toISOString(),
+      activePlatform: active,
+      accountIds: state.accountIds || { netease: '', qq: '' },
       taxonomy: state.taxonomy,
+      profiles: profiles,
+      // 兼容旧版 Android 的单账号导入字段
       likes: state.likes,
       playlists: state.playlists,
       mapping: state.mapping,
-      lastPlan: state.lastPlan
+      lastPlan: state.lastPlan,
+      preferences: {
+        themePref: state.themePref,
+        qualityPref: normalizeQuality(state.qualityPref),
+        playMode: normalizePlayMode(state.playMode),
+        dynamicColor: !!state.dynamicColor
+      },
+      platforms: {
+        netease: state.netease || { loggedIn: false, nickname: '', userId: '', lastSyncAt: 0, vip: false },
+        qq: state.qq || defaultQqMeta()
+      },
+      artistLookup: state.artistLookup && typeof state.artistLookup === 'object' ? state.artistLookup : {},
+      autoClassifyVersion: state.autoClassifyVersion || AUTO_CLASSIFY_VERSION,
+      pendingTransferLink: state.pendingTransferLink || null,
+      lastTransferAudit: state.lastTransferAudit || null
+    };
+  }
+  function normalizeFullBackup(data) {
+    if (!data || typeof data !== 'object' || !data.profiles || typeof data.profiles !== 'object') {
+      throw new Error('不是有效的 MusicSorter 完整备份');
+    }
+    const taxonomy = ensureTaxonomy(data.taxonomy);
+    const profiles = {};
+    let songCount = 0;
+    Object.keys(data.profiles).forEach(function (k) {
+      let key = String(k || '');
+      if (key === 'netease' || key === 'qq') {
+        const ids = data.accountIds && typeof data.accountIds === 'object' ? data.accountIds : {};
+        key = profileKey(key, ids[key] || '');
+      }
+      if (!/^(netease|qq):/.test(key)) return;
+      const raw = data.profiles[k];
+      if (!raw || typeof raw !== 'object') return;
+      const slice = normalizeProfileFromRaw(raw, taxonomy);
+      profiles[key] = slice;
+      songCount += slice.likes.length;
+    });
+    if (!Object.keys(profiles).length) throw new Error('备份里没有可恢复的账号数据');
+    const rawIds = data.accountIds && typeof data.accountIds === 'object' ? data.accountIds : {};
+    const prefs = data.preferences && typeof data.preferences === 'object' ? data.preferences : {};
+    return {
+      full: true,
+      profiles: profiles,
+      taxonomy: taxonomy,
+      accountIds: { netease: String(rawIds.netease || ''), qq: String(rawIds.qq || '') },
+      activePlatform: data.activePlatform === 'qq' ? 'qq' : 'netease',
+      preferences: {
+        themePref: ['system', 'light', 'dark'].indexOf(prefs.themePref) >= 0 ? prefs.themePref : 'system',
+        qualityPref: normalizeQuality(prefs.qualityPref),
+        playMode: normalizePlayMode(prefs.playMode),
+        dynamicColor: !!prefs.dynamicColor
+      },
+      artistLookup: data.artistLookup && typeof data.artistLookup === 'object' ? data.artistLookup : {},
+      pendingTransferLink: normalizePendingTransferLink(data.pendingTransferLink),
+      lastTransferAudit: normalizeTransferAudit(data.lastTransferAudit),
+      songCount: songCount
     };
   }
   function exportData() {
@@ -8019,6 +8082,53 @@
     if (res.ok) showToast('已保存：' + (res.name || '文件'));
     else showToast('保存失败：' + (res.error || '未知错误'));
   };
+  function applyFullBackup(imp) {
+    pushSnapshot('导入完整备份前');
+    const localNetease = normalizeNeteaseMeta(state.netease);
+    const localQq = normalizeQqMeta(state.qq);
+    const profiles = imp.profiles || {};
+    const accountIds = { netease: imp.accountIds.netease || '', qq: imp.accountIds.qq || '' };
+    // 登录凭证只存在本机原生侧，恢复备份不伪造登录状态；已登录账号沿用本机 userId
+    if (localNetease.loggedIn && localNetease.userId) accountIds.netease = String(localNetease.userId);
+    if (localQq.loggedIn && localQq.userId) accountIds.qq = String(localQq.userId);
+    const active = imp.activePlatform === 'qq' ? 'qq' : 'netease';
+    const activeKey = profileKey(active, accountIds[active] || '');
+    if (!profiles[activeKey]) {
+      const backupKey = profileKey(active, imp.accountIds[active] || '');
+      profiles[activeKey] = profiles[backupKey] ? profiles[backupKey] : emptyProfileSlice();
+    }
+    state.profiles = profiles;
+    state.accountIds = accountIds;
+    state.activePlatform = active;
+    state.taxonomy = imp.taxonomy;
+    state.themePref = imp.preferences.themePref;
+    state.qualityPref = imp.preferences.qualityPref;
+    state.playMode = imp.preferences.playMode;
+    state.shuffle = imp.preferences.playMode === PLAY_MODE_RANDOM;
+    state.dynamicColor = imp.preferences.dynamicColor;
+    state.netease = localNetease;
+    state.qq = localQq;
+    state.artistLookup = imp.artistLookup || {};
+    state.pendingTransferLink = imp.pendingTransferLink || null;
+    state.lastTransferAudit = imp.lastTransferAudit || null;
+    state.autoClassifyVersion = AUTO_CLASSIFY_VERSION;
+    applyProfileToState(profiles[activeKey]);
+    state.profiles[activeKey] = profileSliceFromState();
+    resetTransientForAccountSwitch();
+    ui.filter = 'all';
+    ui.query = '';
+    ui.categoryFilter = null;
+    ui.tab = 'likes';
+    ui.sheet = null;
+    const sheetRoot = qs('#sheet-root');
+    if (sheetRoot) sheetRoot.innerHTML = '';
+    if (typeof syncBodyLock === 'function') syncBodyLock();
+    saveState();
+    render();
+    window.scrollTo(0, 0);
+    showToast('已恢复完整备份：' + Object.keys(profiles).length + ' 个账号配置，' + imp.songCount + ' 首喜欢歌曲');
+    haptic();
+  }
   function handleImportText(text, name) {
     let data = null;
     let fromCsv = false;
@@ -8044,9 +8154,13 @@
       }
     }
     try {
-      pendingImport = normalizeImported(data);
-      if (!pendingImport.likes.length) throw new Error('文件里没有歌曲数据');
-      pendingImport._fromCsv = fromCsv;
+      if (data && data.backup_version >= 2 && data.profiles && typeof data.profiles === 'object') {
+        pendingImport = normalizeFullBackup(data);
+      } else {
+        pendingImport = normalizeImported(data);
+        if (!pendingImport.likes.length) throw new Error('文件里没有歌曲数据');
+        pendingImport._fromCsv = fromCsv;
+      }
     } catch (e) {
       pendingImport = null;
       const msg = e && e.message ? e.message : '';
@@ -8054,15 +8168,24 @@
       return;
     }
     const imp = pendingImport;
-    const count = imp.likes.length;
+    const isFull = !!imp.full;
+    const profileCount = isFull ? Object.keys(imp.profiles || {}).length : 1;
+    const count = isFull ? imp.songCount : imp.likes.length;
     openConfirm({
-      title: fromCsv ? '导入桌面端 CSV？' : '导入桌面端数据？',
+      title: isFull ? '恢复完整备份？' : (fromCsv ? '导入桌面端 CSV？' : '导入桌面端数据？'),
       sub: name,
-      message: '将导入 ' + count + ' 首歌曲，并替换本机当前平台（' + platformName() + '）现有的喜欢歌曲、分类、歌单映射和保存的方案；另一个平台的数据不受影响。' + (fromCsv ? 'CSV 中的规则分类会在导入后按当前分类词库补全，手动标签保留。' : '') + '主题与色彩设置会保留。',
-      confirmText: '导入并替换',
+      message: isFull
+        ? '将恢复 ' + profileCount + ' 个账号配置（共 ' + count + ' 首喜欢歌曲）、分类词库、歌单映射、外观与播放设置、待核对搬家任务。本机登录状态会保留，不会被备份里的登录信息覆盖；当前账号修改前的状态会先自动保存为本地快照。'
+        : ('将导入 ' + count + ' 首歌曲，并替换本机当前平台（' + platformName() + '）现有的喜欢歌曲、分类、歌单映射和保存的方案；另一个平台的数据不受影响。' + (fromCsv ? 'CSV 中的规则分类会在导入后按当前分类词库补全，手动标签保留。' : '') + '主题与色彩设置会保留。'),
+      confirmText: isFull ? '恢复完整备份' : '导入并替换',
       cancelText: '取消'
     }, function () {
       if (!imp) return;
+      if (imp.full) {
+        applyFullBackup(imp);
+        pendingImport = null;
+        return;
+      }
       pushSnapshot('导入数据前');
       const pref = state.themePref, dyn = state.dynamicColor;
       state.likes = imp.likes;
@@ -8460,17 +8583,14 @@
     });
     runAutoClassify(likes);
     setTimeout(scheduleOriginalArtistLookup, 800);
+    const prevPlaylistsById = new Map();
+    (state.playlists || []).forEach(function (p) { if (p && p.id != null) prevPlaylistsById.set(String(p.id), p); });
     const playlists = (Array.isArray(res.playlists) ? res.playlists : []).map(function (p, i) {
       const id = String(p.id || ('pl_' + i));
-      // v0.5.1：同步接口现在会带回歌单曲目（对象 {title, artist} 或旧字符串 "title|artist"），统一转成 "title|artist" 缓存
-      const tracks = (Array.isArray(p.tracks) ? p.tracks : []).map(function (t) {
-        if (t && typeof t === 'object') return String(t.title || t.name || '') + '|' + String(t.artist || '');
-        return String(t);
-      }).filter(function (x) { return x && x !== '|'; });
-      const trackIds = Array.isArray(p.trackIds) ? p.trackIds.map(String) : [];
-      const count = Number.isFinite(Number(p.count)) ? Number(p.count) : Math.max(tracks.length, trackIds.length);
+      const cache = PlaylistCache.mergeListFirst(p, syncPlatform === 'netease' ? prevPlaylistsById.get(id) : null, Number(p.count) || 0);
+      const count = Number.isFinite(Number(p.count)) ? Number(p.count) : Math.max(cache.tracks.length, cache.trackIds.length);
       const songlistId = p.songlistId != null && String(p.songlistId).trim() ? String(p.songlistId).trim() : '';
-      return { id: id, name: String(p.name || ('歌单 ' + (i + 1))), count: count, tracks: tracks, trackIds: trackIds, specialType: Number(p.specialType || 0), subscribed: !!p.subscribed, songlistId: songlistId };
+      return { id: id, name: String(p.name || ('歌单 ' + (i + 1))), count: count, tracks: cache.tracks, trackIds: cache.trackIds, specialType: Number(p.specialType || 0), subscribed: !!p.subscribed, songlistId: songlistId, detailTracks: cache.detailTracks, detailFetchedAt: cache.detailFetchedAt, detailLoaded: cache.detailLoaded };
     });
     const oldMapping = state.mapping && typeof state.mapping === 'object' ? state.mapping : {};
     const mapping = {};
@@ -8491,8 +8611,15 @@
     state.playlists = playlists;
     // 「我喜欢的音乐」(201) 的曲目缓存直接由同步到的喜欢列表生成，不额外请求
     const likedPl = playlists.find(function (p) { return String(p.id) === '201'; });
-    if (likedPl && !(likedPl.tracks || []).length) {
-      likedPl.tracks = likes.map(function (l) { return String(l.title || '') + '|' + String(l.artist || ''); }).filter(function (x) { return x && x !== '|'; });
+    if (likedPl) {
+      if (!(likedPl.tracks || []).length) {
+        likedPl.tracks = likes.map(function (l) { return String(l.title || '') + '|' + String(l.artist || ''); }).filter(function (x) { return x && x !== '|'; });
+      }
+      if (!(likedPl.trackIds || []).length) likedPl.trackIds = likes.map(function (l) { return String(l.songId || ''); }).filter(Boolean);
+      likedPl.count = likes.length;
+      likedPl.detailTracks = PlaylistCache.detailTracksFromLikes(likes);
+      likedPl.detailFetchedAt = Date.now();
+      likedPl.detailLoaded = true;
     }
     state.mapping = mapping;
     state.lastPlan = null;
@@ -8867,6 +8994,7 @@
               if (added.indexOf(sid) >= 0) keys.add(String(x.title || '') + '|' + String(x.artist || ''));
             });
             pl.tracks = Array.from(keys);
+            pl.detailFetchedAt = 0;
           }
           // 更新核对结果：已补写成功的从缺失移到已在歌单
           if (w.lastVerify) {
@@ -9135,12 +9263,12 @@
       case 'filter':
         if (['all', 'unclassified', 'pending'].indexOf(el.dataset.filter) < 0) return;
         ui.filter = el.dataset.filter;
-        render();
+        refreshLikesResultsLocal();
         haptic();
         break;
       case 'clear-search':
         ui.query = '';
-        render();
+        refreshLikesResultsLocal();
         break;
       case 'select-all-visible': toggleSelectAllVisible(); break;
       case 'toggle-select': toggleSelect(el.dataset.key); break;
@@ -9283,7 +9411,23 @@
       case 'pl-merge-confirm': confirmPlaylistMerge(); break;
       case 'pl-merge-usename': playlistMergeUseSourceName(parseInt(el.dataset.idx, 10)); break;
       case 'pl-clear-search': ui.plQuery = ''; render(); break;
-      case 'pl-detail-clear-search': ui.playlistDetailQuery = ''; render(); break;
+      case 'pl-detail-clear-search':
+        ui.playlistDetailQuery = '';
+        { const input = qs('#pl-detail-search'); if (input) input.value = ''; }
+        { const clearBtn = qs('#pl-detail-search-clear'); if (clearBtn) clearBtn.classList.add('hidden'); }
+        {
+          const box = qs('#pl-detail-tracks');
+          if (box) { box.innerHTML = playlistDetailTracksHtml(); refreshPlaylistDetailVirtual(); }
+          const meta = qs('.pl-detail-page .list-meta-text');
+          if (meta) meta.textContent = playlistDetailMetaText();
+          const selAll = qs('.pl-detail-page [data-action="playlist-select-all"]');
+          if (selAll) {
+            const ids = playlistDetailFilteredIds();
+            selAll.textContent = ids.length && ids.every(function (x) { return (ui.playlistTrackSel || new Set()).has(x); }) ? '取消全选' : '全选当前';
+          }
+          schedulePageScrollbar();
+        }
+        break;
       case 'playlist-back': closePlaylistDetail(); break;
       case 'playlist-create': requestPlaylistCreate(); break;
       case 'playlists-sync': ui.playlistSel = null; ui.playlistDetail = null; startNeteaseSync(); break;
@@ -9293,7 +9437,11 @@
       case 'playlist-refresh': playlistFetchAgain(); break;
       case 'playlist-select-all': playlistSelectAll(); break;
       case 'toggle-pl-track': togglePlaylistTrack(el.dataset.id); break;
-      case 'playlist-clear-selection': ui.playlistTrackSel = new Set(); render(); haptic(); break;
+      case 'playlist-clear-selection':
+        ui.playlistTrackSel = new Set();
+        syncPlaylistTrackSelectionDom();
+        haptic();
+        break;
       case 'playlist-remove-selected': requestPlaylistRemoveSelected(); break;
       case 'playlist-move-selected': openPlaylistMoveSheet(); break;
       case 'playlist-add-toggle': playlistAddToggle(el.dataset.id); break;
@@ -9423,7 +9571,7 @@
       const clearBtn = qs('#pl-detail-search-clear');
       if (clearBtn) clearBtn.classList.toggle('hidden', !ui.playlistDetailQuery);
       const box = qs('#pl-detail-tracks');
-      if (box) box.innerHTML = playlistDetailTracksHtml();
+      if (box) { box.innerHTML = playlistDetailTracksHtml(); refreshPlaylistDetailVirtual(); }
       const meta = qs('.pl-detail-page .list-meta-text');
       if (meta) meta.textContent = playlistDetailMetaText();
       const selAll = qs('.pl-detail-page [data-action="playlist-select-all"]');
@@ -9634,11 +9782,13 @@
   }, true);
   window.addEventListener('scroll', function () {
     if (ui.tab === 'likes' && likesV.rows && likesV.rows.length) scheduleLikesVirtual();
+    if (ui.tab === 'playlists' && plDetailV.rows && plDetailV.rows.length) schedulePlaylistDetailVirtual();
     schedulePageScrollbar();
   }, { passive: true });
   window.addEventListener('resize', function () {
     if (ui.tab === 'wizard') updateWizardScrollbar();
     if (ui.tab === 'likes') scheduleLikesVirtual();
+    if (ui.tab === 'playlists') schedulePlaylistDetailVirtual();
     schedulePageScrollbar();
     if (player.fullOpen) {
       setFpPage(player.fpPage, true);

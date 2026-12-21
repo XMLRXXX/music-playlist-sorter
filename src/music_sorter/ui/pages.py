@@ -25,6 +25,7 @@ from .widgets import (
     page_header, primary_button, secondary_button, vbox,
 )
 from .likes_join_dialog import JoinExistingPlaylistDialog
+from .transfer_dialog import PlaylistTransferDialog
 from .workers import run_task
 from .. import APP_NAME, __version__
 from ..classifier import count_taxonomy, prepare_classified_fields
@@ -142,8 +143,11 @@ class PlaylistPage(QWidget):
         self.refresh_btn = secondary_button("刷新")
         theme.apply_button_icon(self.refresh_btn, "refresh", theme.TEXT, 16)
         self.refresh_btn.clicked.connect(lambda: self.refresh_playlists_async())
+        self.transfer_btn = secondary_button("跨平台搬家")
+        theme.apply_button_icon(self.transfer_btn, "shuffle", theme.TEXT, 16)
+        self.transfer_btn.clicked.connect(self._open_transfer)
         self.status_label = make_label("", "muted")
-        for b in (self.new_btn, self.rename_btn, self.delete_btn, self.refresh_btn):
+        for b in (self.new_btn, self.rename_btn, self.delete_btn, self.refresh_btn, self.transfer_btn):
             bar.addWidget(b)
         bar.addSpacing(4)
         bar.addWidget(self.status_label, 1)
@@ -212,6 +216,10 @@ class PlaylistPage(QWidget):
         splitter.setSizes([300, 800])
         root.addWidget(splitter, 1)
         self._update_action_state()
+
+    def _open_transfer(self) -> None:
+        dlg = PlaylistTransferDialog(self.state, self.platform, self)
+        dlg.exec()
 
     def set_platform(self, platform: str) -> None:
         self.platform = platform
@@ -1781,9 +1789,13 @@ class SettingsPage(QWidget):
         open_dir_btn = secondary_button("打开数据目录")
         theme.apply_button_icon(open_dir_btn, "external-link", theme.TEXT, 16)
         open_dir_btn.clicked.connect(self._open_data_dir)
+        transfer_btn = secondary_button("跨平台歌单搬家")
+        theme.apply_button_icon(transfer_btn, "shuffle", theme.TEXT, 16)
+        transfer_btn.clicked.connect(self._open_transfer)
         repo_btn = ghost_button("打开 GitHub 仓库")
         repo_btn.clicked.connect(lambda: QDesktopServices.openUrl(QUrl("https://github.com/XMLRXXX/music-playlist-sorter")))
         row.addWidget(open_dir_btn)
+        row.addWidget(transfer_btn)
         row.addWidget(repo_btn)
         row.addStretch(1)
         cl.addLayout(row)
@@ -2126,6 +2138,10 @@ class SettingsPage(QWidget):
             return
         theme.set_reduce_motion(bool(checked))
         self.motion_status.setText("当前：减少动效（已关闭涟漪/滑动过渡）" if checked else "当前：默认轻动效")
+
+    def _open_transfer(self) -> None:
+        dlg = PlaylistTransferDialog(self.state, self.platform, self)
+        dlg.exec()
 
     def _open_data_dir(self) -> None:
         path = str(self.state.data_dir)

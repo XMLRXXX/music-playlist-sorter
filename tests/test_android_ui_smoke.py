@@ -1,0 +1,222 @@
+"""Android WebView 页面 Playwright 冒烟：虚拟滚动、缓存命中、按需读取、局部更新与设置页文案。"""
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import threading
+import time
+import unittest
+from functools import partial
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+WWW = ROOT / "android" / "app" / "src" / "main" / "assets" / "www"
+
+try:
+    from playwright.sync_api import sync_playwright  # type: ignore
+    _HAS_PLAYWRIGHT = True
+except Exception:  # pragma: no cover - optional browser dependency
+    sync_playwright = None
+    _HAS_PLAYWRIGHT = False
+
+
+class QuietHandler(SimpleHTTPRequestHandler):
+    def log_message(self, fmt, *args):  # noqa: D401
+        return
+
+
+def _seed_state() -> dict:
+    now = int(time.time() * 1000)
+    likes = [
+        {"key": "晴天|周杰伦", "title": "晴天", "artist": "周杰伦", "album": "叶惠美", "year": "2003", "labels": [{"big": "流行 Pop", "small": "华语流行"}], "manual": True, "source": "manual", "songId": "1001", "songType": 0, "mid": "m1"},
+        {"key": "起风了|买辣椒也用券", "title": "起风了", "artist": "买辣椒也用券", "album": "起风了", "year": "2017", "labels": [{"big": "其他 / 未分类", "small": "待定"}], "manual": False, "source": "rule", "songId": "1002", "songType": 0, "mid": "m2"},
+    ]
+    detail_tracks = [
+        {"songId": str(2000 + i), "songType": 0, "mid": "m" + str(i), "title": "歌曲%03d" % i, "artist": "歌手%03d" % i, "album": "专辑", "year": "2020"}
+        for i in range(1, 151)
+    ]
+    playlists = [
+        {
+            "id": "7001", "name": "缓存歌单", "count": 150, "tracks": [],
+            "trackIds": [t["songId"] for t in detail_tracks], "specialType": 0, "subscribed": False, "songlistId": "",
+            "detailTracks": detail_tracks, "detailFetchedAt": now, "detailLoaded": True,
+        },
+        {"id": "7002", "name": "未缓存歌单", "count": 2, "tracks": [], "trackIds": [], "specialType": 0, "subscribed": False, "songlistId": "", "detailTracks": [], "detailFetchedAt": 0, "detailLoaded": False},
+    ]
+    return {
+        "schema": 4, "activePlatform": "netease",
+        "netease": {"loggedIn": True, "nickname": "测试账号", "userId": "u1", "lastSyncAt": now, "vip": False},
+        "qq": {"loggedIn": False, "nickname": "", "userId": "", "lastSyncAt": 0, "vip": False},
+        "accountIds": {"netease": "u1", "qq": ""},
+        "themePref": "light", "autoClassifyVersion": 8,
+        "likes": likes, "playlists": playlists, "mapping": {},
+    }
+
+
+@unittest.skipUnless(_HAS_PLAYWRIGHT, "playwright unavailable")
+class AndroidUiSmokeTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        handler = partial(QuietHandler, directory=str(WWW))
+        cls.httpd = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+        cls.port = cls.httpd.server_address[1]
+        cls.thread = threading.Thread(target=cls.httpd.serve_forever, daemon=True)
+        cls.thread.start()
+        cls.pw = sync_playwright().start()
+        launch_kwargs = {"headless": True, "args": ["--no-sandbox", "--disable-dev-shm-usage"]}
+        candidates = [os.environ.get("MUSICSORTER_CHROMIUM", ""), shutil.which("chromium") or "", shutil.which("chromium-browser") or "", shutil.which("google-chrome") or ""]
+        for path in candidates:
+            if path and Path(path).exists():
+                launch_kwargs["executable_path"] = path
+                break
+        cls.browser = cls.pw.chromium.launch(**launch_kwargs)
+
+    @classmethod
+    def tearDownClass(cls):
+        try:
+            cls.browser.close()
+        finally:
+            cls.pw.stop()
+            cls.httpd.shutdown()
+            cls.httpd.server_close()
+
+    def _open_page(self):
+        context = self.browser.new_context(viewport={"width": 412, "height": 915}, device_scale_factor=2)
+        state_json = json.dumps(_seed_state(), ensure_ascii=False)
+        context.add_init_script(
+            """
+            (() => {
+              try { localStorage.setItem('musicsorter_android_v1', %s); } catch (e) {}
+              window.__calls = [];
+              const record = (name) => (...args) => { window.__calls.push([name, ...args]); };
+              const methods = ['ready','vibrate','haptic','setSystemBars','updateMediaSession','exportFile','copyText','openApp','neteaseAction','cancelNeteaseAction','cancelNeteaseTask','cancelNeteaseWrite','getCoverPalette'];
+              const bridge = {
+                getSystemTheme: () => 'light',
+                isDynamicColorSupported: () => false,
+                getDynamicAccent: () => '',
+                getNeteaseAccount: () => JSON.stringify({ loggedIn: true, nickname: '测试账号', userId: 'u1', vip: false }),
+                getQqAccount: () => '{}',
+                getInsets: () => '{}',
+                getVipStatus: () => JSON.stringify({ loggedIn: false })
+              };
+              methods.forEach((m) => { bridge[m] = record(m); });
+              window.AppBridge = bridge;
+            })();
+            """ % json.dumps(state_json, ensure_ascii=False)
+        )
+        page = context.new_page()
+        errors = []
+        page.on("pageerror", lambda err: errors.append(str(err)))
+        page.goto(f"http://127.0.0.1:{self.port}/index.html", wait_until="load")
+        page.wait_for_selector("#nav .nav-item")
+        return context, page, errors
+
+    def test_cache_virtual_scroll_local_selection_and_settings(self):
+        context, page, errors = self._open_page()
+        try:
+            page.click('#nav [data-tab="library"]')
+            page.wait_for_selector('.library-seg-item[data-view="playlists"]')
+            page.click('.library-seg-item[data-view="playlists"]')
+            page.wait_for_selector('button.pl-list-row[data-id="7001"]')
+            page.click('button.pl-list-row[data-id="7001"]')
+            page.wait_for_selector('.pl-detail-vlist')
+            # 命中 15 分钟缓存：直接显示详情，不触发 neteaseAction 网络读取
+            calls = page.evaluate("window.__calls.map(c => c[0])")
+            self.assertNotIn("neteaseAction", calls)
+            rows_count = page.locator(".pl-detail-vlist .pl-track-row").count()
+            self.assertLess(rows_count, 45)
+            self.assertGreater(rows_count, 0)
+            first_title = page.locator("#pl-detail-vlist-inner .pl-track-title").first.inner_text()
+            self.assertTrue(first_title.startswith("歌曲"))
+
+            # 勾选第一首：局部更新，不整页重绘、不丢选择条
+            page.locator('.pl-detail-vlist .pl-track-row .row-more').first.click()
+            page.wait_for_selector("#selection-bar .floating-bar")
+            self.assertIn("已选 1 首", page.locator("#selection-bar").inner_text())
+            self.assertIn("已选 1 首", page.locator(".pl-detail-page .list-meta-text").inner_text())
+
+            # 全选当前：仍然局部更新，并且虚拟列表只保留可见窗口附近的行
+            page.click('.pl-detail-page [data-action="playlist-select-all"]')
+            self.assertIn("已选 150 首", page.locator("#selection-bar").inner_text())
+            self.assertLess(page.locator(".pl-detail-vlist .pl-track-row").count(), 45)
+
+            # 滚动到列表底部：虚拟窗口切换到最后一批歌曲
+            page.evaluate("window.scrollTo(0, document.documentElement.scrollHeight)")
+            page.wait_for_timeout(350)
+            visible_titles = page.locator("#pl-detail-vlist-inner .pl-track-title").all_inner_texts()
+            self.assertIn("歌曲150", visible_titles)
+            self.assertLess(len(visible_titles), 45)
+
+            # 返回后打开未缓存歌单：按需请求一次歌单详情，回调后写入缓存
+            page.click('.pl-detail-page [data-action="playlist-back"]')
+            page.wait_for_selector('button.pl-list-row[data-id="7002"]')
+            page.evaluate("window.__calls = []")
+            page.click('button.pl-list-row[data-id="7002"]')
+            page.wait_for_timeout(120)
+            action_calls = page.evaluate("window.__calls.filter(c => c[0] === 'neteaseAction').map(c => JSON.parse(c[1]))")
+            self.assertEqual(len(action_calls), 1)
+            self.assertEqual(action_calls[0]["action"], "fetchPlaylist")
+            self.assertEqual(action_calls[0]["playlistId"], "7002")
+            payload = {"ok": True, "playlistId": "7002", "name": "未缓存歌单", "count": 2,
+                       "tracks": [{"songId": "9001", "title": "按需歌曲一", "artist": "歌手甲", "album": "", "year": ""},
+                                  {"songId": "9002", "title": "按需歌曲二", "artist": "歌手乙", "album": "", "year": ""}],
+                       "trackIds": ["9001", "9002"]}
+            page.evaluate("(p) => window.__onNeteaseActionResult(JSON.stringify(p))", payload)
+            page.wait_for_selector('.pl-track-row')
+            self.assertIn("按需歌曲一", page.locator(".pl-detail-page").inner_text())
+            cached = page.evaluate("""() => {
+              const raw = JSON.parse(localStorage.getItem('musicsorter_android_v1') || '{}');
+              const slices = Object.values(raw.profiles || {});
+              for (const s of slices) {
+                const pl = (s.playlists || []).find(p => String(p.id) === '7002');
+                if (pl) return pl;
+              }
+              return null;
+            }""")
+            self.assertIsNotNone(cached)
+            self.assertEqual(len(cached.get("detailTracks") or []), 2)
+            self.assertGreater(int(cached.get("detailFetchedAt") or 0), 0)
+
+            # 再返回并重新打开 7002：直接命中缓存，不再请求
+            page.click('.pl-detail-page [data-action="playlist-back"]')
+            page.wait_for_selector('button.pl-list-row[data-id="7002"]')
+            page.evaluate("window.__calls = []")
+            page.click('button.pl-list-row[data-id="7002"]')
+            page.wait_for_selector('.pl-track-row')
+            self.assertIn("按需歌曲一", page.locator(".pl-detail-page").inner_text())
+            self.assertEqual(page.evaluate("window.__calls.filter(c => c[0] === 'neteaseAction').length"), 0)
+
+            # 设置页版本与完整备份入口不再漂移
+            page.click('#nav [data-tab="profile"]')
+            page.wait_for_selector(".about-card")
+            body = page.locator("#main").inner_text()
+            self.assertIn("桌面端 v2.6.0 · Android 0.5.27", body)
+            self.assertIn("导出完整备份", body)
+            self.assertIn("导入备份或桌面端数据", body)
+            self.assertIn("本地存储", body)
+            self.assertEqual(errors, [])
+        finally:
+            context.close()
+
+    def test_likes_filter_updates_locally_without_page_enter_animation(self):
+        context, page, errors = self._open_page()
+        try:
+            page.click('#nav [data-tab="library"]')
+            page.wait_for_selector('#likes-results')
+            page.evaluate("document.querySelector('.library-page').__msMarker = 1")
+            page.click('.segmented [data-action="filter"][data-filter="pending"]')
+            page.wait_for_timeout(80)
+            active = page.locator('.segmented [data-action="filter"].active').get_attribute("data-filter")
+            self.assertEqual(active, "pending")
+            # 同一页面 DOM 节点被复用（没有整页 innerHTML 重绘）
+            marker = page.evaluate("document.querySelector('.library-page').__msMarker || 0")
+            self.assertEqual(marker, 1)
+            self.assertEqual(errors, [])
+        finally:
+            context.close()
+
+
+if __name__ == "__main__":
+    unittest.main()

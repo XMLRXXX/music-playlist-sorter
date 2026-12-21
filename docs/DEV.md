@@ -44,7 +44,11 @@ python -m unittest discover -s tests -v
 - 旧版规划 / 规则覆盖 / 本地 HTTP API 测试保留。
 - PySide6 无界面冒烟测试：主窗口五个页面、筛选控件勾选级联。
 - v2.3：省略标签不设原生 tooltip、悬层滚动条在视口内并自动隐藏、预览行点击发出完整队列且按钮不冒泡、查看全部双击播放、音质档位与大小解析、音质小窗只列真实档位、播放栏显示实际档位并切档（`tests/test_v2_3_improvements.py`，8 项）。
-- 当前全量 101 项测试。
+- Android 0.5.27（`tests/test_android_v0_5_27.py`，10 项）：本地存储写入失败兜底与完整备份恢复、启动初始化顺序、歌单详情虚拟滚动与局部刷新、网易云列表优先同步与 15 分钟详情缓存、隐藏读取 WebView 复用、版本/文档一致、前端模块拆分及 Node 行为测试。
+- Windows 2.6.0（`tests/test_v2_6_transfer.py`，7 项）：跨平台歌单搬家匹配、官方链接、任务/核对结果持久化与离屏对话框加载。
+- Android WebView Playwright 冒烟（`tests/test_android_ui_smoke.py`，2 项）：使用模拟 `AppBridge` 与种子 localStorage 验证启动读取真实数据、歌单详情缓存命中不发网络请求、按需读取后写缓存、虚拟滚动切换、局部勾选更新、喜欢筛选局部刷新与设置页版本/备份入口。未安装 `playwright` 或浏览器时自动跳过；安装后可单独运行：
+  `python -m unittest tests.test_android_ui_smoke -v`（可用环境变量 `MUSICSORTER_CHROMIUM` 指定 Chromium 路径）。
+- 当前全量 224 项测试：`.venv` 全量运行 222 项通过、2 项 Playwright 冒烟因未安装依赖自动跳过；另用安装 Playwright 的 `/opt/python3.12/bin/python` 单独运行这 2 项冒烟通过。
 
 Windows 打包由 GitHub Actions 工作流 `.github/workflows/build-windows.yml` 完成：推送 `v*` 标签后自动跑测试、用 PyInstaller 构建 `MusicSorter.exe`、跑 `--self-test`、生成 `SHA256SUMS.txt` 并发布 Release。本地手动构建可在 Windows 下执行：
 
@@ -75,7 +79,8 @@ bash android/tools/build_apk.sh
 android/
   app/src/main/
     AndroidManifest.xml
-    assets/www/          前端界面、分类规则与登录桥接（app.js / classifier.js / rules-data.js 等）
+    assets/www/          前端界面、分类规则与登录桥接（app.js / classifier.js / rules-data.js /
+                         transfer-core.js / playlist-cache.js 等）
     java/com/xmlrxxx/musicsorter/
       MainActivity.java  原生壳、登录 WebView、文件与剪贴板桥接
       QqClient.java      QQ 音乐登录与接口
@@ -91,6 +96,7 @@ android/
 src/music_sorter/
   app.py              应用入口、AppState 数据读写、命令行子命令
   storage.py          CSV / JSON / 备份 / 操作记录
+  transfer.py         跨平台歌单搬家匹配算法、任务与核对结果持久化（v2.6.0）
   taxonomy.py         两级分类词库默认值与持久化
   labels.py           多标签读写（最多 3 个，首项为主分类）
   schemes.py          歌单方案筛选、预览、去重与核对
@@ -103,7 +109,8 @@ src/music_sorter/
   ui/
     main_window.py    主窗口、侧栏、页面切换、播放信号接线
     wizard.py         六步向导、第 3 步筛选与实时预览试听
-    pages.py          歌单管理 / 喜欢管理 / 分类与命名 / 设置
+    pages.py          歌单管理 / 喜欢管理 / 分类与命名 / 设置（含跨平台歌单搬家入口）
+    transfer_dialog.py 跨平台歌单搬家向导对话框（生成链接/文本 → 只读核对缺失歌曲）
     player.py         底部播放栏、PlayerController、音质小窗、歌词与队列浮层
     widgets.py        通用组件：ElidedLabel / HoverTip / AutoHideScrollBar / 表格配置等
     dialogs.py        修改分类、查看全部（QuickLookDialog）、筛选条件等弹窗

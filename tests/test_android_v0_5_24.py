@@ -17,6 +17,8 @@ class TransferLinkFlowTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.js = (WWW / "app.js").read_text(encoding="utf-8")
+        # 0.5.27 起搬家纯算法拆到 transfer-core.js，源码断言合并检查
+        cls.js += "\n" + (WWW / "transfer-core.js").read_text(encoding="utf-8")
         cls.css = (WWW / "style.css").read_text(encoding="utf-8")
         cls.main = (JAVA / "MainActivity.java").read_text(encoding="utf-8")
         cls.manifest = MANIFEST.read_text(encoding="utf-8")
@@ -102,18 +104,13 @@ class TransferDiffLogicTests(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        js = (WWW / "app.js").read_text(encoding="utf-8")
-        a = js.index("  function parseTransferTracks(")
-        b = js.index("  function transferOfficialLink(", a)
-        c = js.index("  function transferNfkc(", b)
-        d = js.index("  function transferStageValue(", c)
-        cls.pure_js = js[a:b] + "\n" + js[c:d]
+        cls.pure_js = (WWW / "transfer-core.js").read_text(encoding="utf-8")
 
     def _run(self, source, target):
         node = shutil.which("node")
         if not node:
             self.skipTest("node unavailable")
-        script = self.pure_js + "\nconst out = diffTransferTracks(" + json.dumps(source) + ", " + json.dumps(target) + ");\nconsole.log(JSON.stringify(out));\n"
+        script = self.pure_js + "\nconst api = (typeof MSTransferCore !== 'undefined') ? MSTransferCore : globalThis.MSTransferCore;\nconst out = api.diffTracks(" + json.dumps(source) + ", " + json.dumps(target) + ");\nconsole.log(JSON.stringify(out));\n"
         proc = subprocess.run([node, "-e", script], capture_output=True, text=True, timeout=30)
         self.assertEqual(proc.returncode, 0, proc.stderr)
         return json.loads(proc.stdout)
