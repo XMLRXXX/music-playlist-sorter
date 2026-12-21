@@ -4,6 +4,7 @@ from __future__ import annotations
 import inspect
 import json
 import os
+import re
 import tempfile
 import unittest
 from pathlib import Path
@@ -94,9 +95,10 @@ class DesktopHigTests(unittest.TestCase):
         pyproject = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
         app_js = (ROOT / "android" / "app" / "src" / "main" / "assets" / "www" / "app.js").read_text(encoding="utf-8")
         changelog = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
-        self.assertIn('__version__ = "2.7.0"', init_py)
-        self.assertIn('version = "2.7.0"', pyproject)
-        self.assertIn("const DESKTOP_VERSION = '2.7.0';", app_js)
+        ver = tuple(int(x) for x in re.search(r'__version__ = "([^"]+)"', init_py).group(1).split("."))
+        self.assertGreaterEqual(ver, (2, 7, 0))
+        self.assertIn(f'version = "{'.'.join(map(str, ver))}"', pyproject)
+        self.assertIn(f"const DESKTOP_VERSION = '{'.'.join(map(str, ver))}';", app_js)
         self.assertIn("## Windows 桌面版 2.7.0", changelog)
 
 

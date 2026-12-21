@@ -1,5 +1,12 @@
 # Changelog
 
+## Windows 桌面版 2.7.1
+
+### 字体清晰度
+- Windows 端改用 Qt 的 GDI 字体引擎，恢复系统 ClearType 亚像素渲染，改善 150% 等分数缩放倍率下中文小字发虚、边缘发灰的问题；布局和字体文件不变。
+- 不影响无界面测试或其他自定义 Qt 平台设置；`--ui-diag` 会显示实际使用的 `QT_QPA_PLATFORM` 便于核对渲染引擎。
+- 新增 `tests/test_v2_7_1_font_engine.py`（5 项），桌面端全量 248 项测试通过。
+
 ## Windows 桌面版 2.7.0
 
 ### 界面与交互

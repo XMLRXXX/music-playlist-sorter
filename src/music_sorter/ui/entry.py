@@ -32,6 +32,33 @@ def _apply_scale_from_config(data_dir: str | Path | None = None) -> None:
         pass
 
 
+def _configure_windows_font_engine(platform: str | None = None, env=None) -> bool:
+    """Windows 默认改用 GDI 字体引擎，走系统 ClearType 亚像素渲染。
+
+    Qt 6.8+ 在 Windows 默认使用 DirectWrite，150% 缩放下小号中文比 Chromium
+    的 ClearType 更细更灰；GDI 引擎（Qt 6.8+ 仍保留）能恢复 Windows 原生
+    ClearType 清晰度。仅在未指定平台或平台为 windows 时追加参数，不干扰
+    offscreen 测试或其他自定义 QPA 平台。
+    """
+    platform = sys.platform if platform is None else platform
+    env = os.environ if env is None else env
+    if not str(platform).startswith("win"):
+        return False
+    current = str(env.get("QT_QPA_PLATFORM") or "").strip()
+    if not current:
+        env["QT_QPA_PLATFORM"] = "windows:fontengine=gdi"
+        return True
+    base, _, options = current.partition(":")
+    if base.strip() != "windows":
+        return False
+    parts = [p for p in options.split(":") if p]
+    if any(p.startswith("fontengine=") for p in parts):
+        return False
+    parts.append("fontengine=gdi")
+    env["QT_QPA_PLATFORM"] = base + ":" + ":".join(parts)
+    return True
+
+
 def _configure_high_dpi() -> None:
     """在创建 QApplication 之前声明高 DPI 感知，避免 Windows 缩放时整窗被拉伸发虚。"""
     if sys.platform.startswith("win"):
@@ -225,6 +252,7 @@ def run_gui(data_dir: str | Path | None = None, self_test: bool = False,
     if self_test or screenshot or (ui_diag and sys.platform.startswith("linux")):
         os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
     _apply_scale_from_config(data_dir)
+    _configure_windows_font_engine()
     _configure_high_dpi()
     app = _prepare_app()
     if ui_diag:
