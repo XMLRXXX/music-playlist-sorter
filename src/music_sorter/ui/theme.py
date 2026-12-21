@@ -739,10 +739,17 @@ def _paint_app_icon(painter: QPainter, size: int) -> None:
     inset = max(0.8, size * 0.008)
     painter.drawRoundedRect(rect.adjusted(inset, inset, -inset, -inset), radius * 0.97, radius * 0.97)
 
-    def pt(x: float, y: float) -> QPointF:
-        return QPointF(x / 512.0 * size, y / 512.0 * size)
+    # 与 packaging/make_icons.py 的 C1 规范化母版保持一致：原始字形 365.25×225.25，
+    # 等比缩放进 360×222 安全框并在 512 网格中心 (256,256) 光学居中。
+    glyph_fit = min(360.0 / 365.25, 222.0 / 225.25)
+    raw_cx, raw_cy = 257.625, 260.625
 
-    pen = QPen(QColor(255, 255, 255, 248), size * (48.0 / 512.0), Qt.PenStyle.SolidLine,
+    def pt(x: float, y: float) -> QPointF:
+        gx = 256.0 + (x - raw_cx) * glyph_fit
+        gy = 256.0 + (y - raw_cy) * glyph_fit
+        return QPointF(gx / 512.0 * size, gy / 512.0 * size)
+
+    pen = QPen(QColor(255, 255, 255, 248), size * (48.0 * glyph_fit / 512.0), Qt.PenStyle.SolidLine,
                Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
     painter.setPen(pen)
     painter.setBrush(Qt.BrushStyle.NoBrush)
@@ -2129,6 +2136,12 @@ QPushButton#playerModeBtn:disabled {{ background: transparent; border-color: tra
 QFrame#playModePopup {{ background: transparent; border: none; }}
 /* 卡片背景由 PlayModePopup 自绘：应用内背景取样模糊 + 半透明染色 + 描边；QSS 不再填实色 */
 QFrame#playModePopupCard {{
+    background: transparent;
+    border: none;
+    border-radius: 14px;
+}}
+/* 音质小窗与播放模式弹层共用自绘毛玻璃卡片，避免 QSS 圆角描边出现硬边 */
+QFrame#qualityGlassCard {{
     background: transparent;
     border: none;
     border-radius: 14px;

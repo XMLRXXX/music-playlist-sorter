@@ -44,6 +44,7 @@ python -m unittest discover -s tests -v
 - 旧版规划 / 规则覆盖 / 本地 HTTP API 测试保留。
 - PySide6 无界面冒烟测试：主窗口五个页面、筛选控件勾选级联。
 - v2.3：省略标签不设原生 tooltip、悬层滚动条在视口内并自动隐藏、预览行点击发出完整队列且按钮不冒泡、查看全部双击播放、音质档位与大小解析、音质小窗只列真实档位、播放栏显示实际档位并切档（`tests/test_v2_3_improvements.py`，8 项）。
+- Windows 2.8.1 / Android 0.5.32（`tests/test_v2_8_player_and_icon.py`、`tests/test_android_v0_5_32.py`）：修复正在播放页重复播放条、音质小窗边框与播放条左区点击；C1 图标按 `docs/LOGO.md` 规范化并补 Android 单色主题图标。
 - Windows 2.8.0（`tests/test_v2_8_player_and_icon.py`）：C1「MS 音轨标」全平台图标与版本链路、正在播放页（歌名/歌手/队列/歌词高亮/点击跳转）、播放队列「下一首播放」/移除/清空、桌面歌词悬浮条、迷你播放模式、会话持久化与重启暂停恢复。
 - Windows 2.7.2（`tests/test_v2_7_2_exclude_artists.py`，9 项）：筛选与歌单方案「剔除歌手」模型、旧数据兼容、摘要/校验/预览、筛选编辑器与选歌手弹层、只设剔除时的向导命中预览与下一步、版本与文档一致。
 - Android 0.5.30（`tests/test_android_v0_5_30.py`，4 项）：分类与筛选「剔除歌手」入口、搜索多选弹层、主歌手匹配与剔除优先规则、Node 行为测试、版本与文档一致。

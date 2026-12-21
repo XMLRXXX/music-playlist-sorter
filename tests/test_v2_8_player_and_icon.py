@@ -11,7 +11,9 @@ from pathlib import Path
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
+from PySide6.QtCore import QPoint, QRect, Qt
 from PySide6.QtGui import QImage, QPainter, QPixmap
+from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
 from music_sorter.app import AppState
@@ -83,13 +85,17 @@ class IconAndVersionTests(unittest.TestCase):
         android_ver = re.search(r'android:versionName="([^"]+)"', manifest).group(1)
         app_ver = re.search(r"const APP_VERSION = '([^']+)';", js).group(1)
         desktop_ver = re.search(r"const DESKTOP_VERSION = '([^']+)';", js).group(1)
-        self.assertEqual((code, android_ver, app_ver), (56, "0.5.31", "0.5.31"))
-        self.assertEqual(desktop_ver, "2.8.0")
+        self.assertGreaterEqual(code, 56)
+        self.assertEqual(android_ver, app_ver)
+        self.assertGreaterEqual(tuple(int(x) for x in android_ver.split(".")), (0, 5, 31))
+        self.assertEqual(desktop_ver, __import__("music_sorter").__version__)
+        self.assertGreaterEqual(tuple(int(x) for x in desktop_ver.split(".")), (2, 8, 0))
         self.assertIn(f'__version__ = "{desktop_ver}"', _read("src/music_sorter/__init__.py"))
         self.assertIn(f'version = "{desktop_ver}"', _read("pyproject.toml"))
         changelog = _read("CHANGELOG.md")
-        self.assertIn("## Windows 桌面版 2.8.0", changelog)
-        self.assertIn("## Android 手机版 0.5.31", changelog)
+        for header in ("## Windows 桌面版 2.8.0", "## Android 手机版 0.5.31",
+                       "## Windows 桌面版 2.8.1", "## Android 手机版 0.5.32"):
+            self.assertIn(header, changelog)
         self.assertLess(changelog.index("## Android 手机版 0.5.31"), changelog.index("## Android 手机版 0.5.30"))
         self.assertIn(f"MusicSorter-Android-v{android_ver}.apk", _read("README.md"))
         self.assertIn("test_v2_8_player_and_icon.py", _read("docs/DEV.md"))
@@ -128,6 +134,49 @@ class IconAndVersionTests(unittest.TestCase):
         self.assertEqual(raw[:4], b"\x00\x00\x01\x00")
         count = int.from_bytes(raw[4:6], "little")
         self.assertGreaterEqual(count, 7)
+
+    def test_c1_logo_safe_box_centering_and_monochrome_layer(self):
+        # 512 母版：字形安全框固定 360×222，光学居中 (256,256)
+        img = QImage(str(ROOT / "build/icon.png"))
+        self.assertFalse(img.isNull())
+        xs, ys = [], []
+        for y in range(20, 492):
+            for x in range(20, 492):
+                c = img.pixelColor(x, y)
+                if c.alpha() > 200 and c.red() > 235 and c.green() > 235 and c.blue() > 235:
+                    xs.append(x)
+                    ys.append(y)
+        self.assertTrue(xs and ys)
+        box = (min(xs), min(ys), max(xs) + 1, max(ys) + 1)
+        self.assertLessEqual(abs((box[0] + box[2]) / 2 - 256), 1.5, box)
+        self.assertLessEqual(abs((box[1] + box[3]) / 2 - 256), 1.5, box)
+        self.assertLessEqual(abs((box[2] - box[0]) - 360), 2, box)
+        self.assertLessEqual(abs((box[3] - box[1]) - 222), 2, box)
+        # Android 13+ 主题图标单色层：透明底、纯白字形、落在 66dp 安全直径内并居中
+        mono = QImage(str(ROOT / "android/app/src/main/res/drawable-xxxhdpi/ic_launcher_monochrome.png"))
+        self.assertFalse(mono.isNull())
+        self.assertEqual((mono.width(), mono.height()), (432, 432))
+        self.assertEqual(mono.pixelColor(0, 0).alpha(), 0)
+        mxs, mys = [], []
+        for y in range(432):
+            for x in range(432):
+                if mono.pixelColor(x, y).alpha() > 20:
+                    mxs.append(x)
+                    mys.append(y)
+        self.assertTrue(mxs and mys)
+        mbox = (min(mxs), min(mys), max(mxs) + 1, max(mys) + 1)
+        self.assertLessEqual(abs((mbox[0] + mbox[2]) / 2 - 216), 1.5, mbox)
+        self.assertLessEqual(abs((mbox[1] + mbox[3]) / 2 - 216), 1.5, mbox)
+        self.assertLessEqual(mbox[2] - mbox[0], 264, mbox)
+        self.assertLessEqual(mbox[3] - mbox[1], 264, mbox)
+        for name in ("ic_launcher.xml", "ic_launcher_round.xml"):
+            xml = _read(f"android/app/src/main/res/mipmap-anydpi-v26/{name}")
+            self.assertIn("@drawable/ic_launcher_monochrome", xml)
+        doc = _read("docs/LOGO.md")
+        self.assertIn("C1「MS 音轨标」", doc)
+        self.assertIn("w=360, h=222", doc)
+        self.assertIn("ic_launcher_monochrome.png", doc)
+        self.assertIn("ADAPTIVE_GLYPH_SCALE", doc)
 
     def test_theme_app_icon_loads_packaged_png(self):
         app = QApplication.instance() or QApplication([])
@@ -279,10 +328,15 @@ class MainWindowExtrasTests(unittest.TestCase):
         })
         win.player.lyrics_loaded.emit([(1000, "第一句测试歌词"), (5000, "第二句测试歌词"), (9000, "第三句测试歌词")])
         win.player.position_changed.emit(6000, 200000)
+        win.show_page("wizard")
+        self.app.processEvents()
+        self.assertTrue(win.player_bar.isVisible())
         win._open_now_playing()
         self.app.processEvents()
         page = win.now_playing_page
         self.assertEqual(win._current_page_key(), "nowplaying")
+        # 正在播放页自带完整播控，底部播放栏不重复出现
+        self.assertFalse(win.player_bar.isVisible())
         self.assertEqual(page.title_label.text(), "夜曲测试")
         self.assertEqual(page.artist_label.text(), "测试歌手")
         self.assertEqual(page.queue_count.text(), "3 首")
@@ -301,6 +355,82 @@ class MainWindowExtrasTests(unittest.TestCase):
         win._restore_from_mini()
         self.app.processEvents()
         self.assertTrue(win.isVisible())
+        win.close()
+        self.app.processEvents()
+
+    def test_now_playing_hides_duplicate_player_bar_and_restores(self):
+        from music_sorter.ui.main_window import MainWindow
+
+        theme.apply_theme(self.app, "light")
+        win = MainWindow(self.state)
+        win.show()
+        self.app.processEvents()
+        win.show_page("wizard")
+        self.app.processEvents()
+        self.assertTrue(win.player_bar.isVisible())
+        win._open_now_playing()
+        self.app.processEvents()
+        self.assertFalse(win.player_bar.isVisible())
+        # 进出沉浸后仍在正在播放页，底部播放栏保持隐藏
+        win._set_immersive(True)
+        self.app.processEvents()
+        self.assertFalse(win.player_bar.isVisible())
+        win._set_immersive(False)
+        self.app.processEvents()
+        self.assertFalse(win.player_bar.isVisible())
+        # 返回普通页立即恢复
+        win._exit_now_playing()
+        self.app.processEvents()
+        self.assertNotEqual(win._current_page_key(), "nowplaying")
+        self.assertTrue(win.player_bar.isVisible())
+        # 直接走 show_page 进入/离开也遵守同一规则
+        win.show_page("nowplaying")
+        self.app.processEvents()
+        self.assertFalse(win.player_bar.isVisible())
+        win.show_page("wizard")
+        self.app.processEvents()
+        self.assertTrue(win.player_bar.isVisible())
+        win.close()
+        self.app.processEvents()
+
+    def test_player_bar_left_area_is_clickable_without_center_overlap(self):
+        from music_sorter.ui.main_window import MainWindow
+
+        theme.apply_theme(self.app, "light")
+        win = MainWindow(self.state)
+        win.resize(1360, 860)
+        win.show()
+        self.app.processEvents()
+        rows = [{"歌名": "夜曲测试", "歌手": "测试歌手", "专辑": "测试专辑", "song_id": "1", "封面": ""}]
+        win.player.platform = "qq"
+        win.player.queue = rows
+        win.player.index = 0
+        win.player.queue_changed.emit(list(rows))
+        win.player.track_changed.emit({
+            "row": dict(rows[0]), "index": 0, "total": 1, "loading": False,
+            "quality_mode": "standard", "platform": "qq", "vip": True, "trial": False,
+            "quality_label": "标准", "duration_ms": 200000,
+        })
+        self.app.processEvents()
+        bar = win.player_bar
+        left = bar._left_click_area
+        center = bar._center_panel
+        got = []
+        bar.open_now_playing_requested.connect(lambda: got.append(1))
+        for width in (1100, 1280, 1360):
+            win.resize(width, 820)
+            self.app.processEvents()
+            left_rect = QRect(left.mapTo(bar, QPoint(0, 0)), left.size())
+            center_rect = QRect(center.mapTo(bar, QPoint(0, 0)), center.size())
+            # 中间播控面板与左侧信息区不能重叠，避免透明控件吞掉左区点击
+            self.assertLessEqual(left_rect.right(), center_rect.left(), width)
+            probe = left.mapTo(bar, QPoint(left.width() - 8, left.height() // 2))
+            hit = bar.childAt(probe)
+            self.assertTrue(hit is left or left.isAncestorOf(hit), width)
+        got.clear()
+        QTest.mouseClick(left, Qt.MouseButton.LeftButton, pos=QPoint(left.width() - 8, left.height() // 2))
+        self.app.processEvents()
+        self.assertEqual(len(got), 1)
         win.close()
         self.app.processEvents()
 

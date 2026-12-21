@@ -8,7 +8,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtCore import QObject, QPoint, Qt, Signal
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QLabel, QTableWidget, QTableWidgetItem, QWidget
+from PySide6.QtWidgets import QApplication, QFrame, QLabel, QTableWidget, QTableWidgetItem, QWidget
 
 from music_sorter import schemes as sm
 from music_sorter.quality import (
@@ -208,13 +208,17 @@ class QualityPopupTest(unittest.TestCase):
         cls.app.setStyleSheet(theme.build_stylesheet())
 
     def test_popup_lists_only_available_with_sizes_and_order(self):
-        from music_sorter.ui.player import QualityPopup
+        from music_sorter.ui.player import GlassPopupCard, QualityPopup
         items = normalize_available_qualities([
             {"mode": "standard", "size_bytes": 4 * 1024 * 1024},
             {"mode": "sq", "size_bytes": 30 * 1024 * 1024, "vip": True},
         ])
         popup = QualityPopup(items, current_mode="sq")
         self.assertEqual([w.mode for w in popup.item_widgets], ["sq", "standard"])
+        # 卡片使用自绘毛玻璃，不再走 QSS 方形/硬描边卡片
+        self.assertIsInstance(popup.card, GlassPopupCard)
+        self.assertEqual(popup.card.objectName(), "qualityGlassCard")
+        self.assertEqual(popup.findChildren(QFrame, "qualityPopupCard"), [])
         texts = [lab.text() for lab in popup.findChildren(QLabel)]
         self.assertIn("SQ", texts)
         self.assertIn("标准", texts)

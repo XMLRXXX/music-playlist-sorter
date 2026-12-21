@@ -703,6 +703,18 @@ class MainWindow(QMainWindow):
                 self._sync_lyrics_overlay_state(True)
         QTimer.singleShot(0, self._sync_nav_indicator)
 
+    def _sync_player_bar_visibility(self) -> None:
+        """正在播放页已有独立播控条，底部播放栏只在普通页面和沉浸退出后显示。"""
+        bar = getattr(self, "player_bar", None)
+        if bar is None:
+            return
+        should_show = (not self._immersive) and self._current_page_key() != "nowplaying"
+        if should_show:
+            if not bar.isVisible():
+                bar.show()
+        elif bar.isVisible():
+            bar.hide()
+
     def show_page(self, key: str) -> None:
         page = self.pages.get(key)
         if page is None:
@@ -711,6 +723,7 @@ class MainWindow(QMainWindow):
             self._set_immersive(False)
         self.stack.setCurrentWidget(page)
         self._current_page = key
+        self._sync_player_bar_visibility()
         if hasattr(self, "_topbar_title"):
             self._topbar_title.setText(_PAGE_TITLES.get(key, ""))
         btn = self.nav_buttons.get(key)
@@ -940,6 +953,7 @@ class MainWindow(QMainWindow):
         enabled = bool(enabled)
         if enabled == self._immersive:
             self.now_playing_page.set_immersive_state(enabled)
+            self._sync_player_bar_visibility()
             return
         self._immersive = enabled
         if self._immersive:
@@ -950,17 +964,16 @@ class MainWindow(QMainWindow):
             self._sidebar.hide()
             if self._topbar is not None:
                 self._topbar.hide()
-            self.player_bar.hide()
             if self._outer_layout is not None:
                 self._outer_layout.setContentsMargins(0, 0, 0, 0)
         else:
             self._sidebar.show()
             if self._topbar is not None:
                 self._topbar.show()
-            self.player_bar.show()
             if self._outer_layout is not None:
                 self._outer_layout.setContentsMargins(12, 12, 12, 12)
             self._apply_sidebar_collapsed_state()
+        self._sync_player_bar_visibility()
         self.now_playing_page.set_immersive_state(self._immersive)
 
     def _setup_player_extras(self) -> None:

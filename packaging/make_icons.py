@@ -14,6 +14,16 @@ BASE = 512
 SS = 4
 W = BASE * SS
 
+# ---- C1「MS 音轨标」规范化母版参数（所有平台图标只从这里派生） ----
+# 画布 512 网格；圆角 116（约 22.7%）；主图形描边 48（3 个 16px 模块）。
+ICON_RADIUS = 116
+GLYPH_STROKE = 48
+# 标志安全框：x=76, y=145, w=360, h=222；上下左右光学居中，左右留白 76，上下留白 145。
+# 原始字形先按像素边界裁切，再等比缩放并居中放进安全框，禁止各端手动挪位置。
+GLYPH_SAFE_BOX = (76, 145, 360, 222)
+# Android 自适应前景：108dp 画布中画面只占中央 66dp 安全直径（61.1%），取 58% 留余量。
+ADAPTIVE_GLYPH_SCALE = 0.825
+
 
 def px(v: float) -> int:
     return int(round(v * SS))
@@ -87,11 +97,12 @@ def _thick_polyline(draw: ImageDraw.ImageDraw, points, width, fill):
         draw.ellipse((x - r, y - r, x + r, y + r), fill=fill)
 
 
-def _glyph_layer(scale: float = 1.0) -> Image.Image:
+def _draw_raw_glyph() -> Image.Image:
+    """按 C1 原始字形坐标绘制高分辨率透明图层（未做安全框归一化）。"""
     layer = Image.new("RGBA", (W, W), (0, 0, 0, 0))
     draw = ImageDraw.Draw(layer)
     white = (255, 255, 255, 255)
-    sw = px(48)
+    sw = px(GLYPH_STROKE)
 
     m_pts = [(px(x), px(y)) for x, y in ((99, 348), (99, 178), (166, 278), (233, 178), (233, 348))]
     _thick_polyline(draw, m_pts, sw, white)
@@ -108,18 +119,30 @@ def _glyph_layer(scale: float = 1.0) -> Image.Image:
     for seg in s_segments:
         pts.extend(_bezier([(px(x + 4), px(y - 2)) for x, y in seg]))
     _thick_polyline(draw, pts, sw, white)
-
-    if abs(scale - 1.0) > 1e-4:
-        new_size = max(1, int(round(W * scale)))
-        small = layer.resize((new_size, new_size), Image.Resampling.LANCZOS)
-        centered = Image.new("RGBA", (W, W), (0, 0, 0, 0))
-        # 视觉中心略低于几何中心，缩小时保持同一视觉重心
-        off_x = (W - new_size) // 2
-        off_y = (W - new_size) // 2 + px(4)
-        centered.alpha_composite(small, (off_x, off_y))
-        layer = centered
     return layer
 
+
+def _glyph_layer(scale: float = 1.0) -> Image.Image:
+    """把原始 C1 字形按像素边界等比缩放进统一安全框并光学居中。
+
+    scale=1.0 为桌面/iOS 风格圆角方与圆形图标；Android 自适应前景传
+    ADAPTIVE_GLYPH_SCALE，把图形缩进 66dp 安全直径以内。
+    """
+    raw = _draw_raw_glyph()
+    bbox = raw.getchannel("A").getbbox()
+    if not bbox:
+        return Image.new("RGBA", (W, W), (0, 0, 0, 0))
+    cropped = raw.crop(bbox)
+    box_x, box_y, box_w, box_h = GLYPH_SAFE_BOX
+    fit = min((box_w * SS) / cropped.width, (box_h * SS) / cropped.height) * float(scale)
+    tw = max(1, int(round(cropped.width * fit)))
+    th = max(1, int(round(cropped.height * fit)))
+    glyph = cropped.resize((tw, th), Image.Resampling.LANCZOS)
+    out = Image.new("RGBA", (W, W), (0, 0, 0, 0))
+    center_x = px(box_x + box_w / 2)
+    center_y = px(box_y + box_h / 2)
+    out.alpha_composite(glyph, (center_x - tw // 2, center_y - th // 2))
+    return out
 
 def render_icon(size: int, shape: str = "squircle", glyph_scale: float = 1.0) -> Image.Image:
     bg = _gradient_bg(shape)
@@ -133,6 +156,15 @@ def render_icon(size: int, shape: str = "squircle", glyph_scale: float = 1.0) ->
     out = Image.alpha_composite(bg, shifted)
     out = Image.alpha_composite(out, glyph)
     return out.resize((size, size), Image.Resampling.LANCZOS)
+
+
+def render_monochrome(size: int = 432) -> Image.Image:
+    """Android 13+ 主题图标单色层：透明底 + 纯白安全区字形。"""
+    glyph = _glyph_layer(ADAPTIVE_GLYPH_SCALE)
+    mask = glyph.getchannel("A")
+    layer = Image.new("RGBA", (W, W), (255, 255, 255, 0))
+    layer.putalpha(mask)
+    return layer.resize((size, size), Image.Resampling.LANCZOS)
 
 
 def save_ico(master: Image.Image, path: Path) -> None:
@@ -155,7 +187,10 @@ def main() -> None:
         ROOT / "android" / "app" / "src" / "main" / "res" / "drawable-nodpi" / "ic_brand.png": squircle_256,
         # Android 自适应图标：满版渐变底 + 缩到安全区内的白色 MS，避免圆形/圆角遮罩裁切
         ROOT / "android" / "app" / "src" / "main" / "res" / "drawable-xxxhdpi" / "ic_launcher_foreground.png":
-            render_icon(432, "square", glyph_scale=0.81),
+            render_icon(432, "square", glyph_scale=ADAPTIVE_GLYPH_SCALE),
+        # Android 13+ 主题单色图标：透明底 + 白色安全区字形
+        ROOT / "android" / "app" / "src" / "main" / "res" / "drawable-xxxhdpi" / "ic_launcher_monochrome.png":
+            render_monochrome(432),
     }
     mipmap_sizes = {"mdpi": 48, "hdpi": 72, "xhdpi": 96, "xxhdpi": 144, "xxxhdpi": 192}
     for density, size in mipmap_sizes.items():

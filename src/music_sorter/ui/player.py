@@ -1640,25 +1640,30 @@ class QualityPopup(QFrame):
 
     def __init__(self, items: list[dict], current_mode: str = "", loading: bool = False,
                  empty_text: str = "", parent=None):
-        super().__init__(parent, Qt.WindowType.Popup | Qt.WindowType.FramelessWindowHint)
+        super().__init__(
+            parent,
+            Qt.WindowType.Popup | Qt.WindowType.FramelessWindowHint | Qt.WindowType.NoDropShadowWindowHint,
+        )
         self.setObjectName("qualityPopup")
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self.item_widgets: list[QualityItem] = []
+        self._fade_anim: QPropertyAnimation | None = None
 
+        # 外层透明留白承接自绘柔和阴影；卡片改为自绘毛玻璃，避免 QSS 圆角描边出现硬边框/方角。
         outer = QVBoxLayout(self)
-        outer.setContentsMargins(6, 6, 6, 6)
-        card = QFrame()
-        card.setObjectName("qualityPopupCard")
-        outer.addWidget(card)
+        outer.setContentsMargins(8, 8, 8, 8)
+        self.card = GlassPopupCard(self)
+        self.card.setObjectName("qualityGlassCard")
+        outer.addWidget(self.card)
 
-        cl = QVBoxLayout(card)
+        cl = QVBoxLayout(self.card)
         cl.setContentsMargins(6, 6, 6, 6)
         cl.setSpacing(1)
         ordered = sorted(items or [], key=lambda it: -QUALITY_RANK.get(normalize_quality(it.get("mode")), 0))
         if ordered:
             for item in ordered:
                 mode = normalize_quality(item.get("mode"))
-                w = QualityItem(item, selected=(mode == normalize_quality(current_mode)), parent=card)
+                w = QualityItem(item, selected=(mode == normalize_quality(current_mode)), parent=self.card)
                 w.clicked.connect(self._choose)
                 cl.addWidget(w)
                 self.item_widgets.append(w)
@@ -1668,11 +1673,65 @@ class QualityPopup(QFrame):
             msg.setAlignment(Qt.AlignmentFlag.AlignCenter)
             msg.setContentsMargins(14, 14, 14, 14)
             cl.addWidget(msg)
-        self.setFixedWidth(236)
+        self.setFixedWidth(240)
+
+    def _capture_backdrop(self) -> None:
+        """显示前抓主窗口同位置画面并缓存为模糊底图；失败时回退渐变底。"""
+        self.card.set_backdrop(None)
+        try:
+            host = self.parentWidget()
+            win = host.window() if host is not None else None
+            if win is None or win is self or not win.isVisible():
+                return
+            shot = win.grab()
+            if shot.isNull():
+                return
+            dpr = float(shot.devicePixelRatio() or 1.0)
+            win_origin = win.mapToGlobal(QPoint(0, 0))
+            lx = int(round((self.x() - win_origin.x()) * dpr))
+            ly = int(round((self.y() - win_origin.y()) * dpr))
+            pw = max(1, int(round(self.width() * dpr)))
+            ph = max(1, int(round(self.height() * dpr)))
+            region = shot.copy(QRect(lx, ly, pw, ph))
+            if region.isNull() or region.width() < 4 or region.height() < 4:
+                return
+            blurred = _blur_backdrop_pixmap(region, QSize(pw, ph))
+            if blurred is not None:
+                blurred.setDevicePixelRatio(dpr)
+                self.card.set_backdrop(blurred)
+        except Exception:
+            self.card.set_backdrop(None)
 
     def showEvent(self, event) -> None:  # noqa: N802
+        self._capture_backdrop()
         super().showEvent(event)
         theme.apply_windows_popup_chrome(self)
+        if not getattr(theme, "REDUCE_MOTION", False):
+            try:
+                self.setWindowOpacity(0.0)
+                anim = QPropertyAnimation(self, b"windowOpacity", self)
+                anim.setDuration(120)
+                anim.setStartValue(0.0)
+                anim.setEndValue(1.0)
+                anim.setEasingCurve(QEasingCurve.Type.OutCubic)
+                anim.start()
+                self._fade_anim = anim
+            except Exception:
+                pass
+
+    def paintEvent(self, event) -> None:  # noqa: N802
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        geo = QRectF(self.card.geometry())
+        painter.setPen(Qt.PenStyle.NoPen)
+        for spread, dy, alpha in ((4.0, 4.0, 10), (2.5, 2.5, 16), (1.0, 1.0, 24)):
+            shadow_rect = geo.adjusted(-spread, -spread + dy, spread, spread + dy)
+            path = QPainterPath()
+            path.addRoundedRect(shadow_rect, GlassPopupCard.RADIUS + spread * 0.5,
+                                GlassPopupCard.RADIUS + spread * 0.5)
+            painter.setBrush(QColor(0, 0, 0, alpha))
+            painter.drawPath(path)
+        painter.end()
 
     def _choose(self, mode: str) -> None:
         self.quality_selected.emit(normalize_quality(mode))
@@ -2060,10 +2119,12 @@ class PlayerBar(QFrame):
         root.setVerticalSpacing(0)
 
         # ---------- 左：封面 + 歌名/歌手 + 喜欢/评论/更多 ----------
+        # 两侧容器都用 Ignored：Grid 只按 stretch 平分左右两列，保证中间 460px 严格居中；
+        # 同时容器本身不覆盖中区，左侧整块点击区都能命中。
         left = QWidget()
         self._left_click_area = left
-        left.setMinimumWidth(200)
-        left.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+        left.setMinimumWidth(0)
+        left.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         left.setCursor(Qt.CursorShape.PointingHandCursor)
         left.setToolTip("点击展开正在播放页")
         left.installEventFilter(self)
@@ -2115,6 +2176,7 @@ class PlayerBar(QFrame):
         # ---------- 中：播放模式/上一首/播放/下一首 + 进度 ----------
         # 固定宽度 + 左右等弹性列，保证整个中区严格居中于播放栏；播放键与进度条共用同一中轴。
         center = QWidget()
+        self._center_panel = center
         center.setFixedWidth(460)
         center.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Preferred)
         cl = QVBoxLayout(center)
@@ -2141,7 +2203,8 @@ class PlayerBar(QFrame):
         self.next_btn = self._icon_button("next", "下一首", 19)
         # 右侧等宽占位，使播放键精确落在中轴上，而不是被左侧多出的模式按钮推偏。
         self._mode_balance = QWidget()
-        self._mode_balance.setFixedSize(30, 30)
+        # 与模式按钮实际宽度一致（主题样式可能给按钮加 padding），避免播放键相对中轴偏 1px。
+        self._mode_balance.setFixedSize(self.mode_btn.sizeHint().width(), 30)
         self._shuffle_balance = self._mode_balance
         ctrl.addStretch(1)
         ctrl.addWidget(self.mode_btn, 0, Qt.AlignmentFlag.AlignVCenter)
@@ -2171,11 +2234,11 @@ class PlayerBar(QFrame):
         prog.addWidget(self.total_label)
         cl.addWidget(prog_wrap)
         root.addWidget(left, 0, 0, 1, 1)
-        root.addWidget(center, 0, 0, 1, 3, Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignVCenter)
+        root.addWidget(center, 0, 1, 1, 1, Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignVCenter)
 
         # ---------- 右：音量 + 音质 + 歌词 + 队列 ----------
         right = QWidget()
-        right.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+        right.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         rl = QHBoxLayout(right)
         rl.setContentsMargins(0, 0, 0, 0)
         rl.setSpacing(3)
