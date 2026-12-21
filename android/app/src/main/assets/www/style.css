@@ -3941,3 +3941,50 @@ html[data-theme="dark"] .song-cover {
 @media (prefers-reduced-motion: reduce) {
   .artist-icon-btn, .artist-play-btn, .artist-shuffle-btn, .artist-track, .artist-album-card { transition: none; }
 }
+
+/* ── v0.5.35：在线歌手主页、平台隔离提示与专辑曲目页 ─────────── */
+.artist-platform-dot { width: 7px; height: 7px; border-radius: 50%; flex: none; display: inline-block; margin-right: 5px; background: #FF5A5F; box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.22); }
+.artist-platform-dot.netease { background: #E60026; }
+.artist-platform-dot.qq { background: #FFD43B; box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.22); }
+.artist-role { gap: 0; }
+.artist-notice {
+  flex: none; margin-bottom: 10px; padding: 9px 12px; border-radius: 13px;
+  font-size: 12px; line-height: 1.5; font-weight: 600;
+  color: var(--brand-ink); background: var(--brand-soft);
+  border: 1px solid var(--border);
+}
+.artist-bio { flex: none; margin-bottom: 12px; }
+.artist-bio-text { font-size: 12.5px; line-height: 1.58; color: var(--text-2); white-space: pre-line; word-break: break-word; }
+.artist-bio-toggle { margin-top: 5px; min-height: 32px; padding: 0 2px; font-size: 12px; font-weight: 700; color: var(--brand-ink); }
+.artist-album-head { display: flex; align-items: center; gap: 10px; margin-bottom: 12px; min-width: 0; }
+.artist-album-back {
+  min-height: 44px; padding: 0 12px 0 8px; border-radius: 13px; flex: none;
+  display: inline-flex; align-items: center; gap: 3px;
+  font-size: 12.5px; font-weight: 700; color: var(--text); background: var(--surface);
+  border: 1px solid var(--border); box-shadow: var(--shadow-sm);
+}
+.artist-album-back svg { width: 15px; height: 15px; }
+.artist-album-back:active { background: var(--surface-2); }
+.artist-album-head-main { min-width: 0; flex: 1; }
+.artist-album-head-title { font-size: 15px; font-weight: 800; line-height: 1.3; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.artist-album-head-sub { margin-top: 1px; font-size: 11.5px; color: var(--text-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.artist-more-btn {
+  width: 100%; min-height: 46px; margin-top: 10px; border-radius: 15px;
+  font-size: 13px; font-weight: 750; color: var(--brand-ink);
+  background: var(--surface); border: 1px solid var(--border); box-shadow: var(--shadow-sm);
+}
+.artist-more-btn:active { background: var(--surface-2); }
+.artist-more-btn:disabled { opacity: 0.55; }
+.artist-track.unplayable { opacity: 0.62; }
+.artist-track-badge.vip { color: #9A6400; background: rgba(255, 193, 7, 0.18); }
+html[data-theme="dark"] .artist-track-badge.vip { color: #FFD66B; background: rgba(255, 193, 7, 0.16); }
+.artist-album-card .song-cover.artist-album-cover { position: relative; overflow: hidden; }
+.artist-album-card .artist-album-cover .cover-img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; display: block; }
+.artist-empty .btn + .btn { margin-left: 0; }
+.artist-empty > .btn { display: inline-flex; align-items: center; justify-content: center; }
+.artist-empty-title + .btn, .artist-empty-sub + .btn { margin-top: 10px; }
+@media (max-width: 340px) {
+  .artist-body { padding-left: 12px; padding-right: 12px; }
+  .artist-tabs { gap: 14px; }
+  .artist-album-grid { gap: 9px; }
+}

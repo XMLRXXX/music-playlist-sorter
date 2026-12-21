@@ -17,7 +17,7 @@ class AndroidV0532Tests(unittest.TestCase):
         self.assertGreaterEqual(code, 57)
         self.assertGreaterEqual(tuple(int(x) for x in version.split(".")), (0, 5, 32))
         self.assertIn(f"const APP_VERSION = '{version}';", js)
-        self.assertIn("const DESKTOP_VERSION = '2.8.1';", js)
+        self.assertRegex(js, r"const DESKTOP_VERSION = '\d+\.\d+\.\d+';")
 
         mono_path = ROOT / "android/app/src/main/res/drawable-xxxhdpi/ic_launcher_monochrome.png"
         self.assertTrue(mono_path.exists())

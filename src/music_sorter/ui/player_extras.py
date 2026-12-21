@@ -1,12 +1,14 @@
 """桌面端播放扩展：正在播放页、队列管理、桌面歌词与迷你播放器。"""
 from __future__ import annotations
 
+import math
+import random
 import time
 from bisect import bisect_right
 
 from PySide6.QtCore import QEvent, QPoint, QRect, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import (
-    QAction, QColor, QFontMetrics, QGuiApplication, QKeySequence, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap, QShortcut,
+    QAction, QColor, QFontMetrics, QGuiApplication, QKeySequence, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap, QRadialGradient, QShortcut,
 )
 from PySide6.QtWidgets import (
     QAbstractItemView, QFrame, QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QMenu,
@@ -248,6 +250,7 @@ class NowPlayingPage(QWidget):
     immersive_requested = Signal(bool)
     desktop_lyrics_requested = Signal()
     mini_mode_requested = Signal()
+    artist_requested = Signal(str, str)
 
     def __init__(self, controller, parent=None):
         super().__init__(parent)
@@ -271,6 +274,17 @@ class NowPlayingPage(QWidget):
         self._comment_dialog: CommentsDialog | None = None
         self._mode_menu: QMenu | None = None
         self._shortcuts: list[QShortcut] = []
+        self._ambient_rng = random.Random(20261222)
+        self._ambient_h1 = 210.0
+        self._ambient_h2 = 264.0
+        self._ambient_from = (210.0, 264.0)
+        self._ambient_to = (210.0, 264.0)
+        self._ambient_start = 0.0
+        self._ambient_next = 0.0
+        self._ambient_anim_seconds = 1.8
+        self._ambient_timer = QTimer(self)
+        self._ambient_timer.setInterval(40)
+        self._ambient_timer.timeout.connect(self._tick_ambient)
         self._build()
         self._connect()
         self._apply_initial_state()
@@ -289,6 +303,8 @@ class NowPlayingPage(QWidget):
         self.back_btn.clicked.connect(self.back_requested.emit)
         self.header_title = make_label("正在播放", "npHeaderTitle")
         self.quality_badge = make_label("标准", "npBadge")
+        self.platform_badge = make_label("", "npBadge")
+        self.platform_badge.hide()
         self.desktop_lyrics_btn = secondary_button("桌面歌词")
         self.desktop_lyrics_btn.setObjectName("npPillBtn")
         self.desktop_lyrics_btn.setCheckable(True)
@@ -305,6 +321,7 @@ class NowPlayingPage(QWidget):
         header.addWidget(self.back_btn)
         header.addWidget(self.header_title)
         header.addWidget(self.quality_badge)
+        header.addWidget(self.platform_badge)
         header.addStretch(1)
         header.addWidget(self.desktop_lyrics_btn)
         header.addWidget(self.mini_btn)
@@ -350,6 +367,9 @@ class NowPlayingPage(QWidget):
         self.artist_label = make_label("", "npTrackArtist")
         self.artist_label.setWordWrap(True)
         self.artist_label.setMinimumWidth(0)
+        self.artist_label.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.artist_label.setToolTip("查看当前平台的歌手主页")
+        self.artist_label.installEventFilter(self)
         layout.addWidget(self.artist_label)
         self.album_label = ElidedLabel("", mode=Qt.TextElideMode.ElideRight)
         self.album_label.setObjectName("npTrackAlbum")
@@ -573,6 +593,7 @@ class NowPlayingPage(QWidget):
         self._duration_ms = 0
         self._last_ms = 0
         self.title_label.setText("未在播放")
+        self.platform_badge.hide()
         self.artist_label.setText("在歌单管理中双击歌曲开始播放")
         self.album_label.set_full_text("")
         self.vip_badge.hide()
@@ -621,6 +642,26 @@ class NowPlayingPage(QWidget):
         grad.setColorAt(0.0, c0)
         grad.setColorAt(1.0, c1)
         p.fillRect(self.rect(), grad)
+        if self._meta is not None:
+            dark = theme.current_mode() == "dark"
+            t = time.monotonic()
+            phase = t * 0.045
+            w = max(1, self.width())
+            h = max(1, self.height())
+            orb_a = QColor.fromHslF((self._ambient_h1 % 360) / 360.0, 0.86,
+                                    0.36 if dark else 0.72, 0.34 if dark else 0.26)
+            orb_b = QColor.fromHslF((self._ambient_h2 % 360) / 360.0, 0.82,
+                                    0.40 if dark else 0.68, 0.30 if dark else 0.24)
+            g1 = QRadialGradient(w * (0.18 + 0.05 * math.sin(phase)), h * (0.10 + 0.04 * math.cos(phase * 0.8)),
+                                 max(w, h) * 0.62)
+            g1.setColorAt(0.0, orb_a)
+            g1.setColorAt(1.0, QColor(orb_a.red(), orb_a.green(), orb_a.blue(), 0))
+            p.fillRect(self.rect(), g1)
+            g2 = QRadialGradient(w * (0.86 + 0.06 * math.cos(phase * 0.7)), h * (0.88 + 0.05 * math.sin(phase * 0.9)),
+                                 max(w, h) * 0.58)
+            g2.setColorAt(0.0, orb_b)
+            g2.setColorAt(1.0, QColor(orb_b.red(), orb_b.green(), orb_b.blue(), 0))
+            p.fillRect(self.rect(), g2)
         p.end()
 
     # ---------- 控制器信号 ----------
@@ -630,6 +671,10 @@ class NowPlayingPage(QWidget):
             self._highlight_queue(-1)
             return
         self._meta = dict(meta)
+        self._seed_ambient_from_track(self._meta)
+        _plat = str(meta.get("platform") or (meta.get("row") or {}).get("_platform") or "")
+        self.platform_badge.setText("QQ 音乐" if _plat == "qq" else ("网易云音乐" if _plat == "netease" else ""))
+        self.platform_badge.setVisible(bool(_plat))
         self._rowing = True
         row = meta.get("row") or {}
         title = str(row.get("歌名") or "未知歌曲")
@@ -853,7 +898,9 @@ class NowPlayingPage(QWidget):
         for i, r in enumerate(self._queue_rows):
             title = str(r.get("歌名") or "未知歌曲")
             artist = str(r.get("歌手") or "")
-            text = f"{i + 1:02d}  {title}" + (f" — {artist}" if artist else "")
+            _p = str(r.get("_platform") or r.get("sourcePlatform") or self.controller._row_platform(r) or "")
+            _pname = "QQ" if _p == "qq" else ("网易云" if _p == "netease" else "")
+            text = f"{i + 1:02d}  {title}" + (f" — {artist}" if artist else "") + (f"  [{_pname}]" if _pname else "")
             item = QListWidgetItem(text)
             tip = [title]
             if artist:
@@ -972,13 +1019,87 @@ class NowPlayingPage(QWidget):
         self.desktop_lyrics_btn.setChecked(self._lyrics_overlay_on)
         self.desktop_lyrics_btn.setText("桌面歌词 · 开" if self._lyrics_overlay_on else "桌面歌词")
 
+    def eventFilter(self, obj, event) -> bool:  # noqa: N802
+        if obj is getattr(self, "artist_label", None):
+            if event.type() == QEvent.Type.MouseButtonRelease and event.button() == Qt.MouseButton.LeftButton:
+                self._request_artist_page()
+                return True
+        return super().eventFilter(obj, event)
+
+    def _request_artist_page(self) -> None:
+        if not self._meta:
+            return
+        row = self._meta.get("row") or {}
+        artist = str(row.get("歌手") or "").strip()
+        platform = str(self._meta.get("platform") or "").strip()
+        if not artist:
+            return
+        self.artist_requested.emit(platform, artist)
+
+    def _seed_ambient_from_track(self, meta: dict) -> None:
+        row = meta.get("row") or {}
+        text = f"{row.get('歌名', '')}|{row.get('歌手', '')}"
+        h = 2166136261
+        for ch in text:
+            h ^= ord(ch)
+            h = (h * 16777619) & 0xFFFFFFFF
+        h1 = float(h % 360)
+        h2 = float((h1 + 52 + (h % 47)) % 360)
+        self._ambient_h1, self._ambient_h2 = h1, h2
+        self._ambient_from = (h1, h2)
+        self._ambient_to = (h1, h2)
+        self._ambient_start = 0.0
+        self._ambient_next = time.monotonic() + self._ambient_rng.uniform(8.0, 12.0)
+
+    def _start_ambient(self) -> None:
+        if not self._ambient_timer.isActive():
+            self._ambient_timer.start()
+        if self._ambient_next <= 0:
+            self._ambient_next = time.monotonic() + self._ambient_rng.uniform(8.0, 12.0)
+
+    def _stop_ambient(self) -> None:
+        self._ambient_timer.stop()
+
+    def _tick_ambient(self) -> None:
+        if not self.isVisible():
+            return
+        now = time.monotonic()
+        if now >= self._ambient_next:
+            self._ambient_from = (self._ambient_h1, self._ambient_h2)
+            d1 = self._ambient_rng.uniform(-20.0, 20.0)
+            d2 = self._ambient_rng.uniform(-18.0, 18.0)
+            if abs(d1) < 6:
+                d1 = 6.0 if d1 >= 0 else -6.0
+            if abs(d2) < 5:
+                d2 = 5.0 if d2 >= 0 else -5.0
+            self._ambient_to = (self._ambient_from[0] + d1, self._ambient_from[1] + d2)
+            self._ambient_start = now
+            self._ambient_anim_seconds = self._ambient_rng.uniform(1.5, 2.5)
+            self._ambient_next = now + self._ambient_rng.uniform(8.0, 12.0)
+        if self._ambient_start > 0:
+            t = min(1.0, max(0.0, (now - self._ambient_start) / max(0.2, self._ambient_anim_seconds)))
+            eased = t * t * (3.0 - 2.0 * t)
+            self._ambient_h1 = self._ambient_from[0] + (self._ambient_to[0] - self._ambient_from[0]) * eased
+            self._ambient_h2 = self._ambient_from[1] + (self._ambient_to[1] - self._ambient_from[1]) * eased
+        self.update()
+
+    def showEvent(self, event) -> None:  # noqa: N802
+        super().showEvent(event)
+        self._start_ambient()
+
+    def hideEvent(self, event) -> None:  # noqa: N802
+        super().hideEvent(event)
+        self._stop_ambient()
+
     def on_show(self) -> None:
         self.setFocus()
         self.lyrics_view.set_position(self._last_ms)
         self._highlight_queue(self._queue_current, scroll=True)
+        self._start_ambient()
         QTimer.singleShot(0, self.update)
 
     def shutdown(self) -> None:
+        self._stop_ambient()
         if self._mode_menu is not None:
             try:
                 self._mode_menu.close()

@@ -38,7 +38,7 @@ class AndroidV0533IconSpacingTests(unittest.TestCase):
         self.assertGreaterEqual(code, 58)
         self.assertGreaterEqual(tuple(int(x) for x in version.split(".")), (0, 5, 33))
         self.assertIn(f"const APP_VERSION = '{version}';", js)
-        self.assertIn("const DESKTOP_VERSION = '2.8.1';", js)
+        self.assertRegex(js, r"const DESKTOP_VERSION = '\d+\.\d+\.\d+';")
         self.assertIn(f"MusicSorter-Android-v{version}.apk", (ROOT / "README.md").read_text(encoding="utf-8"))
         changelog = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
         self.assertIn("## Android 手机版 0.5.33", changelog)

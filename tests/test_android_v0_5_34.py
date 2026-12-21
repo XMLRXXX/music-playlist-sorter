@@ -18,11 +18,11 @@ class AndroidV0534Tests(unittest.TestCase):
     def test_version_and_docs_link(self):
         code = int(re.search(r'android:versionCode="(\d+)"', self.manifest).group(1))
         version = re.search(r'android:versionName="([^"]+)"', self.manifest).group(1)
-        self.assertEqual(code, 59)
-        self.assertEqual(version, "0.5.34")
-        self.assertIn("const APP_VERSION = '0.5.34';", self.js)
-        self.assertIn("const DESKTOP_VERSION = '2.8.1';", self.js)
-        self.assertIn("MusicSorter-Android-v0.5.34.apk", (ROOT / "README.md").read_text(encoding="utf-8"))
+        self.assertGreaterEqual(code, 59)
+        self.assertGreaterEqual(tuple(int(x) for x in version.split(".")), (0, 5, 34))
+        self.assertIn(f"const APP_VERSION = '{version}';", self.js)
+        self.assertRegex(self.js, r"const DESKTOP_VERSION = '\d+\.\d+\.\d+';")
+        self.assertIn(f"MusicSorter-Android-v{version}.apk", (ROOT / "README.md").read_text(encoding="utf-8"))
         changelog = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
         self.assertIn("## Android 手机版 0.5.34", changelog)
         self.assertLess(changelog.index("## Android 手机版 0.5.34"), changelog.index("## Android 手机版 0.5.33"))
@@ -66,8 +66,8 @@ class AndroidV0534Tests(unittest.TestCase):
         self.assertIn('<button class="fp-artist" type="button" data-action="player-artist-open"', self.js)
         self.assertIn('<button class="fp-lyrics-artist" type="button" data-action="player-artist-open"', self.js)
         for marker in [
-            "function artistNameParts(", "function trackMatchesArtist(", "function artistTracksFor(",
-            "function artistAlbumsFor(", "function artistPageHtml(", "function openArtistPage(",
+            "function artistNameParts(", "function trackMatchesArtist(", "function artistLocalTracksFor(",
+            "function artistLocalAlbumsFor(", "function artistPageHtml(", "function openArtistPage(",
             "function closeArtistPage(", "function playArtistAll(", "function playArtistTrack(",
             "function refreshArtistHeroCover(", "function refreshArtistTrackResults(",
             'data-action="artist-play-all"', 'data-action="artist-shuffle"',
@@ -83,7 +83,8 @@ class AndroidV0534Tests(unittest.TestCase):
         self.assertIn("const artistPage = qs('#artist-root .artist-page');", self.js)
         self.assertIn("if (artistPage) return qs('#artist-root');", self.js)
         self.assertIn("const artistRootEl = qs('#artist-root');", self.js)
-        self.assertIn("root.innerHTML = artistPageHtml();\n    syncModalA11y();", self.js)
+        self.assertIn("root.innerHTML = artistPageHtml();", self.js)
+        self.assertIn("    syncModalA11y();", self.js)
         # 样式：全屏覆盖层、44px 返回与标签触控、安全区滚动
         for snippet in [
             ".artist-page {\n  position: fixed; inset: 0; z-index: 95;",

@@ -2,8 +2,8 @@
 (function () {
   'use strict';
 
-  const APP_VERSION = '0.5.34';
-  const DESKTOP_VERSION = '2.8.1';
+  const APP_VERSION = '0.5.35';
+  const DESKTOP_VERSION = '2.9.0';
   const STORAGE_KEY = 'musicsorter_android_v1';
   const BACKUP_VERSION = 2;
   const SNAPSHOT_LIMIT = 3;
@@ -279,6 +279,9 @@
     ui.editTags = [];
     ui.editBig = '';
     stopPlayer(true);
+    if (artistView.open) closeArtistPage(true);
+    artistView.cache = Object.create(null);
+    artistView.nameMap = Object.create(null);
   }
   // 切换或首次绑定账号时，把本地数据按「平台 + 账号」归档，换号不串数据。
   function ensureAccountProfile(platform, uid) {
@@ -342,6 +345,9 @@
     ui.plMergeName = '';
     ui.preview = null;
     stopPlayer(true);
+    if (artistView.open) closeArtistPage(true);
+    artistView.cache = Object.create(null);
+    artistView.nameMap = Object.create(null);
     ui.sheet = null;
     ui.editKeys = null;
     ui.editTags = [];
@@ -2461,15 +2467,33 @@
     fadeTimer: 0, fadeToken: 0, fadeDone: null,
     pendingFadeIn: false, pendingPause: false
   };
-  const artistView = { open: false, name: '', tab: 'songs', query: '', album: '', tracks: [] };
+  const artistView = {
+    open: false, name: '', platform: '', platformName: '', account: '', artistId: '',
+    tab: 'songs', query: '', album: '', localAlbumName: '', albumId: '', albumTitle: '',
+    mode: 'local', loading: false, loadingMore: false, error: '', notice: '',
+    profile: null, profileLoaded: false, hotSongs: [], songs: [], albums: [],
+    albumTracks: [], albumLoading: false, albumError: '', localTracks: [],
+    songsLoaded: false, albumsLoaded: false, songsError: '', albumsError: '',
+    songTotal: 0, albumTotal: 0, hasMoreSongs: false, hasMoreAlbums: false,
+    songPage: 1, albumPage: 1, descOpen: false, loadSeq: 0, albumSeq: 0,
+    cache: Object.create(null), nameMap: Object.create(null)
+  };
   function currentPlayMode() {
     return normalizePlayMode(player.playMode || (state && state.playMode));
   }
   const trackMetaCache = {};
   let metaRequestSeq = 0;
   let paletteRequestSeq = 0;
+  function trackPlatform(track) {
+    const p = String(track && (track.sourcePlatform || track.platform) || '');
+    if (p === 'qq' || p === 'netease') return p;
+    return state.activePlatform === 'qq' ? 'qq' : 'netease';
+  }
+  function platformLabelOf(platform) {
+    return platform === 'qq' ? 'QQ 音乐' : '网易云音乐';
+  }
   function trackMetaKey(track) {
-    return (state.activePlatform === 'qq' ? 'qq' : 'netease') + ':' + String(track && (track.songId || track.mid || track.title) || '');
+    return trackPlatform(track) + ':' + String(track && (track.songId || track.mid || track.title) || '');
   }
   function songHash(track) {
     const s = String(track && track.title || '') + '|' + String(track && track.artist || '');
@@ -2480,6 +2504,11 @@
   function paletteVarsFrom(h1, h2) {
     return '--fp-h1:' + h1 + ';--fp-h2:' + h2 + ';';
   }
+  const livePalette = { key: '', h1: null, h2: null };
+  const paletteDrift = { timer: 0, raf: 0, seq: 0 };
+  function prefersReducedMotion() {
+    try { return !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches); } catch (e) { return false; }
+  }
   function songPaletteVars(track) {
     const cached = trackMetaCache[trackMetaKey(track)];
     if (cached && cached.palette) return paletteVarsFrom(cached.palette.h1, cached.palette.h2);
@@ -2488,11 +2517,91 @@
     const h2 = (h1 + 72 + (h % 53)) % 360;
     return paletteVarsFrom(h1, h2);
   }
+  function fullPlayerPaletteStyle(track) {
+    const key = trackMetaKey(track);
+    if (livePalette.key === key && livePalette.h1 != null && livePalette.h2 != null) {
+      return paletteVarsFrom(livePalette.h1.toFixed(1), livePalette.h2.toFixed(1));
+    }
+    return songPaletteVars(track);
+  }
+  function syncLivePaletteFromEl() {
+    const el = qs('#fp-full');
+    if (!el || !player.current) return;
+    const h1 = Number(el.style.getPropertyValue('--fp-h1'));
+    const h2 = Number(el.style.getPropertyValue('--fp-h2'));
+    if (isFinite(h1) && isFinite(h2)) {
+      livePalette.key = trackMetaKey(player.current);
+      livePalette.h1 = h1;
+      livePalette.h2 = h2;
+    }
+  }
+  function stopPaletteDrift() {
+    if (paletteDrift.timer) { clearTimeout(paletteDrift.timer); paletteDrift.timer = 0; }
+    if (paletteDrift.raf) { cancelAnimationFrame(paletteDrift.raf); paletteDrift.raf = 0; }
+    paletteDrift.seq++;
+  }
+  function schedulePaletteDrift(delay) {
+    if (paletteDrift.timer) { clearTimeout(paletteDrift.timer); paletteDrift.timer = 0; }
+    if (!player.fullOpen || document.hidden || prefersReducedMotion()) return;
+    const wait = delay == null ? (8000 + Math.random() * 4000) : delay;
+    paletteDrift.timer = setTimeout(function () {
+      paletteDrift.timer = 0;
+      stepPaletteDrift();
+    }, wait);
+  }
+  function ensurePaletteDrift() {
+    if (!player.fullOpen || document.hidden || prefersReducedMotion()) return;
+    if (paletteDrift.timer || paletteDrift.raf) return;
+    schedulePaletteDrift();
+  }
+  function stepPaletteDrift() {
+    if (!player.fullOpen || document.hidden || prefersReducedMotion()) return;
+    const el = qs('#fp-full');
+    if (!el || !player.current) return;
+    syncLivePaletteFromEl();
+    if (livePalette.h1 == null) return;
+    let d1 = Math.random() * 40 - 20;
+    let d2 = Math.random() * 36 - 18;
+    if (Math.abs(d1) < 6) d1 = d1 >= 0 ? 6 : -6;
+    if (Math.abs(d2) < 5) d2 = d2 >= 0 ? 5 : -5;
+    const from1 = livePalette.h1, from2 = livePalette.h2;
+    const to1 = from1 + d1, to2 = from2 + d2;
+    const dur = 1500 + Math.random() * 1000;
+    const started = performance.now();
+    const seq = ++paletteDrift.seq;
+    const frame = function (now) {
+      if (seq !== paletteDrift.seq || !player.fullOpen || document.hidden || prefersReducedMotion()) return;
+      const p = Math.min(1, Math.max(0, (now - started) / dur));
+      const e = p * p * (3 - 2 * p);
+      const h1 = from1 + (to1 - from1) * e;
+      const h2 = from2 + (to2 - from2) * e;
+      livePalette.h1 = h1;
+      livePalette.h2 = h2;
+      const curEl = qs('#fp-full');
+      if (curEl) {
+        curEl.style.setProperty('--fp-h1', h1.toFixed(1));
+        curEl.style.setProperty('--fp-h2', h2.toFixed(1));
+      }
+      if (p < 1) {
+        paletteDrift.raf = requestAnimationFrame(frame);
+      } else {
+        paletteDrift.raf = 0;
+        schedulePaletteDrift();
+      }
+    };
+    paletteDrift.raf = requestAnimationFrame(frame);
+  }
   function applyFullPlayerPalette(palette) {
     const el = qs('#fp-full');
     if (!el || !palette) return;
-    el.style.setProperty('--fp-h1', String(palette.h1));
-    el.style.setProperty('--fp-h2', String(palette.h2));
+    const h1 = Number(palette.h1), h2 = Number(palette.h2);
+    if (!isFinite(h1) || !isFinite(h2)) return;
+    livePalette.key = player.current ? trackMetaKey(player.current) : '';
+    livePalette.h1 = h1;
+    livePalette.h2 = h2;
+    el.style.setProperty('--fp-h1', String(h1));
+    el.style.setProperty('--fp-h2', String(h2));
+    schedulePaletteDrift();
   }
   function extractCoverPaletteJs(url, key, req) {
     if (!url) return;
@@ -2890,7 +2999,7 @@
     if (!bridge || typeof bridge.getTrackMeta !== 'function') { player.meta.loading = false; return; }
     const payload = {
       requestId: req,
-      platform: state.activePlatform === 'qq' ? 'qq' : 'netease',
+      platform: trackPlatform(track),
       songId: String(track.songId || ''),
       mid: String(track.mid || ''),
       songType: Number(track.songType || 0)
@@ -2903,6 +3012,8 @@
     try { res = typeof raw === 'string' ? JSON.parse(raw) : raw; } catch (e) {}
     if (!res || typeof res !== 'object') return;
     if (!player.current || String(res.requestId || '') !== String(player.metaRequestId)) return;
+    if (res.sourcePlatform && String(res.sourcePlatform) !== trackPlatform(player.current)) return;
+    if (res.platform && String(res.platform) !== trackPlatform(player.current)) return;
     const key = trackMetaKey(player.current);
     const cover = res.cover ? String(res.cover) : '';
     const lyric = res.lyric ? String(res.lyric) : '';
@@ -3117,7 +3228,13 @@
     return QUALITY_LABELS[qualityPref()];
   }
 
-  // ── 歌手信息页（v0.5.34）────────────────────────────────
+  // ── 歌手信息页（v0.5.35：在线资料 + 平台/账号隔离 + 本地降级）────────────
+  const ARTIST_SONG_PAGE_SIZE = 30;
+  const ARTIST_ALBUM_PAGE_SIZE = 30;
+  const ARTIST_CACHE_TTL = 10 * 60 * 1000;
+  let artistRequestSeq = 0;
+  const artistPending = Object.create(null);
+
   function artistNameParts(raw) {
     const s = String(raw || '').trim();
     if (!s || s === '未知歌手') return [];
@@ -3141,43 +3258,59 @@
     if (normalizeArtistKey(raw) === target) return true;
     return artistNameParts(raw).some(function (p) { return normalizeArtistKey(p) === target; });
   }
-  function artistTrackObject(src) {
+  function artistTrackObject(src, platform) {
     if (!src) return null;
-    const title = String(src.title || '').trim();
-    const songId = String(src.songId || '').trim();
-    if (!title && !songId) return null;
+    const pick = function () {
+      for (let i = 0; i < arguments.length; i++) {
+        const v = arguments[i];
+        if (v != null && String(v).trim() !== '') return String(v).trim();
+      }
+      return '';
+    };
+    const title = pick(src.title, src['歌名']);
+    const songId = pick(src.songId, src.song_id);
+    const mid = pick(src.mid);
+    if (!title && !songId && !mid) return null;
     return {
       songId: songId,
-      mid: String(src.mid || ''),
-      songType: Number(src.songType || 0),
+      mid: mid,
+      songType: Number(src.songType || src.song_type || 0),
       title: title || '未知歌曲',
-      artist: String(src.artist || '未知歌手'),
-      album: String(src.album || ''),
-      year: src.year != null ? String(src.year) : ''
+      artist: pick(src.artist, src['歌手']) || '未知歌手',
+      album: pick(src.album, src['专辑']),
+      albumId: pick(src.albumId, src['专辑id'], src.albumMid, src['专辑mid']),
+      year: pick(src.year, src['发行时间']),
+      vip: !!src.vip,
+      sourcePlatform: (platform === 'qq' || platform === 'netease') ? platform : trackPlatform(src)
     };
   }
-  function artistTracksFor(name) {
+  function artistLocalTracksFor(name, platform) {
     const key = normalizeArtistKey(primaryArtistName(name));
     const out = [];
     const seen = Object.create(null);
-    function add(src) {
-      const t = artistTrackObject(src);
+    function add(src, forcedPlatform) {
+      const p = forcedPlatform || trackPlatform(src);
+      if (p !== platform) return;
+      const t = artistTrackObject(src, platform);
       if (!t || !trackMatchesArtist(t, key)) return;
-      const dedupe = t.songId ? 'id:' + t.songId : 'k:' + t.title + '|' + t.artist;
+      const dedupe = (t.songId ? 'id:' + t.songId : (t.mid ? 'mid:' + t.mid : 'k:' + t.title + '|' + t.artist));
       if (seen[dedupe]) return;
       seen[dedupe] = true;
       out.push(t);
     }
-    add(player.current);
-    (player.queue || []).forEach(add);
-    if (ui.playlistDetail && ui.playlistDetail.tracks) ui.playlistDetail.tracks.forEach(add);
-    (state.likes || []).forEach(function (row) { add(likesRowTrack(row)); });
-    (state.playlists || []).forEach(function (pl) {
-      (pl && pl.detailTracks || []).forEach(add);
-    });
+    if (player.current) add(player.current);
+    (player.queue || []).forEach(function (t) { add(t, t && t.sourcePlatform ? String(t.sourcePlatform) : undefined); });
+    if (state.activePlatform === platform) {
+      if (ui.playlistDetail && ui.playlistDetail.tracks) ui.playlistDetail.tracks.forEach(function (t) { add(t, platform); });
+      (state.likes || []).forEach(function (row) { add(likesRowTrack(row), platform); });
+      (state.playlists || []).forEach(function (pl) {
+        (pl && pl.detailTracks || []).forEach(function (t) { add(t, platform); });
+      });
+    }
     return out;
   }
-  function artistGenreTags(name) {
+  function artistGenreTags(name, platform) {
+    if (platform !== state.activePlatform) return [];
     const freq = Object.create(null);
     (state.likes || []).forEach(function (row) {
       if (!trackMatchesArtist(row, name)) return;
@@ -3189,7 +3322,7 @@
     });
     return Object.keys(freq).sort(function (a, b) { return freq[b] - freq[a] || a.localeCompare(b); }).slice(0, 3);
   }
-  function artistAlbumsFor(tracks) {
+  function artistLocalAlbumsFor(tracks) {
     const map = Object.create(null);
     const out = [];
     (tracks || []).forEach(function (t) {
@@ -3204,134 +3337,314 @@
     return out;
   }
   function artistCoverUrl() {
+    if (artistView.mode === 'online' && artistView.profile && artistView.profile.avatar) {
+      return String(artistView.profile.avatar);
+    }
     const cur = player.current;
-    if (!cur || !trackMatchesArtist(cur, artistView.name)) return '';
+    if (!cur || trackPlatform(cur) !== artistView.platform || !trackMatchesArtist(cur, artistView.name)) return '';
     const meta = trackMetaFor(cur);
     if (meta && meta.cover && player.coverFailedKey !== trackMetaKey(cur)) return String(meta.cover);
     return '';
   }
-  function artistPlayableTracks() {
-    const out = [];
-    const seen = Object.create(null);
-    (artistView.tracks || []).forEach(function (t) {
-      const sid = String(t && t.songId || '');
-      if (!/^\d+$/.test(sid) || seen[sid]) return;
-      seen[sid] = true;
-      out.push(clone(t));
-    });
-    return out;
+  function artistIsOnline() {
+    return artistView.mode === 'online';
   }
-  function artistPlaylistId() {
-    return 'artist:' + artistView.name;
+  function artistTrackPlayable(t, platform) {
+    const p = platform || artistView.platform;
+    const sid = String(t && t.songId || '').trim();
+    if (/^\d+$/.test(sid)) return true;
+    if (p === 'qq' && String(t && t.mid || '').trim()) return true;
+    return false;
   }
-  function isArtistTrackActive(t) {
-    return !!(t && player.current && /^\d+$/.test(String(t.songId || '')) && String(player.current.songId || '') === String(t.songId));
+  function artistVisibleRows() {
+    if (artistView.albumId || artistView.localAlbumName) {
+      return artistView.albumTracks || [];
+    }
+    if (artistIsOnline()) {
+      if (artistView.tab === 'all') return artistView.songs || [];
+      if (artistView.tab === 'albums') return [];
+      return artistView.hotSongs || [];
+    }
+    if (artistView.tab === 'albums') return [];
+    return artistView.localTracks || [];
   }
   function artistFilteredTracks() {
     const q = String(artistView.query || '').trim().toLowerCase();
-    return (artistView.tracks || []).filter(function (t) {
-      const album = String(t.album || '').trim() || '未知专辑';
-      if (artistView.album && album !== artistView.album) return false;
+    if (artistView.localAlbumName) {
+      return (artistView.albumTracks || []).filter(function (t) {
+        return !q || [t.title, t.album, t.year].join(' ').toLowerCase().indexOf(q) >= 0;
+      });
+    }
+    if (artistView.albumId) {
+      return (artistView.albumTracks || []).filter(function (t) {
+        return !q || [t.title, t.album, t.year].join(' ').toLowerCase().indexOf(q) >= 0;
+      });
+    }
+    return artistVisibleRows().filter(function (t) {
       if (!q) return true;
       return [t.title, t.album, t.year].join(' ').toLowerCase().indexOf(q) >= 0;
     });
   }
-  function artistSongsResultsHtml() {
-    const rows = artistFilteredTracks();
-    if (!rows.length) {
-      const filtered = !!(String(artistView.query || '').trim() || artistView.album);
-      return '<div class="artist-empty"><div class="artist-empty-icon">' + icon(filtered ? 'search' : 'note') + '</div>' +
-        '<div class="artist-empty-title">' + (filtered ? '没有匹配的歌曲' : '还没有这位歌手的本地歌曲') + '</div>' +
-        '<div class="artist-empty-sub">' + (filtered ? '换个关键词，或清除当前筛选。' : '在喜欢或歌单里收录这位歌手的歌曲后，会显示在这里。') + '</div>' +
-        (filtered ? '<button class="btn btn-secondary btn-sm" type="button" data-action="artist-reset-filters">清除筛选</button>' : '') +
-      '</div>';
-    }
-    const html = rows.map(function (t) {
-      const idx = artistView.tracks.indexOf(t);
+  function artistPlayableRows(rows) {
+    const out = [];
+    const seen = Object.create(null);
+    (rows || artistFilteredTracks()).forEach(function (t) {
+      if (!artistTrackPlayable(t, artistView.platform)) return;
+      const k = String(t.songId || '') + '|' + String(t.mid || '');
+      if (seen[k]) return;
+      seen[k] = true;
+      out.push(artistTrackObject(t, artistView.platform));
+    });
+    return out;
+  }
+  function artistPlaylistId() {
+    return 'artist:' + (artistView.platform || 'netease') + ':' + (artistView.artistId || normalizeArtistKey(artistView.name));
+  }
+  function isArtistTrackActive(t) {
+    if (!t || !player.current) return false;
+    if (trackPlatform(t) !== trackPlatform(player.current)) return false;
+    const sid = String(t.songId || ''), curSid = String(player.current.songId || '');
+    if (sid && curSid && sid === curSid) return true;
+    const mid = String(t.mid || '');
+    return !!(mid && String(player.current.mid || '') === mid);
+  }
+  function artistTrackSub(t) {
+    const parts = [];
+    if (String(t.album || '').trim()) parts.push(String(t.album).trim());
+    if (t.year) parts.push(String(t.year));
+    if (artistIsOnline() && t.vip) parts.push('VIP');
+    return parts.join(' · ');
+  }
+  function artistTrackListHtml(rows) {
+    if (!rows.length) return '';
+    const html = rows.map(function (t, idx) {
       const active = isArtistTrackActive(t);
-      const canPlay = /^\d+$/.test(String(t.songId || ''));
-      const sub = [String(t.album || '').trim() || '未知专辑', t.year || ''].filter(Boolean).join(' · ');
-      return '<button class="artist-track' + (active ? ' current' : '') + '" type="button" data-action="artist-track-play" data-index="' + idx + '" aria-label="' + (active ? '暂停或继续 ' : '播放 ') + attr(t.title || '未知歌曲') + '">' +
+      const canPlay = artistTrackPlayable(t, artistView.platform);
+      const badges = [];
+      if (active) badges.push('<span class="artist-track-badge">当前歌曲</span>');
+      else if (t.vip && artistIsOnline()) badges.push('<span class="artist-track-badge vip">VIP</span>');
+      if (!canPlay) badges.push('<span class="artist-track-badge muted">不可播放</span>');
+      if (!active && canPlay) badges.push('<span class="artist-track-go">' + icon('play') + '</span>');
+      return '<button class="artist-track' + (active ? ' current' : '') + (!canPlay ? ' unplayable' : '') + '" type="button" data-action="artist-track-play" data-index="' + idx + '" aria-label="' + (active ? '暂停或继续 ' : '播放 ') + attr(t.title || '未知歌曲') + '">' +
         songCoverHtml(t, 'artist-track-cover', idx) +
-        '<span class="artist-track-main"><span class="artist-track-title">' + esc(t.title || '未知歌曲') + '</span><span class="artist-track-sub">' + esc(sub) + '</span></span>' +
-        (active ? '<span class="artist-track-badge">当前歌曲</span>' : (canPlay ? '<span class="artist-track-go">' + icon('play') + '</span>' : '<span class="artist-track-badge muted">无歌曲 ID</span>')) +
+        '<span class="artist-track-main"><span class="artist-track-title">' + esc(t.title || '未知歌曲') + '</span><span class="artist-track-sub">' + esc(artistTrackSub(t) || t.artist || '') + '</span></span>' +
+        badges.join('') +
       '</button>';
     }).join('');
     return '<div class="artist-track-list">' + html + '</div>';
   }
+  function artistEmptyHtml(iconName, title, sub, actionHtml) {
+    return '<div class="artist-empty"><div class="artist-empty-icon">' + icon(iconName) + '</div>' +
+      '<div class="artist-empty-title">' + esc(title) + '</div>' +
+      (sub ? '<div class="artist-empty-sub">' + esc(sub) + '</div>' : '') +
+      (actionHtml || '') + '</div>';
+  }
+  function artistSongsResultsHtml() {
+    if (artistView.albumId || artistView.localAlbumName) {
+      if (artistView.albumLoading) return artistEmptyHtml('note', '正在加载专辑曲目…', '正在读取' + artistView.platformName + '的专辑歌曲');
+      if (artistView.albumError) {
+        return artistEmptyHtml('note', '专辑曲目加载失败', artistView.albumError,
+          '<button class="btn btn-secondary btn-sm" type="button" data-action="artist-album-back">返回专辑列表</button>');
+      }
+    } else if (artistView.tab === 'all' && artistView.songsError) {
+      return artistEmptyHtml('note', '全部歌曲加载失败', artistView.songsError,
+        '<button class="btn btn-secondary btn-sm" type="button" data-action="artist-retry">重试</button>');
+    }
+    const rows = artistFilteredTracks();
+    if (!rows.length) {
+      const filtered = !!String(artistView.query || '').trim();
+      if (filtered) {
+        return artistEmptyHtml('search', '没有匹配的歌曲', '换个关键词，或清除当前搜索。',
+          '<button class="btn btn-secondary btn-sm" type="button" data-action="artist-clear-search">清除搜索</button>');
+      }
+      if (artistIsOnline() && artistView.tab === 'hot' && !artistView.profileLoaded) {
+        return artistEmptyHtml('note', '正在加载热门歌曲…', '稍候会显示' + artistView.platformName + '的歌手热门歌曲');
+      }
+      if (artistIsOnline() && artistView.tab === 'all' && !artistView.songsLoaded) {
+        return artistEmptyHtml('note', '正在加载全部歌曲…', '正在读取' + artistView.platformName + '的歌手歌曲');
+      }
+      return artistEmptyHtml('note', artistIsOnline() ? '这个平台暂时没有返回歌曲' : '还没有这位歌手的本地歌曲',
+        artistIsOnline() ? '不会用其他平台的资料补齐。' : '在喜欢或歌单里收录这位歌手的歌曲后，会显示在这里。');
+    }
+    const list = artistTrackListHtml(rows);
+    const showMore = artistIsOnline() && artistView.tab === 'all' && !artistView.albumId && artistView.hasMoreSongs;
+    return list + (showMore ? '<button class="artist-more-btn" type="button" data-action="artist-load-more"' + (artistView.loadingMore ? ' disabled' : '') + '>' + (artistView.loadingMore ? '正在加载…' : '加载更多歌曲') + '</button>' : '');
+  }
+  function artistAlbumCoverHtml(a, idx) {
+    const cover = String(a && (a.cover || a.avatar) || '');
+    const base = songCoverHtml({ title: String(a && a.name || '专辑') }, 'artist-album-cover', idx);
+    if (!cover) return base;
+    return base.replace('</span>', '<img class="cover-img" src="' + attr(cover) + '" alt="" draggable="false" onerror="this.remove()"></span>');
+  }
   function artistAlbumsHtml() {
-    const albums = artistAlbumsFor(artistView.tracks);
-    if (!albums.length) return artistSongsResultsHtml();
-    return '<div class="artist-album-grid">' + albums.map(function (a, idx) {
-      return '<button class="artist-album-card" type="button" data-action="artist-album-open" data-album="' + attr(a.name) + '" aria-label="查看专辑：' + attr(a.name) + '">' +
-        songCoverHtml(a.track, 'artist-album-cover', idx) +
-        '<span class="artist-album-name">' + esc(a.name) + '</span>' +
-        '<span class="artist-album-sub">' + a.count + ' 首' + (a.year ? ' · ' + esc(a.year) : '') + '</span>' +
+    if (!artistIsOnline()) {
+      const albums = artistLocalAlbumsFor(artistView.localTracks || []);
+      if (!albums.length) return artistSongsResultsHtml();
+      return '<div class="artist-album-grid">' + albums.map(function (a, idx) {
+        return '<button class="artist-album-card" type="button" data-action="artist-album-open" data-album="' + attr(a.name) + '" aria-label="查看专辑：' + attr(a.name) + '">' +
+          songCoverHtml(a.track, 'artist-album-cover', idx) +
+          '<span class="artist-album-name">' + esc(a.name) + '</span>' +
+          '<span class="artist-album-sub">' + a.count + ' 首' + (a.year ? ' · ' + esc(a.year) : '') + '</span>' +
+        '</button>';
+      }).join('') + '</div>';
+    }
+    if (artistView.albumsError) {
+      return artistEmptyHtml('note', '专辑列表加载失败', artistView.albumsError,
+        '<button class="btn btn-secondary btn-sm" type="button" data-action="artist-retry">重试</button>');
+    }
+    const albums = artistView.albums || [];
+    if (!albums.length) {
+      if (!artistView.albumsLoaded) return artistEmptyHtml('note', '正在加载专辑…', '正在读取' + artistView.platformName + '的歌手专辑');
+      return artistEmptyHtml('note', '暂无专辑', '当前平台没有返回这位歌手的专辑。');
+    }
+    const html = '<div class="artist-album-grid">' + albums.map(function (a, idx) {
+      const sub = [a.year || '', a.trackCount ? a.trackCount + ' 首' : ''].filter(Boolean).join(' · ');
+      return '<button class="artist-album-card" type="button" data-action="artist-album-open" data-album-id="' + attr(a.platformAlbumId || '') + '" data-album-name="' + attr(a.name || '专辑') + '" aria-label="查看专辑：' + attr(a.name || '未知专辑') + '">' +
+        artistAlbumCoverHtml(a, idx) +
+        '<span class="artist-album-name">' + esc(a.name || '未知专辑') + '</span>' +
+        '<span class="artist-album-sub">' + esc(sub || '专辑') + '</span>' +
       '</button>';
     }).join('') + '</div>';
+    return html + (artistView.hasMoreAlbums ? '<button class="artist-more-btn" type="button" data-action="artist-load-more"' + (artistView.loadingMore ? ' disabled' : '') + '>' + (artistView.loadingMore ? '正在加载…' : '加载更多专辑') + '</button>' : '');
+  }
+  function artistAlbumViewHtml() {
+    const title = artistView.albumTitle || artistView.localAlbumName || '专辑';
+    const head = '<div class="artist-album-head"><button class="artist-album-back" type="button" data-action="artist-album-back">' + icon('chevron-left') + '<span>返回</span></button>' +
+      '<div class="artist-album-head-main"><div class="artist-album-head-title">' + esc(title) + '</div>' +
+      '<div class="artist-album-head-sub">' + esc(artistView.platformName) + ' · 专辑曲目</div></div></div>';
+    return head + '<div id="artist-tab-results">' + artistSongsResultsHtml() + '</div>';
   }
   function artistTabBodyHtml() {
-    if (!artistView.tracks.length) {
-      return '<div class="artist-empty"><div class="artist-empty-icon">' + icon('note') + '</div>' +
-        '<div class="artist-empty-title">还没有这位歌手的本地歌曲</div>' +
-        '<div class="artist-empty-sub">当前播放队列与本机曲库里暂时没有匹配歌曲。</div></div>';
-    }
+    if (artistView.albumId || artistView.localAlbumName) return artistAlbumViewHtml();
     if (artistView.tab === 'albums') return artistAlbumsHtml();
-    const albumFilter = artistView.album ? '<div class="artist-album-filter"><span>' + icon('note') + '专辑：' + esc(artistView.album) + '</span><button type="button" data-action="artist-clear-album" aria-label="清除专辑筛选">' + icon('x') + '</button></div>' : '';
-    return '<div class="artist-search"><div class="search-box">' + icon('search') +
-        '<input id="artist-search-input" type="text" inputmode="search" enterkeyhint="search" placeholder="搜索这位歌手的本地歌曲" value="' + attr(artistView.query) + '" autocomplete="off" autocapitalize="off" spellcheck="false">' +
+    const rows = artistFilteredTracks();
+    const hasQuery = !!String(artistView.query || '').trim();
+    const searchBar = (rows.length || hasQuery || artistView.tab === 'all') ? '<div class="artist-search"><div class="search-box">' + icon('search') +
+        '<input id="artist-search-input" type="text" inputmode="search" enterkeyhint="search" placeholder="在' + attr(artistView.platformName) + '的歌曲中筛选" value="' + attr(artistView.query) + '" autocomplete="off" autocapitalize="off" spellcheck="false">' +
         '<button class="search-clear ' + (artistView.query ? '' : 'hidden') + '" id="artist-search-clear" type="button" data-action="artist-clear-search" aria-label="清空搜索">' + icon('x') + '</button>' +
-      '</div></div>' + albumFilter + '<div id="artist-tab-results">' + artistSongsResultsHtml() + '</div>';
+      '</div></div>' : '';
+    return searchBar + '<div id="artist-tab-results">' + artistSongsResultsHtml() + '</div>';
+  }
+  function artistStatsHtml() {
+    if (artistIsOnline()) {
+      const p = artistView.profile || {};
+      const parts = [];
+      if (p.songCount) parts.push('<span><b>' + esc(String(p.songCount)) + '</b> 首歌曲</span>');
+      if (p.albumCount) parts.push('<span><b>' + esc(String(p.albumCount)) + '</b> 张专辑</span>');
+      if (p.fans != null && p.fans !== '') {
+        const n = Number(p.fans);
+        const label = isFinite(n) && n >= 10000 ? (n / 10000).toFixed(1).replace(/\.0$/, '') + ' 万粉丝' : (isFinite(n) ? n + ' 粉丝' : String(p.fans));
+        parts.push('<span><b>' + esc(label) + '</b></span>');
+      }
+      if (p.area) parts.push('<span>' + esc(String(p.area)) + '</span>');
+      return parts.length ? parts.join('<span class="artist-stat-dot">·</span>') : '<span>当前平台未提供更多资料</span>';
+    }
+    const tracks = artistView.localTracks || [];
+    const albums = artistLocalAlbumsFor(tracks);
+    return '<span><b>' + tracks.length + '</b> 首歌曲</span><span class="artist-stat-dot">·</span><span><b>' + albums.length + '</b> 张专辑</span><span class="artist-stat-dot">·</span><span>本地曲库</span>';
+  }
+  function artistHeroTagsHtml() {
+    if (artistIsOnline()) {
+      const p = artistView.profile || {};
+      const tags = [];
+      if (p.foreignName) tags.push(p.foreignName);
+      (p.aliases || []).forEach(function (x) { if (x && tags.length < 4 && tags.indexOf(String(x)) < 0) tags.push(String(x)); });
+      (p.tags || []).forEach(function (x) { if (x && tags.length < 5 && tags.indexOf(String(x)) < 0) tags.push(String(x)); });
+      return tags.length ? '<div class="artist-tags">' + tags.map(function (t) { return '<span class="artist-tag">' + esc(t) + '</span>'; }).join('') + '</div>' : '';
+    }
+    const tags = artistGenreTags(artistView.name, artistView.platform);
+    return tags.length ? '<div class="artist-tags">' + tags.map(function (t) { return '<span class="artist-tag">' + esc(t) + '</span>'; }).join('') + '</div>' : '';
+  }
+  function artistDescHtml() {
+    if (!artistIsOnline()) return '';
+    const p = artistView.profile || {};
+    const desc = String(p.description || p.briefDesc || '').trim();
+    if (!desc) return '';
+    const long = desc.length > 110;
+    const shown = (artistView.descOpen || !long) ? desc : desc.slice(0, 110).replace(/\s+$/, '') + '…';
+    return '<div class="artist-bio"><div class="artist-bio-text">' + esc(shown) + '</div>' +
+      (long ? '<button class="artist-bio-toggle" type="button" data-action="artist-desc-toggle">' + (artistView.descOpen ? '收起简介' : '展开简介') + '</button>' : '') + '</div>';
   }
   function artistPageHtml() {
     const name = artistView.name || '未知歌手';
-    const tracks = artistView.tracks || [];
-    const albums = artistAlbumsFor(tracks);
-    const tags = artistGenreTags(name);
+    const platformName = artistView.platformName || platformLabelOf(artistView.platform);
+    const online = artistIsOnline();
+    const profile = artistView.profile || {};
     const cover = artistCoverUrl();
-    const playable = artistPlayableTracks().length;
     const initial = Array.from(name)[0] || '♪';
-    const h = songHash({ title: name, artist: 'artist' });
+    const h = songHash({ title: name, artist: platformName });
     const h1 = h % 360;
     const h2 = (h1 + 44 + (h % 37)) % 360;
-    const tab = artistView.tab === 'albums' ? 'albums' : 'songs';
-    const tabBtn = function (key, label, count) {
-      const on = tab === key;
-      return '<button class="artist-tab' + (on ? ' active' : '') + '" type="button" role="tab" aria-selected="' + (on ? 'true' : 'false') + '" data-action="artist-tab" data-tab="' + key + '"><span>' + label + '</span><span class="artist-tab-count">' + count + '</span></button>';
+    const tab = artistView.tab || 'songs';
+    const onlineTabs = [
+      ['hot', '热门', (artistView.hotSongs || []).length],
+      ['all', '全部', artistView.songTotal || (artistView.songs || []).length],
+      ['albums', '专辑', artistView.albumTotal || (artistView.albums || []).length]
+    ];
+    const localAlbums = artistLocalAlbumsFor(artistView.localTracks || []);
+    const tabs = online ? onlineTabs : [['songs', '本地歌曲', (artistView.localTracks || []).length], ['albums', '本地专辑', localAlbums.length]];
+    const tabBtn = function (t) {
+      const on = tab === t[0];
+      return '<button class="artist-tab' + (on ? ' active' : '') + '" type="button" role="tab" aria-selected="' + (on ? 'true' : 'false') + '" data-action="artist-tab" data-tab="' + t[0] + '"><span>' + esc(t[1]) + '</span><span class="artist-tab-count">' + esc(String(t[2])) + '</span></button>';
     };
+    const subtitle = online ? (platformName + ' · 在线歌手资料') : '本地曲库 · 未加载在线资料';
+    const playable = artistPlayableRows().length;
+    const heroImg = cover ? '<img class="artist-hero-img" src="' + attr(cover) + '" alt="" draggable="false" onerror="this.remove()">' : '<span class="artist-hero-letter" aria-hidden="true">' + esc(initial) + '</span>';
+    let bodyHtml = '';
+    if (artistView.loading && !artistView.profileLoaded) {
+      bodyHtml = artistEmptyHtml('note', '正在加载' + platformName + '歌手资料…', '只读取当前登录平台与当前账号的资料，不跨平台补齐。');
+    } else if (artistView.error && !artistView.profileLoaded) {
+      bodyHtml = artistEmptyHtml('note', '无法加载在线歌手主页', artistView.error,
+        '<button class="btn btn-secondary btn-sm" type="button" data-action="artist-retry">重试</button>' +
+        '<button class="btn btn-ghost btn-sm" type="button" data-action="artist-open-local">查看本地歌曲</button>');
+    } else if (artistView.notice && !artistView.profileLoaded && !online) {
+      bodyHtml = (artistView.localTracks || []).length ? artistTabBodyHtml() : artistEmptyHtml('note', '没有本地歌曲', '当前账号的本地曲库里暂时没有匹配这位歌手的歌曲。');
+    } else if (artistView.tab === 'albums' && !artistView.albumId) {
+      bodyHtml = artistAlbumsHtml();
+    } else {
+      bodyHtml = artistTabBodyHtml();
+    }
     return '<div class="artist-page" id="artist-page" role="dialog" aria-modal="true" aria-label="歌手：' + attr(name) + '" style="--ap-h1:' + h1 + ';--ap-h2:' + h2 + '">' +
       '<div class="artist-hero">' +
-        (cover ? '<img class="artist-hero-img" src="' + attr(cover) + '" alt="" draggable="false" onerror="this.remove()">' : '<span class="artist-hero-letter" aria-hidden="true">' + esc(initial) + '</span>') +
+        heroImg +
         '<div class="artist-hero-scrim" aria-hidden="true"></div>' +
         '<div class="artist-topbar">' +
           '<button class="artist-icon-btn" type="button" data-action="artist-close" aria-label="返回播放页">' + icon('chevron-left') + '</button>' +
-          '<span class="artist-topbar-label">歌手</span>' +
+          '<span class="artist-topbar-label">' + esc(platformName) + ' · 歌手</span>' +
           '<span class="artist-topbar-spacer" aria-hidden="true"></span>' +
         '</div>' +
         '<div class="artist-hero-main">' +
-          '<div class="artist-role">本地歌手资料</div>' +
+          '<div class="artist-role"><span class="artist-platform-dot ' + attr(artistView.platform) + '"></span>' + esc(subtitle) + '</div>' +
           '<h1 class="artist-name">' + esc(name) + '</h1>' +
-          '<div class="artist-stats"><span><b>' + tracks.length + '</b> 首歌曲</span><span class="artist-stat-dot">·</span><span><b>' + albums.length + '</b> 张专辑</span></div>' +
-          (tags.length ? '<div class="artist-tags">' + tags.map(function (t) { return '<span class="artist-tag">' + esc(t) + '</span>'; }).join('') + '</div>' : '') +
+          '<div class="artist-stats">' + artistStatsHtml() + '</div>' +
+          artistHeroTagsHtml() +
         '</div>' +
       '</div>' +
       '<div class="artist-body">' +
+        (artistView.notice ? '<div class="artist-notice">' + esc(artistView.notice) + '</div>' : '') +
+        artistDescHtml() +
         '<div class="artist-actions">' +
-          '<button class="artist-play-btn" type="button" data-action="artist-play-all"' + (playable ? '' : ' disabled') + '>' + icon('play') + '<span>播放全部</span></button>' +
-          '<button class="artist-shuffle-btn" type="button" data-action="artist-shuffle"' + (playable ? '' : ' disabled') + '>' + icon('shuffle') + '<span>随机播放</span></button>' +
+          '<button class="artist-play-btn" type="button" data-action="artist-play-all"' + (playable && !artistView.loading ? '' : ' disabled') + '>' + icon('play') + '<span>播放全部</span></button>' +
+          '<button class="artist-shuffle-btn" type="button" data-action="artist-shuffle"' + (playable && !artistView.loading ? '' : ' disabled') + '>' + icon('shuffle') + '<span>随机播放</span></button>' +
         '</div>' +
         '<div class="artist-tabs" role="tablist" aria-label="歌手内容">' +
-          tabBtn('songs', '歌曲', tracks.length) + tabBtn('albums', '专辑', albums.length) +
+          tabs.map(tabBtn).join('') +
         '</div>' +
-        '<div class="artist-content" id="artist-content">' + artistTabBodyHtml() + '</div>' +
+        '<div class="artist-content" id="artist-content">' + bodyHtml + '</div>' +
       '</div>' +
     '</div>';
   }
-  function renderArtistPage() {
+  function renderArtistPage(keepScroll) {
     const root = qs('#artist-root');
     if (!root) return;
     if (!artistView.open) { root.innerHTML = ''; syncModalA11y(); return; }
+    const oldContent = qs('#artist-content');
+    const scrollTop = keepScroll && oldContent ? oldContent.scrollTop : 0;
     root.innerHTML = artistPageHtml();
+    if (keepScroll) {
+      const content = qs('#artist-content');
+      if (content) content.scrollTop = scrollTop;
+    }
     syncModalA11y();
   }
   function refreshArtistHeroCover() {
@@ -3345,6 +3658,8 @@
       if (img.getAttribute('src') !== cover) img.setAttribute('src', cover);
       return;
     }
+    const letter = hero.querySelector('.artist-hero-letter');
+    if (letter) letter.remove();
     const next = document.createElement('img');
     next.className = 'artist-hero-img';
     next.src = cover;
@@ -3354,42 +3669,399 @@
     hero.insertBefore(next, hero.firstChild);
   }
   function refreshArtistTrackResults() {
-    if (!artistView.open || artistView.tab !== 'songs') return;
-    const box = qs('#artist-tab-results');
+    if (!artistView.open) return;
+    const box = qs('#artist-tab-results') || qs('#artist-content');
     if (!box) return;
-    const content = qs('#artist-content');
-    const top = content ? content.scrollTop : 0;
     box.innerHTML = artistSongsResultsHtml();
-    if (content) content.scrollTop = top;
   }
-  function openArtistPage(rawName) {
-    const fallback = player.current && player.current.artist;
+  function artistContextValid(platform, account) {
+    if (!artistView.open) return false;
+    if (artistView.platform !== platform) return false;
+    if (artistView.account !== account) return false;
+    if (!platformMetaFor(platform).loggedIn) return false;
+    return accountIdOf(platform) === account;
+  }
+  function artistPlatformName(p) {
+    return platformLabelOf(p);
+  }
+  function artistCacheKey(platform, account, artistId) {
+    return platform + '|' + account + '|' + artistId;
+  }
+  function artistNameKey(platform, account, name) {
+    return platform + '|' + account + '|' + normalizeArtistKey(name);
+  }
+  function artistSaveCache(platform, account, artistId) {
+    if (!artistView.online || !artistView.profileLoaded) return;
+    const key = artistCacheKey(platform, account, artistId);
+    artistView.cache[key] = {
+      at: Date.now(),
+      data: {
+        profile: artistView.profile ? Object.assign({}, artistView.profile) : null,
+        hotSongs: (artistView.hotSongs || []).slice(0, 60),
+        songs: (artistView.songs || []).slice(0, 120),
+        albums: (artistView.albums || []).slice(0, 90),
+        songTotal: artistView.songTotal || 0,
+        albumTotal: artistView.albumTotal || 0,
+        hasMoreSongs: !!artistView.hasMoreSongs,
+        hasMoreAlbums: !!artistView.hasMoreAlbums,
+        songsLoaded: !!artistView.songsLoaded,
+        albumsLoaded: !!artistView.albumsLoaded,
+        songPage: artistView.songPage || 1,
+        albumPage: artistView.albumPage || 1
+      }
+    };
+    const keys = Object.keys(artistView.cache);
+    if (keys.length > 24) {
+      keys.sort(function (a, b) { return (artistView.cache[a].at || 0) - (artistView.cache[b].at || 0); });
+      for (let i = 0; i < keys.length - 20; i++) delete artistView.cache[keys[i]];
+    }
+  }
+  function artistApplyData(data, platform, account, artistId) {
+    artistView.mode = 'online';
+    artistView.artistId = String(artistId || '');
+    artistView.profile = data.profile || null;
+    artistView.profileLoaded = !!data.profile;
+    const p = artistView.profile || {};
+    artistView.hotSongs = (data.hotSongs || []).map(function (t) { return artistTrackObject(t, platform); }).filter(Boolean);
+    artistView.songs = (data.songs || []).map(function (t) { return artistTrackObject(t, platform); }).filter(Boolean);
+    artistView.albums = (data.albums || []).filter(function (a) { return a && a.sourcePlatform === platform; }).map(function (a) { return Object.assign({}, a, { sourcePlatform: platform }); });
+    artistView.songTotal = Number(data.songTotal || p.songCount || artistView.hotSongs.length || 0);
+    artistView.albumTotal = Number(data.albumTotal || p.albumCount || artistView.albums.length || 0);
+    artistView.hasMoreSongs = !!data.hasMoreSongs;
+    artistView.hasMoreAlbums = !!data.hasMoreAlbums;
+    artistView.songsLoaded = !!data.songsLoaded;
+    artistView.albumsLoaded = !!data.albumsLoaded;
+    artistView.songPage = Number(data.songPage || 1);
+    artistView.albumPage = Number(data.albumPage || 1);
+    artistView.loading = false;
+    artistView.error = '';
+    artistView.songsError = '';
+    artistView.albumsError = '';
+    artistView.notice = '';
+    artistView.localAlbumName = '';
+    artistView.albumId = '';
+    artistView.albumTracks = [];
+    artistView.albumError = '';
+    artistView.albumLoading = false;
+    artistView.platform = platform;
+    artistView.account = account;
+    artistView.platformName = artistPlatformName(platform);
+    artistView.name = String((artistView.profile && artistView.profile.name) || artistView.name);
+  }
+  function artistCall(platform, action, params, cb) {
+    if (!bridge || typeof bridge.getArtistData !== 'function') {
+      cb({ ok: false, message: '当前版本不支持在线歌手资料' });
+      return;
+    }
+    const reqId = 'artist-' + (++artistRequestSeq);
+    artistPending[reqId] = cb;
+    const payload = Object.assign({ requestId: reqId, platform: platform, action: action }, params || {});
+    try {
+      bridge.getArtistData(JSON.stringify(payload));
+    } catch (e) {
+      delete artistPending[reqId];
+      cb({ ok: false, message: '调用在线歌手服务失败：' + (e && e.message ? e.message : '未知错误') });
+    }
+  }
+  window.__onArtistData = function (raw) {
+    let res = null;
+    try { res = typeof raw === 'string' ? JSON.parse(raw) : raw; } catch (e) {}
+    if (!res || typeof res !== 'object') return;
+    const reqId = String(res.requestId || '');
+    const cb = artistPending[reqId];
+    if (!cb) return;
+    delete artistPending[reqId];
+    cb(res);
+  };
+  function artistLoadSongs(platform, account, artistId, page, replace) {
+    return new Promise(function (resolve) {
+      artistCall(platform, 'songs', { artistId: artistId, page: page, limit: ARTIST_SONG_PAGE_SIZE, order: 'hot' }, function (res) {
+        if (!artistContextValid(platform, account) || artistView.artistId !== artistId) { resolve(null); return; }
+        if (!res || !res.ok) {
+          if (replace) { artistView.songsError = String((res && res.message) || '加载歌曲失败'); artistView.songsLoaded = true; }
+          resolve(null);
+          return;
+        }
+        if (res.sourcePlatform && res.sourcePlatform !== platform) { resolve(null); return; }
+        const items = (res.items || []).map(function (t) { return artistTrackObject(t, platform); }).filter(Boolean);
+        if (replace) artistView.songs = items;
+        else {
+          const seen = Object.create(null);
+          (artistView.songs || []).forEach(function (t) { seen[String(t.songId || '') + '|' + String(t.mid || '')] = true; });
+          items.forEach(function (t) {
+            const k = String(t.songId || '') + '|' + String(t.mid || '');
+            if (!seen[k]) { seen[k] = true; artistView.songs.push(t); }
+          });
+        }
+        artistView.songsLoaded = true;
+        artistView.songsError = '';
+        artistView.songPage = page;
+        artistView.songTotal = Number(res.total || artistView.songTotal || items.length);
+        artistView.hasMoreSongs = !!res.hasMore;
+        artistSaveCache(platform, account, artistId);
+        resolve(res);
+      });
+    });
+  }
+  function artistLoadAlbums(platform, account, artistId, page, replace) {
+    return new Promise(function (resolve) {
+      artistCall(platform, 'albums', { artistId: artistId, page: page, limit: ARTIST_ALBUM_PAGE_SIZE }, function (res) {
+        if (!artistContextValid(platform, account) || artistView.artistId !== artistId) { resolve(null); return; }
+        if (!res || !res.ok) {
+          if (replace) { artistView.albumsError = String((res && res.message) || '加载专辑失败'); artistView.albumsLoaded = true; }
+          resolve(null);
+          return;
+        }
+        if (res.sourcePlatform && res.sourcePlatform !== platform) { resolve(null); return; }
+        const items = (res.items || []).filter(function (a) { return a && (!a.sourcePlatform || a.sourcePlatform === platform); }).map(function (a) { return Object.assign({}, a, { sourcePlatform: platform }); });
+        if (replace) artistView.albums = items;
+        else {
+          const seen = Object.create(null);
+          (artistView.albums || []).forEach(function (a) { seen[String(a.platformAlbumId || a.name || '')] = true; });
+          items.forEach(function (a) {
+            const k = String(a.platformAlbumId || a.name || '');
+            if (!seen[k]) { seen[k] = true; artistView.albums.push(a); }
+          });
+        }
+        artistView.albumsLoaded = true;
+        artistView.albumsError = '';
+        artistView.albumPage = page;
+        artistView.albumTotal = Number(res.total || artistView.albumTotal || items.length);
+        artistView.hasMoreAlbums = !!res.hasMore;
+        artistSaveCache(platform, account, artistId);
+        resolve(res);
+      });
+    });
+  }
+  function artistLoadDetail(platform, account, artistId) {
+    const seq = artistView.loadSeq;
+    artistView.loading = true;
+    artistView.error = '';
+    artistView.profileLoaded = false;
+    renderArtistPage();
+    artistCall(platform, 'detail', { artistId: artistId }, function (res) {
+      if (seq !== artistView.loadSeq || !artistContextValid(platform, account)) return;
+      if (!res || !res.ok) {
+        artistView.loading = false;
+        artistView.error = String((res && res.message) || '加载歌手资料失败');
+        artistView.profileLoaded = false;
+        renderArtistPage();
+        return;
+      }
+      if (res.sourcePlatform && res.sourcePlatform !== platform) {
+        artistView.loading = false;
+        artistView.error = '平台数据不一致，已停止加载（不会混用其他平台资料）';
+        renderArtistPage();
+        return;
+      }
+      const caps = res.capabilities || {};
+      artistView.mode = 'online';
+      artistView.artistId = String(res.platformArtistId || artistId);
+      artistView.profile = res;
+      artistView.profileLoaded = true;
+      artistView.hotSongs = (res.hotSongs || []).map(function (t) { return artistTrackObject(t, platform); }).filter(Boolean);
+      artistView.songTotal = Number(res.songCount || artistView.hotSongs.length || 0);
+      artistView.songsLoaded = false;
+      artistView.albumsLoaded = false;
+      artistView.albums = [];
+      artistView.songs = [];
+      artistView.notice = '';
+      artistView.loading = false;
+      artistView.tab = artistView.tab === 'albums' ? 'albums' : (artistView.tab === 'all' ? 'all' : 'hot');
+      artistView.name = String(res.name || artistView.name);
+      artistView.profile.capabilities = caps;
+      artistSaveCache(platform, account, artistId);
+      renderArtistPage();
+      const jobs = [];
+      if (caps.all_songs !== false) jobs.push(artistLoadSongs(platform, account, artistId, 1, true));
+      if (caps.albums !== false) jobs.push(artistLoadAlbums(platform, account, artistId, 1, true));
+      Promise.all(jobs).then(function () {
+        if (seq !== artistView.loadSeq || !artistContextValid(platform, account)) return;
+        artistSaveCache(platform, account, artistId);
+        renderArtistPage(true);
+      });
+    });
+  }
+  function artistLoadOnline(platform, account, name) {
+    const seq = ++artistView.loadSeq;
+    artistView.mode = 'online';
+    artistView.loading = true;
+    artistView.error = '';
+    artistView.profile = null;
+    artistView.profileLoaded = false;
+    artistView.hotSongs = [];
+    artistView.songs = [];
+    artistView.albums = [];
+    artistView.songTotal = 0;
+    artistView.albumTotal = 0;
+    artistView.songsLoaded = false;
+    artistView.albumsLoaded = false;
+    artistView.songsError = '';
+    artistView.albumsError = '';
+    artistView.hasMoreSongs = false;
+    artistView.hasMoreAlbums = false;
+    artistView.notice = '';
+    renderArtistPage();
+    const cachedId = artistView.nameMap[artistNameKey(platform, account, name)];
+    if (cachedId) {
+      const cached = artistView.cache[artistCacheKey(platform, account, cachedId)];
+      if (cached && Date.now() - cached.at < ARTIST_CACHE_TTL) {
+        artistApplyData(cached.data, platform, account, cachedId);
+        artistView.loadSeq = seq;
+        renderArtistPage();
+        return;
+      }
+    }
+    artistCall(platform, 'search', { name: name, limit: 8 }, function (res) {
+      if (seq !== artistView.loadSeq || !artistContextValid(platform, account)) return;
+      if (!res || !res.ok) {
+        artistView.loading = false;
+        artistView.error = String((res && res.message) || ('在' + artistPlatformName(platform) + '搜索歌手失败'));
+        renderArtistPage();
+        return;
+      }
+      const target = normalizeArtistKey(primaryArtistName(name));
+      const list = (res.items || []).filter(function (it) {
+        return it && it.sourcePlatform === platform && String(it.platformArtistId || '').trim();
+      });
+      let hit = null;
+      for (let i = 0; i < list.length; i++) { if (normalizeArtistKey(list[i].name) === target) { hit = list[i]; break; } }
+      if (!hit) {
+        for (let i = 0; i < list.length; i++) {
+          const n = normalizeArtistKey(list[i].name);
+          if (n && (n.indexOf(target) >= 0 || target.indexOf(n) >= 0)) { hit = list[i]; break; }
+        }
+      }
+      if (!hit) hit = list[0] || null;
+      if (!hit) {
+        artistView.loading = false;
+        artistView.error = '在' + artistPlatformName(platform) + '没有找到「' + name + '」，不会用其他平台资料代替';
+        renderArtistPage();
+        return;
+      }
+      const artistId = String(hit.platformArtistId);
+      artistView.nameMap[artistNameKey(platform, account, name)] = artistId;
+      const cached = artistView.cache[artistCacheKey(platform, account, artistId)];
+      if (cached && Date.now() - cached.at < ARTIST_CACHE_TTL) {
+        artistApplyData(cached.data, platform, account, artistId);
+        renderArtistPage();
+        return;
+      }
+      artistView.name = String(hit.name || name);
+      artistView.artistId = artistId;
+      artistLoadDetail(platform, account, artistId);
+    });
+  }
+  function artistUseLocal(notice) {
+    artistView.loadSeq++;
+    artistView.mode = 'local';
+    artistView.loading = false;
+    artistView.error = '';
+    artistView.profile = null;
+    artistView.profileLoaded = false;
+    artistView.tab = 'songs';
+    artistView.albumId = '';
+    artistView.localAlbumName = '';
+    artistView.albumTracks = [];
+    artistView.albumError = '';
+    artistView.albumLoading = false;
+    artistView.localTracks = artistLocalTracksFor(artistView.name, artistView.platform);
+    artistView.notice = String(notice || '当前仅显示本地曲库，不借用其他平台资料');
+    renderArtistPage();
+  }
+  function openArtistPage(rawName, opts) {
+    const options = opts && typeof opts === 'object' ? opts : {};
+    const cur = player.current;
+    const fallback = cur && cur.artist;
     const name = primaryArtistName(rawName || fallback || '');
-    if (!name) return;
+    if (!name || name === '未知歌手') { showToast('没有可查看的歌手名'); return; }
+    const platform = (options.platform === 'qq' || options.platform === 'netease')
+      ? options.platform
+      : (cur ? trackPlatform(cur) : (state.activePlatform === 'qq' ? 'qq' : 'netease'));
+    const pmeta = platformMetaFor(platform);
+    const account = accountIdOf(platform);
     artistView.open = true;
     artistView.name = name;
+    artistView.platform = platform;
+    artistView.platformName = artistPlatformName(platform);
+    artistView.account = account;
+    artistView.artistId = '';
     artistView.tab = 'songs';
     artistView.query = '';
     artistView.album = '';
-    artistView.tracks = artistTracksFor(name);
+    artistView.albumId = '';
+    artistView.albumTitle = '';
+    artistView.localAlbumName = '';
+    artistView.albumTracks = [];
+    artistView.albumLoading = false;
+    artistView.albumError = '';
+    artistView.descOpen = false;
+    artistView.loading = false;
+    artistView.loadingMore = false;
+    artistView.error = '';
+    artistView.notice = '';
+    artistView.profile = null;
+    artistView.profileLoaded = false;
+    artistView.hotSongs = [];
+    artistView.songs = [];
+    artistView.albums = [];
+    artistView.songTotal = 0;
+    artistView.albumTotal = 0;
+    artistView.hasMoreSongs = false;
+    artistView.hasMoreAlbums = false;
+    artistView.songsLoaded = false;
+    artistView.albumsLoaded = false;
+    artistView.songsError = '';
+    artistView.albumsError = '';
+    artistView.songPage = 1;
+    artistView.albumPage = 1;
+    artistView.localTracks = artistLocalTracksFor(name, platform);
+    if (!pmeta.loggedIn) {
+      artistUseLocal('未登录' + artistPlatformName(platform) + '，仅显示本地曲库中的歌曲；不会借用其他平台的歌手资料');
+      haptic();
+      return;
+    }
+    if (!bridge || typeof bridge.getArtistData !== 'function') {
+      artistUseLocal('当前版本不支持在线歌手资料，仅显示本地曲库');
+      haptic();
+      return;
+    }
+    artistView.mode = 'online';
+    artistView.tab = 'hot';
     renderArtistPage();
+    artistLoadOnline(platform, account, name);
     haptic();
   }
   function closeArtistPage(silent) {
     if (!artistView.open) return;
+    artistView.loadSeq++;
     artistView.open = false;
     artistView.name = '';
     artistView.query = '';
     artistView.album = '';
-    artistView.tracks = [];
+    artistView.albumId = '';
+    artistView.localAlbumName = '';
+    artistView.albumTracks = [];
+    artistView.profile = null;
+    artistView.profileLoaded = false;
+    artistView.hotSongs = [];
+    artistView.songs = [];
+    artistView.albums = [];
+    artistView.localTracks = [];
+    artistView.notice = '';
+    artistView.error = '';
+    artistView.loading = false;
     const root = qs('#artist-root');
     if (root) root.innerHTML = '';
     if (!silent) syncModalA11y();
     if (!silent) haptic();
   }
   function playArtistAll(random) {
-    const queue = artistPlayableTracks();
-    if (!queue.length) { showToast('这位歌手的本地歌曲缺少可播放 ID'); return; }
+    const queue = artistPlayableRows();
+    if (!queue.length) {
+      showToast('当前列表没有可播放的歌曲（可能需要 VIP、缺少歌曲 ID 或该平台暂不支持）');
+      return;
+    }
     let idx = 0;
     if (random && queue.length > 1) idx = Math.floor(Math.random() * queue.length);
     player.queue = queue;
@@ -3400,29 +4072,118 @@
     haptic();
   }
   function playArtistTrack(index) {
-    const track = (artistView.tracks || [])[index];
+    const rows = artistFilteredTracks();
+    const track = rows[index];
     if (!track) return;
     if (isArtistTrackActive(track)) {
       togglePlayer();
       haptic();
       return;
     }
-    const queue = artistPlayableTracks();
-    const sid = String(track.songId || '');
+    if (!artistTrackPlayable(track, artistView.platform)) {
+      showToast('这首歌暂时无法播放（缺少有效的歌曲 ID 或当前平台不支持）');
+      return;
+    }
+    const queue = artistPlayableRows(rows);
+    const target = artistTrackObject(track, artistView.platform);
     let idx = -1;
-    for (let i = 0; i < queue.length; i++) { if (String(queue[i].songId) === sid) { idx = i; break; } }
-    if (idx < 0) { showToast('这首歌缺少有效的歌曲 ID，暂时无法播放'); return; }
+    for (let i = 0; i < queue.length; i++) {
+      if (String(queue[i].songId || '') === String(target.songId || '') && String(queue[i].mid || '') === String(target.mid || '')) { idx = i; break; }
+    }
+    if (idx < 0) { showToast('这首歌暂时无法播放'); return; }
     player.queue = queue;
     player.playlistId = artistPlaylistId();
     player.playlistName = artistView.name;
     startPlayerTrack(idx);
     haptic();
   }
+  function artistOpenAlbum(el) {
+    if (!el) return;
+    if (artistIsOnline()) {
+      const albumId = String(el.dataset.albumId || '').trim();
+      if (!albumId) return;
+      const seq = ++artistView.albumSeq;
+      artistView.albumId = albumId;
+      artistView.albumTitle = String(el.dataset.albumName || '专辑');
+      artistView.localAlbumName = '';
+      artistView.albumTracks = [];
+      artistView.albumError = '';
+      artistView.albumLoading = true;
+      renderArtistPage();
+      const platform = artistView.platform;
+      const account = artistView.account;
+      artistCall(platform, 'albumSongs', { albumId: albumId, page: 1, limit: 60 }, function (res) {
+        if (seq !== artistView.albumSeq || !artistContextValid(platform, account) || artistView.albumId !== albumId) return;
+        artistView.albumLoading = false;
+        if (!res || !res.ok) {
+          artistView.albumError = String((res && res.message) || '加载专辑歌曲失败');
+          renderArtistPage();
+          return;
+        }
+        if (res.sourcePlatform && res.sourcePlatform !== platform) {
+          artistView.albumError = '平台数据不一致，已停止加载';
+          renderArtistPage();
+          return;
+        }
+        artistView.albumTracks = (res.items || []).map(function (t) { return artistTrackObject(t, platform); }).filter(Boolean);
+        artistView.albumError = '';
+        const content = qs('#artist-content');
+        if (content) content.scrollTop = 0;
+        renderArtistPage();
+      });
+      return;
+    }
+    const albumName = String(el.dataset.album || '').trim();
+    if (!albumName) return;
+    artistView.tab = 'songs';
+    artistView.localAlbumName = albumName;
+    artistView.albumTitle = albumName;
+    artistView.albumTracks = (artistView.localTracks || []).filter(function (t) {
+      return (String(t.album || '').trim() || '未知专辑') === albumName;
+    });
+    artistView.query = '';
+    renderArtistPage();
+  }
+  function artistLoadMore() {
+    if (!artistIsOnline() || artistView.loadingMore) return;
+    const platform = artistView.platform;
+    const account = artistView.account;
+    const artistId = artistView.artistId;
+    if (artistView.tab === 'all' && artistView.hasMoreSongs) {
+      artistView.loadingMore = true;
+      renderArtistPage(true);
+      const nextPage = (artistView.songPage || 1) + 1;
+      artistLoadSongs(platform, account, artistId, nextPage, false).then(function (res) {
+        if (!artistContextValid(platform, account) || artistView.artistId !== artistId) return;
+        artistView.loadingMore = false;
+        if (!res) artistView.songsError = '加载更多歌曲失败';
+        renderArtistPage(true);
+      });
+    } else if (artistView.tab === 'albums' && artistView.hasMoreAlbums) {
+      artistView.loadingMore = true;
+      renderArtistPage(true);
+      const nextPage = (artistView.albumPage || 1) + 1;
+      artistLoadAlbums(platform, account, artistId, nextPage, false).then(function (res) {
+        if (!artistContextValid(platform, account) || artistView.artistId !== artistId) return;
+        artistView.loadingMore = false;
+        if (!res) artistView.albumsError = '加载更多专辑失败';
+        renderArtistPage(true);
+      });
+    }
+  }
+  function artistRetry() {
+    if (!artistView.open) return;
+    if (artistIsOnline()) {
+      artistLoadOnline(artistView.platform, artistView.account, artistView.name);
+    } else {
+      artistUseLocal(artistView.notice);
+    }
+  }
   function fullPlayerHtml() {
     const cur = player.current;
     const meta = trackMetaFor(cur);
     const album = (meta && meta.album) || cur.album || '';
-    const platformLabel = state.activePlatform === 'qq' ? 'QQ 音乐' : '网易云音乐';
+    const platformLabel = platformLabelOf(trackPlatform(cur));
     const liked = isCurrentSongLiked();
     const seekVal = player.duration > 0 ? Math.min(1000, Math.round(player.currentTime / player.duration * 1000)) : 0;
     const pct = (seekVal / 10).toFixed(1) + '%';
@@ -3434,7 +4195,7 @@
         if (player.loading) lead = spinnerHTML('tiny on-brand');
         else lead = icon(player.playing ? 'pause' : 'play');
       }
-      const sub = String(t.artist || '未知歌手') + (t.album ? ' · ' + String(t.album) : '');
+      const sub = String(t.artist || '未知歌手') + (t.album ? ' · ' + String(t.album) : '') + ' · ' + platformLabelOf(trackPlatform(t));
       return '<button class="fp-q-row' + (active ? ' current' : '') + '" type="button" data-action="player-queue-pick" data-index="' + i + '">' +
         '<span class="fp-q-idx">' + lead + '</span>' +
         '<span class="fp-q-main"><span class="fp-q-title">' + esc(t.title || '未知歌曲') + '</span><span class="fp-q-sub">' + esc(sub) + '</span></span>' +
@@ -3445,7 +4206,7 @@
       '<div class="fp-queue-scroll" id="fp-queue-scroll"><div class="fp-queue-list" id="fp-queue-list">' +
       (queueRows || '<div class="fp-queue-empty">播放队列还是空的</div>') +
       '</div></div>';
-    return '<div class="fp-full' + (player.playing && !player.loading ? ' is-playing' : '') + (player.loading ? ' is-loading' : '') + (player.error ? ' is-error' : '') + '" id="fp-full" role="dialog" aria-modal="true" aria-label="正在播放：' + attr(cur.title || '未知歌曲') + '" data-page="' + player.fpPage + '" style="' + songPaletteVars(cur) + '">' +
+    return '<div class="fp-full' + (player.playing && !player.loading ? ' is-playing' : '') + (player.loading ? ' is-loading' : '') + (player.error ? ' is-error' : '') + '" id="fp-full" role="dialog" aria-modal="true" aria-label="正在播放：' + attr(cur.title || '未知歌曲') + '" data-page="' + player.fpPage + '" style="' + fullPlayerPaletteStyle(cur) + '">' +
       '<div class="fp-ambient" aria-hidden="true"><span class="fp-orb fp-orb-a"></span><span class="fp-orb fp-orb-b"></span><span class="fp-orb fp-orb-c"></span><span class="fp-grain"></span></div>' +
       '<div class="fp-shell">' +
         '<div class="fp-head fp-drag-zone">' +
@@ -3464,7 +4225,7 @@
               '<div class="fp-lyrics-ambient" aria-hidden="true"></div>' +
               '<div class="fp-lyrics-inner">' +
                 '<div class="fp-lyrics-head">' +
-                  '<div class="fp-lyrics-titles"><h2 class="fp-lyrics-title">' + esc(cur.title || '未知歌曲') + '</h2><button class="fp-lyrics-artist" type="button" data-action="player-artist-open" data-artist="' + attr(cur.artist || '未知歌手') + '" aria-label="查看歌手：' + attr(cur.artist || '未知歌手') + '"><span>' + esc(cur.artist || '未知歌手') + '</span>' + icon('chevron-right') + '</button></div>' +
+                  '<div class="fp-lyrics-titles"><h2 class="fp-lyrics-title">' + esc(cur.title || '未知歌曲') + '</h2><button class="fp-lyrics-artist" type="button" data-action="player-artist-open" data-platform="' + attr(trackPlatform(cur)) + '" data-artist="' + attr(cur.artist || '未知歌手') + '" aria-label="查看歌手：' + attr(cur.artist || '未知歌手') + '"><span>' + esc(cur.artist || '未知歌手') + '</span>' + icon('chevron-right') + '</button></div>' +
                   '<button class="fp-heart' + (liked ? ' liked' : '') + '" id="fp-heart-lyrics" type="button" data-action="player-like" aria-label="' + (liked ? '取消喜欢' : '喜欢') + '" aria-pressed="' + (liked ? 'true' : 'false') + '">' + icon('heart') + '</button>' +
                 '</div>' +
                 '<div class="fp-lyrics-scroll" id="fp-lyrics-scroll"><div class="fp-lyrics-list" id="fp-lyrics-list"></div></div>' +
@@ -3480,7 +4241,7 @@
               '</div>' +
               '<div class="fp-info">' +
                 '<div class="fp-info-top">' +
-                  '<div class="fp-titles"><h1 class="fp-title">' + esc(cur.title || '未知歌曲') + '</h1><button class="fp-artist" type="button" data-action="player-artist-open" data-artist="' + attr(cur.artist || '未知歌手') + '" aria-label="查看歌手：' + attr(cur.artist || '未知歌手') + '"><span>' + esc(cur.artist || '未知歌手') + '</span>' + icon('chevron-right') + '</button></div>' +
+                  '<div class="fp-titles"><h1 class="fp-title">' + esc(cur.title || '未知歌曲') + '</h1><button class="fp-artist" type="button" data-action="player-artist-open" data-platform="' + attr(trackPlatform(cur)) + '" data-artist="' + attr(cur.artist || '未知歌手') + '" aria-label="查看歌手：' + attr(cur.artist || '未知歌手') + '"><span>' + esc(cur.artist || '未知歌手') + '</span>' + icon('chevron-right') + '</button></div>' +
                   '<button class="fp-heart' + (liked ? ' liked' : '') + '" id="fp-heart-btn" type="button" data-action="player-like" aria-label="' + (liked ? '取消喜欢' : '喜欢') + '" aria-pressed="' + (liked ? 'true' : 'false') + '">' + icon('heart') + '</button>' +
                 '</div>' +
                 '<div class="fp-chips">' +
@@ -3526,9 +4287,11 @@
     updatePlayerProgressDom();
     const cur = player.current;
     const meta = trackMetaFor(cur);
+    syncLivePaletteFromEl();
     if (meta && meta.palette) applyFullPlayerPalette(meta.palette);
     const cover = meta && meta.cover && player.coverFailedKey !== trackMetaKey(cur) ? meta.cover : '';
     if (cover) requestCoverPalette(cur, cover);
+    ensurePaletteDrift();
   }
   function openFullPlayer() {
     if (!player.current) return;
@@ -3549,6 +4312,7 @@
   }
   function closeFullPlayer(immediate) {
     if (!player.fullOpen) return;
+    stopPaletteDrift();
     if (artistView.open) closeArtistPage(true);
     player.fullOpen = false;
     document.body.classList.remove('fp-open');
@@ -3727,7 +4491,7 @@
     player.requestedQuality = qualityPref();
     const payload = {
       requestId: String(seq),
-      platform: state.activePlatform === 'qq' ? 'qq' : 'netease',
+      platform: trackPlatform(track),
       songId: track.songId,
       mid: track.mid || '',
       songType: Number(track.songType || 0),
@@ -3762,6 +4526,7 @@
       }
       player.index = index;
       player.current = player.queue[index];
+      if (player.current && !player.current.sourcePlatform) player.current.sourcePlatform = state.activePlatform === 'qq' ? 'qq' : 'netease';
       player.error = '';
       player.trial = false;
       player.duration = 0;
@@ -3824,7 +4589,8 @@
       title: String(row.title || '未知歌曲'),
       artist: String(row.artist || '未知歌手'),
       album: String(row.album || ''),
-      year: String(row.year || '')
+      year: String(row.year || ''),
+      sourcePlatform: state.activePlatform === 'qq' ? 'qq' : 'netease'
     };
   }
   function currentLikesQueue() {
@@ -4093,13 +4859,18 @@
     const cur = player.current;
     if (!cur) return;
     if (ui.actionBusy) { showToast('正在处理其他操作，请稍候'); return; }
+    const curPlatform = trackPlatform(cur);
+    if (curPlatform !== state.activePlatform) {
+      showToast('这首歌来自' + platformLabelOf(curPlatform) + '，喜欢操作请在对应平台账号下进行');
+      return;
+    }
     if (!isLoggedIn()) { showToast('请先登录' + pn()); return; }
     const sid = String(cur.songId || '');
     if (!/^\d+$/.test(sid)) { showToast('这首歌缺少歌曲 ID，无法操作喜欢'); return; }
     const liked = isCurrentSongLiked();
     const songs = [{ songId: sid, songType: Number(cur.songType || 0), mid: String(cur.mid || ''), title: String(cur.title || ''), artist: String(cur.artist || '') }];
     haptic();
-    runNeteaseAction(liked ? '正在取消喜欢' : '正在添加喜欢', { action: liked ? 'unlike' : 'like', songs: songs }, function (res) {
+    runNeteaseAction(liked ? '正在取消喜欢' : '正在添加喜欢', { platform: curPlatform, action: liked ? 'unlike' : 'like', songs: songs }, function (res) {
       if (!res || !res.ok) { showToast(actionErrorMessage(res)); updateFullPlayerHeart(); return; }
       const done = new Set((res.doneIds || []).map(String));
       if (!done.has(sid)) {
@@ -4300,7 +5071,12 @@
       player.loading = false;
       player.playing = false;
       player.hasUrl = false;
-      player.error = res.message || '无法播放这首歌';
+      var playErr = String(res.message || '无法播放这首歌');
+      if (/VIP|会员|版权|付费|受限|下架|地区|试听|无法播放|登录/.test(playErr)) {
+        var otherName = vipPlat === 'qq' ? '网易云音乐' : 'QQ 音乐';
+        if (playErr.indexOf('不会自动跨平台') < 0) playErr += '。可切换到' + otherName + '搜索同一歌曲（不会自动跨平台播放）';
+      }
+      player.error = playErr;
       player.pendingQualitySwitch = false; player.pendingResumeTime = 0; player.pendingResumePlay = false;
       renderPlayer();
       updateTrackPlayButtons();
@@ -6372,8 +7148,11 @@
   function runNeteaseAction(title, payload, onDone, opt) {
     opt = opt || {};
     if (ui.actionBusy) { showToast('正在处理其他操作，请稍候'); return false; }
-    if (!isLoggedIn()) { showToast('请先登录' + pn()); return false; }
-    const isQq = state.activePlatform === 'qq';
+    const actionPlatform = (payload && (payload.platform === 'qq' || payload.platform === 'netease'))
+      ? payload.platform
+      : (state.activePlatform === 'qq' ? 'qq' : 'netease');
+    if (!platformMetaFor(actionPlatform).loggedIn) { showToast('请先登录' + platformLabelOf(actionPlatform)); return false; }
+    const isQq = actionPlatform === 'qq';
     const actionMethod = isQq ? 'qqAction' : 'neteaseAction';
     if (!bridge || typeof bridge[actionMethod] !== 'function') { showToast('当前版本不支持该操作，请更新应用'); return false; }
     // QQ 音乐不支持通过第三方接口重命名歌单，提前给出友好提示
@@ -9977,16 +10756,54 @@
       case 'player-collapse': closeFullPlayer(); break;
       case 'player-like': toggleCurrentLike(); break;
       case 'player-artist-open':
-        openArtistPage(el.dataset.artist || (player.current && player.current.artist) || '');
+        openArtistPage(el.dataset.artist || (player.current && player.current.artist) || '', {
+          platform: el.dataset.platform || (player.current ? trackPlatform(player.current) : undefined)
+        });
         break;
       case 'artist-close': closeArtistPage(); break;
+      case 'artist-retry': artistRetry(); break;
+      case 'artist-open-local':
+        artistUseLocal('仅显示本地曲库中的歌曲；未加载在线资料，不会借用其他平台资料');
+        haptic();
+        break;
+      case 'artist-desc-toggle':
+        artistView.descOpen = !artistView.descOpen;
+        renderArtistPage(true);
+        break;
       case 'artist-tab': {
-        const tab = el.dataset.tab === 'albums' ? 'albums' : 'songs';
-        if (artistView.tab === tab) break;
+        const want = String(el.dataset.tab || 'songs');
+        const online = artistIsOnline();
+        const tab = online
+          ? ((want === 'all' || want === 'albums') ? want : 'hot')
+          : (want === 'albums' ? 'albums' : 'songs');
+        if (artistView.tab === tab && !artistView.albumId && !artistView.localAlbumName) break;
         artistView.tab = tab;
         artistView.query = '';
         artistView.album = '';
+        artistView.albumId = '';
+        artistView.localAlbumName = '';
+        artistView.albumTracks = [];
+        artistView.albumError = '';
+        artistView.albumLoading = false;
         renderArtistPage();
+        const content = qs('#artist-content');
+        if (content) content.scrollTop = 0;
+        if (online && artistView.artistId && !artistView.loading) {
+          const platform = artistView.platform, account = artistView.account, artistId = artistView.artistId;
+          if (tab === 'all' && !artistView.songsLoaded) {
+            artistView.songsError = '';
+            renderArtistPage();
+            artistLoadSongs(platform, account, artistId, 1, true).then(function () {
+              if (artistContextValid(platform, account) && artistView.artistId === artistId) renderArtistPage(true);
+            });
+          } else if (tab === 'albums' && !artistView.albumsLoaded) {
+            artistView.albumsError = '';
+            renderArtistPage();
+            artistLoadAlbums(platform, account, artistId, 1, true).then(function () {
+              if (artistContextValid(platform, account) && artistView.artistId === artistId) renderArtistPage(true);
+            });
+          }
+        }
         haptic();
         break;
       }
@@ -9997,20 +10814,21 @@
         if (!isNaN(idx)) playArtistTrack(idx);
         break;
       }
-      case 'artist-album-open':
-        if (!el.dataset.album) break;
-        artistView.album = el.dataset.album;
-        artistView.tab = 'songs';
+      case 'artist-album-open': artistOpenAlbum(el); haptic(); break;
+      case 'artist-album-back':
+        artistView.albumId = '';
+        artistView.localAlbumName = '';
+        artistView.albumTitle = '';
+        artistView.albumTracks = [];
+        artistView.albumError = '';
+        artistView.albumLoading = false;
         artistView.query = '';
+        artistView.albumSeq = (artistView.albumSeq || 0) + 1;
         renderArtistPage();
         { const c = qs('#artist-content'); if (c) c.scrollTop = 0; }
         haptic();
         break;
-      case 'artist-clear-album':
-        artistView.album = '';
-        renderArtistPage();
-        haptic();
-        break;
+      case 'artist-load-more': artistLoadMore(); break;
       case 'artist-clear-search':
         artistView.query = '';
         { const input = qs('#artist-search-input'); if (input) input.value = ''; }
@@ -10019,7 +10837,9 @@
         break;
       case 'artist-reset-filters':
         artistView.query = '';
-        artistView.album = '';
+        artistView.albumId = '';
+        artistView.localAlbumName = '';
+        artistView.albumTracks = [];
         renderArtistPage();
         haptic();
         break;
@@ -10430,11 +11250,14 @@
       } catch (e) {}
     }
     document.addEventListener('visibilitychange', function () {
-      if (!document.hidden) {
+      if (document.hidden) {
+        stopPaletteDrift();
+      } else {
         window.__systemThemeChanged();
         // 用户可能在别的 App 刚开/续了会员，回到前台 30 秒以上的首次可见时重新核对。
         if (Date.now() - lastVipRefreshAt > 30000) requestVipRefresh();
         pushMediaState(true);
+        if (player.fullOpen) schedulePaletteDrift();
       }
     });
     render();

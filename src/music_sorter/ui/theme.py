@@ -2689,6 +2689,87 @@ QPushButton#npPlayBtn {{
 QPushButton#npPlayBtn:hover {{ background: {ACCENT_HOVER}; }}
 QPushButton#npPlayBtn:pressed {{ background: {ACCENT_PRESSED}; }}
 QPushButton#npPlayBtn:disabled {{ background: {SURFACE_ALT}; }}
+QWidget#artistPage {{
+    background: transparent;
+}}
+QFrame#artistHero {{
+    background: qlineargradient(x1: 0, y1: 0, x2: 1, y2: 1, stop: 0 {ACCENT_SOFT}, stop: 1 {GLASS_BG_STRONG});
+    border: 1px solid {GLASS_EDGE};
+    border-radius: 22px;
+}}
+QLabel#artistAvatar {{
+    background: {GLASS_BG_STRONG};
+    border: 3px solid {GLASS_EDGE};
+    border-radius: 56px;
+    color: {ACCENT};
+    font-size: 24pt;
+    font-weight: 700;
+}}
+QLabel#artistMeta {{
+    font-size: 10pt;
+    color: {TEXT_SECONDARY};
+    background: transparent;
+}}
+QLabel#artistBio {{
+    font-size: 9.5pt;
+    color: {TEXT_SECONDARY};
+    background: transparent;
+    padding: 2px 0px;
+}}
+QTabBar#artistTabs {{
+    background: transparent;
+}}
+QTabBar#artistTabs::tab {{
+    background: {SURFACE_ALT};
+    color: {TEXT_SECONDARY};
+    border: 1px solid {GLASS_LINE};
+    border-radius: 15px;
+    padding: 6px 16px;
+    margin-right: 8px;
+    min-height: 18px;
+    font-size: 9.5pt;
+    font-weight: 400;
+}}
+QTabBar#artistTabs::tab:selected {{
+    background: {ACCENT_SOFT};
+    color: {ACCENT};
+    border-color: {ACCENT};
+    font-weight: 700;
+}}
+QTabBar#artistTabs::tab:hover:!selected {{
+    background: {SURFACE_HOVER};
+    color: {TEXT};
+}}
+QTabBar#artistTabs::tab:disabled {{
+    color: {TEXT_TERTIARY};
+    background: transparent;
+}}
+QPushButton#artistPrimaryBtn {{
+    background: {ACCENT};
+    color: #FFFFFF;
+    border: none;
+    border-radius: 18px;
+    padding: 0px 18px;
+    font-size: 10pt;
+    font-weight: 700;
+}}
+QPushButton#artistPrimaryBtn:hover {{ background: {ACCENT_HOVER}; }}
+QPushButton#artistPrimaryBtn:pressed {{ background: {ACCENT_PRESSED}; }}
+QPushButton#artistPrimaryBtn:disabled {{ background: {SURFACE_ALT}; color: {TEXT_TERTIARY}; }}
+QListWidget#artistListFrame {{
+    background: {GLASS_BG_STRONG};
+    border: 1px solid {SEPARATOR};
+    border-radius: 16px;
+    padding: 6px;
+    outline: none;
+}}
+QListWidget#artistListFrame::item {{
+    border-radius: 10px;
+    padding: 7px 10px;
+    font-size: 10pt;
+}}
+QListWidget#artistListFrame::item:hover {{ background: {SURFACE_HOVER}; }}
+QListWidget#artistListFrame::item:selected {{ background: {ACCENT_SOFT}; color: {TEXT}; }}
 QPushButton#miniBtn {{
     background: transparent;
     border: 1px solid transparent;

@@ -951,7 +951,26 @@ public class NeteaseClient {
             } catch (Exception ignored) {}
         }
         row.put("year", year);
+        JSONObject al2 = album;
+        if (al2 != null) row.put("albumId", str(al2, "id"));
+        int fee = toIntSafe(s.opt("fee"), 0);
+        row.put("vip", fee == 1 || fee == 4);
         return row;
+    }
+
+    private static int toIntSafe(Object v, int def) {
+        if (v == null || v == JSONObject.NULL) return def;
+        if (v instanceof Number) return ((Number) v).intValue();
+        try { return Integer.parseInt(String.valueOf(v).trim()); } catch (Exception e) { return def; }
+    }
+
+    private static String yearOfMs(long ms) {
+        if (ms <= 0) return "";
+        try {
+            SimpleDateFormat fmt = new SimpleDateFormat("yyyy", Locale.US);
+            fmt.setTimeZone(TimeZone.getTimeZone("UTC"));
+            return fmt.format(new Date(ms));
+        } catch (Exception e) { return ""; }
     }
 
     private static JSONArray chunkIds(List<String> ids) throws JSONException {
@@ -2093,5 +2112,270 @@ public class NeteaseClient {
 
     private static void safeSleep(long ms) throws CancelledException {
         try { Thread.sleep(ms); } catch (InterruptedException e) { Thread.currentThread().interrupt(); throw new CancelledException(); }
+    }
+    // ---------------- 在线歌手主页（v0.5.35） ----------------
+    private void requireArtistLogin() throws NeteaseException {
+        if (!hasSession()) throw new NeteaseException("还没有登录网易云音乐，请先扫码登录", true);
+    }
+
+    public JSONArray searchArtists(String keyword, int limit) throws NeteaseException {
+        String q = keyword == null ? "" : keyword.trim();
+        if (q.isEmpty()) return new JSONArray();
+        requireArtistLogin();
+        try {
+            int n = limit <= 0 ? 5 : Math.min(limit, 10);
+            JSONObject params = new JSONObject();
+            params.put("s", q);
+            params.put("type", 100);
+            params.put("limit", n);
+            params.put("offset", 0);
+            params.put("total", true);
+            JSONObject data = post("/api/cloudsearch/pc", params);
+            if (data.optInt("code", 0) != 200) {
+                JSONObject p2 = new JSONObject();
+                p2.put("s", q); p2.put("type", 100); p2.put("limit", n); p2.put("offset", 0);
+                data = post("/api/search/get", p2);
+            }
+            checkCode(data, "搜索网易云歌手失败");
+            JSONObject result = data.optJSONObject("result");
+            JSONArray list = result == null ? null : result.optJSONArray("artists");
+            JSONArray out = new JSONArray();
+            if (list != null) {
+                for (int i = 0; i < list.length() && i < n; i++) {
+                    JSONObject a = list.optJSONObject(i);
+                    if (a == null) continue;
+                    String aid = str(a, "id").trim();
+                    if (aid.isEmpty()) continue;
+                    JSONObject o = new JSONObject();
+                    o.put("platformArtistId", aid);
+                    o.put("platformArtistNumId", aid);
+                    o.put("name", str(a, "name").trim());
+                    String pic = str(a, "picUrl");
+                    if (pic.isEmpty()) pic = str(a, "img1v1Url");
+                    if (pic.startsWith("http://")) pic = "https://" + pic.substring(7);
+                    o.put("avatar", pic);
+                    o.put("area", "");
+                    o.put("fans", a.has("fansSize") && !a.isNull("fansSize") ? a.opt("fansSize") : JSONObject.NULL);
+                    o.put("songCount", a.optInt("musicSize", 0));
+                    o.put("albumCount", a.optInt("albumSize", 0));
+                    o.put("sourcePlatform", "netease");
+                    out.put(o);
+                }
+            }
+            return out;
+        } catch (NeteaseException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new NeteaseException("搜索网易云歌手失败：" + (e.getMessage() == null ? "未知错误" : e.getMessage()));
+        }
+    }
+
+    public JSONObject getArtistDetail(String artistId) throws NeteaseException {
+        String aid = artistId == null ? "" : artistId.trim();
+        if (!isDigits(aid)) throw new NeteaseException("缺少有效的网易云歌手 ID");
+        requireArtistLogin();
+        try {
+            JSONObject data = post("/api/v1/artist/" + aid, new JSONObject());
+            checkCode(data, "加载网易云歌手资料失败");
+            JSONObject a = data.optJSONObject("artist");
+            if (a == null || str(a, "id").trim().isEmpty()) throw new NeteaseException("网易云没有找到这位歌手");
+            JSONObject out = new JSONObject();
+            out.put("ok", true);
+            out.put("sourcePlatform", "netease");
+            out.put("platformArtistId", aid);
+            out.put("platformArtistNumId", aid);
+            out.put("name", str(a, "name").trim().isEmpty() ? "未知歌手" : str(a, "name").trim());
+            String pic = str(a, "picUrl");
+            if (pic.isEmpty()) pic = str(a, "img1v1Url");
+            if (pic.startsWith("http://")) pic = "https://" + pic.substring(7);
+            out.put("avatar", pic);
+            out.put("area", str(a, "area").trim());
+            if (a.has("fansCount") && !a.isNull("fansCount")) out.put("fans", a.opt("fansCount"));
+            else if (a.has("fansSize") && !a.isNull("fansSize")) out.put("fans", a.opt("fansSize"));
+            else out.put("fans", JSONObject.NULL);
+            String desc = str(a, "briefDesc").trim();
+            if (desc.isEmpty()) desc = str(a, "description").trim();
+            out.put("description", desc);
+            out.put("briefDesc", desc);
+            out.put("foreignName", str(a, "trans").trim());
+            JSONArray aliases = a.optJSONArray("alias");
+            out.put("aliases", aliases == null ? new JSONArray() : aliases);
+            JSONArray tags = a.optJSONArray("tags");
+            out.put("tags", tags == null ? new JSONArray() : tags);
+            out.put("songCount", a.optInt("musicSize", 0));
+            out.put("albumCount", a.optInt("albumSize", 0));
+            JSONArray hot = new JSONArray();
+            JSONArray hs = data.optJSONArray("hotSongs");
+            if (hs != null) {
+                for (int i = 0; i < hs.length(); i++) {
+                    JSONObject sg = hs.optJSONObject(i);
+                    if (sg == null) continue;
+                    JSONObject row = songRow(sg);
+                    row.put("sourcePlatform", "netease");
+                    row.put("platformArtistId", aid);
+                    hot.put(row);
+                }
+            }
+            out.put("hotSongs", hot);
+            JSONObject caps = new JSONObject();
+            caps.put("detail", true);
+            caps.put("hot_songs", true);
+            caps.put("all_songs", true);
+            caps.put("albums", true);
+            caps.put("album_songs", true);
+            out.put("capabilities", caps);
+            return out;
+        } catch (NeteaseException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new NeteaseException("加载网易云歌手资料失败：" + (e.getMessage() == null ? "未知错误" : e.getMessage()));
+        }
+    }
+
+    public JSONObject getArtistSongs(String artistId, int page, int size, String order) throws NeteaseException {
+        String aid = artistId == null ? "" : artistId.trim();
+        if (!isDigits(aid)) throw new NeteaseException("缺少有效的网易云歌手 ID");
+        requireArtistLogin();
+        int p = Math.max(1, page);
+        int n = Math.max(1, Math.min(size <= 0 ? 30 : size, 60));
+        try {
+            JSONObject params = new JSONObject();
+            params.put("id", Long.parseLong(aid));
+            params.put("offset", (p - 1) * n);
+            params.put("limit", n);
+            params.put("order", "time".equals(order) ? "time" : "hot");
+            JSONObject data = post("/api/v1/artist/songs", params);
+            checkCode(data, "加载网易云歌手歌曲失败");
+            JSONArray list = data.optJSONArray("songs");
+            JSONArray items = new JSONArray();
+            if (list != null) {
+                for (int i = 0; i < list.length(); i++) {
+                    JSONObject sg = list.optJSONObject(i);
+                    if (sg == null) continue;
+                    JSONObject row = songRow(sg);
+                    row.put("sourcePlatform", "netease");
+                    row.put("platformArtistId", aid);
+                    items.put(row);
+                }
+            }
+            int total = data.optInt("total", items.length());
+            JSONObject out = new JSONObject();
+            out.put("ok", true);
+            out.put("sourcePlatform", "netease");
+            out.put("platformArtistId", aid);
+            out.put("items", items);
+            out.put("total", total);
+            out.put("page", p);
+            out.put("hasMore", items.length() > 0 && p * n < total);
+            return out;
+        } catch (NeteaseException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new NeteaseException("加载网易云歌手歌曲失败：" + (e.getMessage() == null ? "未知错误" : e.getMessage()));
+        }
+    }
+
+    public JSONObject getArtistAlbums(String artistId, int page, int size) throws NeteaseException {
+        String aid = artistId == null ? "" : artistId.trim();
+        if (!isDigits(aid)) throw new NeteaseException("缺少有效的网易云歌手 ID");
+        requireArtistLogin();
+        int p = Math.max(1, page);
+        int n = Math.max(1, Math.min(size <= 0 ? 30 : size, 60));
+        try {
+            JSONObject params = new JSONObject();
+            params.put("id", Long.parseLong(aid));
+            params.put("offset", (p - 1) * n);
+            params.put("limit", n);
+            JSONObject data = post("/api/artist/albums/" + aid, params);
+            checkCode(data, "加载网易云歌手专辑失败");
+            JSONArray list = data.optJSONArray("hotAlbums");
+            JSONArray items = new JSONArray();
+            if (list != null) {
+                for (int i = 0; i < list.length(); i++) {
+                    JSONObject a = list.optJSONObject(i);
+                    if (a == null) continue;
+                    String alid = str(a, "id").trim();
+                    if (alid.isEmpty()) continue;
+                    JSONObject o = new JSONObject();
+                    o.put("platformAlbumId", alid);
+                    String nm = str(a, "name").trim();
+                    o.put("name", nm.isEmpty() ? "未知专辑" : nm);
+                    String pic = str(a, "picUrl");
+                    if (pic.startsWith("http://")) pic = "https://" + pic.substring(7);
+                    o.put("cover", pic);
+                    o.put("year", yearOfMs(a.optLong("publishTime", 0L)));
+                    o.put("trackCount", a.optInt("size", 0));
+                    o.put("sourcePlatform", "netease");
+                    items.put(o);
+                }
+            }
+            JSONObject artist = data.optJSONObject("artist");
+            int total = artist == null ? items.length() : artist.optInt("albumSize", items.length());
+            boolean more = data.optBoolean("more", false);
+            JSONObject out = new JSONObject();
+            out.put("ok", true);
+            out.put("sourcePlatform", "netease");
+            out.put("platformArtistId", aid);
+            out.put("items", items);
+            out.put("total", total);
+            out.put("page", p);
+            out.put("hasMore", more || (items.length() > 0 && p * n < total));
+            return out;
+        } catch (NeteaseException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new NeteaseException("加载网易云歌手专辑失败：" + (e.getMessage() == null ? "未知错误" : e.getMessage()));
+        }
+    }
+
+    public JSONObject getAlbumSongs(String albumId, int page, int size) throws NeteaseException {
+        String alid = albumId == null ? "" : albumId.trim();
+        if (!isDigits(alid)) throw new NeteaseException("缺少有效的网易云专辑 ID");
+        requireArtistLogin();
+        int p = Math.max(1, page);
+        int n = Math.max(1, Math.min(size <= 0 ? 50 : size, 80));
+        try {
+            JSONObject data = post("/api/v1/album/" + alid, new JSONObject());
+            checkCode(data, "加载网易云专辑歌曲失败");
+            JSONArray list = data.optJSONArray("songs");
+            JSONArray all = new JSONArray();
+            if (list != null) {
+                for (int i = 0; i < list.length(); i++) {
+                    JSONObject sg = list.optJSONObject(i);
+                    if (sg == null) continue;
+                    JSONObject row = songRow(sg);
+                    row.put("sourcePlatform", "netease");
+                    all.put(row);
+                }
+            }
+            JSONArray items = new JSONArray();
+            int start = (p - 1) * n;
+            for (int i = start; i < all.length() && i < start + n; i++) items.put(all.opt(i));
+            JSONObject out = new JSONObject();
+            out.put("ok", true);
+            out.put("sourcePlatform", "netease");
+            out.put("platformAlbumId", alid);
+            out.put("items", items);
+            out.put("total", all.length());
+            out.put("page", p);
+            out.put("hasMore", items.length() > 0 && start + items.length() < all.length());
+            JSONObject a = data.optJSONObject("album");
+            if (a != null) {
+                JSONObject album = new JSONObject();
+                album.put("platformAlbumId", alid);
+                album.put("name", str(a, "name"));
+                String pic = str(a, "picUrl");
+                if (pic.startsWith("http://")) pic = "https://" + pic.substring(7);
+                album.put("cover", pic);
+                album.put("year", yearOfMs(a.optLong("publishTime", 0L)));
+                album.put("sourcePlatform", "netease");
+                out.put("album", album);
+            }
+            return out;
+        } catch (NeteaseException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new NeteaseException("加载网易云专辑歌曲失败：" + (e.getMessage() == null ? "未知错误" : e.getMessage()));
+        }
     }
 }

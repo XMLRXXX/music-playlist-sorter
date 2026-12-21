@@ -14,11 +14,13 @@ from PySide6.QtWidgets import (
 from . import theme
 from .pages import LikesPage, PlaylistPage, SettingsPage, TaxonomyPage
 from .player import LyricsPanel, PlayerBar, PlayerController, QueuePanel, load_last_platform
+from .artist_page import ArtistPage
 from .player_extras import DesktopLyricsWindow, MiniPlayerWindow, NowPlayingPage
 from .widgets import AmbientBackground, SegmentedControl, hbox, make_label, vbox
 from .wizard import WizardPage
 from .workers import run_task
 from .. import __version__
+from ..artist_service import ArtistService
 from ..config import PLATFORM_NAMES, load_config, save_config
 
 
@@ -29,6 +31,7 @@ _PAGE_TITLES = {
     "taxonomy": "分类与命名",
     "settings": "设置",
     "nowplaying": "",
+    "artist": "",
 }
 
 _NAV_ITEMS = (
@@ -199,6 +202,8 @@ class MainWindow(QMainWindow):
         self.taxonomy_page = TaxonomyPage(self.state, self.platform)
         self.settings_page = SettingsPage(self.state, self.platform)
         self.now_playing_page = NowPlayingPage(self.player)
+        self.artist_service = ArtistService(self.state)
+        self.artist_page = ArtistPage(self.player, self.artist_service)
         self.pages = {
             "wizard": self.wizard,
             "playlist": self.playlist_page,
@@ -206,6 +211,7 @@ class MainWindow(QMainWindow):
             "taxonomy": self.taxonomy_page,
             "settings": self.settings_page,
             "nowplaying": self.now_playing_page,
+            "artist": self.artist_page,
         }
         for page in self.pages.values():
             self.stack.addWidget(page)
@@ -227,6 +233,8 @@ class MainWindow(QMainWindow):
         self.now_playing_page.immersive_requested.connect(self._set_immersive)
         self.now_playing_page.desktop_lyrics_requested.connect(self._toggle_desktop_lyrics)
         self.now_playing_page.mini_mode_requested.connect(self._toggle_mini_mode)
+        self.now_playing_page.artist_requested.connect(self._open_artist_page)
+        self.artist_page.back_requested.connect(self._exit_artist_page)
         self.player.vip_corrected.connect(self._on_vip_corrected)
 
         self.nav_buttons["wizard"].setChecked(True)
@@ -708,7 +716,7 @@ class MainWindow(QMainWindow):
         bar = getattr(self, "player_bar", None)
         if bar is None:
             return
-        should_show = (not self._immersive) and self._current_page_key() != "nowplaying"
+        should_show = (not self._immersive) and self._current_page_key() not in ("nowplaying", "artist")
         if should_show:
             if not bar.isVisible():
                 bar.show()
@@ -795,6 +803,10 @@ class MainWindow(QMainWindow):
         if self._current_page == "nowplaying":
             self.show_page(self._now_return_page or "wizard")
             self._now_return_page = "wizard"
+        elif self._current_page == "artist":
+            self.artist_service.clear_cache(self.platform)
+            self.artist_page._token += 1
+            self.show_page("nowplaying" if self.player.queue else "wizard")
         current = self.stack.currentWidget()
         if current is not self.wizard and hasattr(current, "on_show"):
             current.on_show()
@@ -932,6 +944,24 @@ class MainWindow(QMainWindow):
         self.player_bar.set_external_toggle("queue", False)
         self.show_page("nowplaying")
         self.now_playing_page.on_show()
+
+    def _open_artist_page(self, platform: str, artist_name: str) -> None:
+        current = self._current_page_key()
+        if current != "artist":
+            self._artist_return_page = current
+        self.now_playing_page._stop_ambient()
+        self.show_page("artist")
+        account = self.artist_service.account_key(platform) if platform else ""
+        self.artist_page.open_artist(platform, artist_name, account=account)
+
+    def _exit_artist_page(self) -> None:
+        target = self._artist_return_page or "nowplaying"
+        if target == "artist":
+            target = "nowplaying"
+        self._artist_return_page = "nowplaying"
+        self.show_page(target)
+        if target == "nowplaying":
+            self.now_playing_page.on_show()
 
     def _exit_now_playing(self) -> None:
         if self._immersive:
@@ -1250,6 +1280,8 @@ class MainWindow(QMainWindow):
         try:
             if hasattr(self, "now_playing_page"):
                 self.now_playing_page.shutdown()
+            if hasattr(self, "artist_page"):
+                self.artist_page.shutdown()
         except Exception:
             pass
         try:

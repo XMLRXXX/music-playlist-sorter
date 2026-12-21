@@ -2162,10 +2162,11 @@ public class MainActivity extends Activity {
             new Thread(() -> {
                 JSONObject out = new JSONObject();
                 String requestId = "";
+                String platform = "netease";
                 try {
                     JSONObject req = new JSONObject(payloadJson == null ? "{}" : payloadJson);
                     requestId = req.optString("requestId", "");
-                    String platform = req.optString("platform", "netease");
+                    platform = req.optString("platform", "netease");
                     if ("qq".equals(platform)) {
                         if (qqClient == null) throw new QqClient.QqException("QQ 音乐客户端尚未就绪");
                         out = qqClient.getTrackMeta(req.optString("songId", ""), req.optString("mid", ""), req.optInt("songType", 0));
@@ -2186,6 +2187,10 @@ public class MainActivity extends Activity {
                         out.put("message", e.getMessage() == null ? "加载歌曲信息失败" : e.getMessage());
                     } catch (Exception ignored) {}
                 }
+                try {
+                    out.put("platform", platform);
+                    out.put("sourcePlatform", platform);
+                } catch (Exception ignored) {}
                 callJs("window.__onTrackMeta && window.__onTrackMeta(" + JSONObject.quote(out.toString()) + ")");
             }, "MusicSorter-track-meta").start();
         }
@@ -2295,6 +2300,76 @@ public class MainActivity extends Activity {
                 try { out.put("platform", platform); } catch (Exception ignored) {}
                 callJs("window.__onPlayUrl && window.__onPlayUrl(" + out.toString() + ")");
             }, "MusicSorter-play-url").start();
+        }
+
+        @JavascriptInterface
+        public void getArtistData(final String payloadJson) {
+            new Thread(() -> {
+                JSONObject out = new JSONObject();
+                String requestId = "";
+                String platform = "";
+                try {
+                    JSONObject req = new JSONObject(payloadJson == null ? "{}" : payloadJson);
+                    requestId = req.optString("requestId", "");
+                    platform = req.optString("platform", "netease");
+                    String action = req.optString("action", "detail");
+                    int page = req.optInt("page", 1);
+                    int limit = req.optInt("limit", 30);
+                    String order = req.optString("order", "hot");
+                    if ("qq".equals(platform)) {
+                        if (qqClient == null) throw new QqClient.QqException("QQ 音乐客户端尚未就绪");
+                        if ("search".equals(action)) {
+                            JSONArray items = qqClient.searchArtists(req.optString("name", ""), limit <= 0 ? 5 : limit);
+                            out.put("ok", true);
+                            out.put("items", items);
+                        } else if ("detail".equals(action)) {
+                            out = qqClient.getArtistDetail(req.optString("artistId", ""));
+                        } else if ("songs".equals(action)) {
+                            out = qqClient.getArtistSongs(req.optString("artistId", ""), page, limit, order);
+                        } else if ("albums".equals(action)) {
+                            out = qqClient.getArtistAlbums(req.optString("artistId", ""), page, limit);
+                        } else if ("albumSongs".equals(action)) {
+                            out = qqClient.getAlbumSongs(req.optString("albumId", ""), page, limit);
+                        } else {
+                            throw new QqClient.QqException("不支持的歌手资料操作");
+                        }
+                    } else if ("netease".equals(platform)) {
+                        if (neteaseClient == null) throw new NeteaseClient.NeteaseException("网易云客户端尚未就绪");
+                        if ("search".equals(action)) {
+                            JSONArray items = neteaseClient.searchArtists(req.optString("name", ""), limit <= 0 ? 5 : limit);
+                            out.put("ok", true);
+                            out.put("items", items);
+                        } else if ("detail".equals(action)) {
+                            out = neteaseClient.getArtistDetail(req.optString("artistId", ""));
+                        } else if ("songs".equals(action)) {
+                            out = neteaseClient.getArtistSongs(req.optString("artistId", ""), page, limit, order);
+                        } else if ("albums".equals(action)) {
+                            out = neteaseClient.getArtistAlbums(req.optString("artistId", ""), page, limit);
+                        } else if ("albumSongs".equals(action)) {
+                            out = neteaseClient.getAlbumSongs(req.optString("albumId", ""), page, limit);
+                        } else {
+                            throw new NeteaseClient.NeteaseException("不支持的歌手资料操作");
+                        }
+                    } else {
+                        throw new Exception("未知的音乐平台");
+                    }
+                    if (out == null) out = new JSONObject();
+                    out.put("requestId", requestId);
+                    out.put("platform", platform);
+                    out.put("sourcePlatform", platform);
+                    if (!out.has("ok")) out.put("ok", true);
+                } catch (Exception e) {
+                    try {
+                        out = new JSONObject();
+                        out.put("requestId", requestId);
+                        out.put("platform", platform);
+                        out.put("sourcePlatform", platform);
+                        out.put("ok", false);
+                        out.put("message", e.getMessage() == null ? "加载歌手资料失败" : e.getMessage());
+                    } catch (Exception ignored) {}
+                }
+                callJs("window.__onArtistData && window.__onArtistData(" + JSONObject.quote(out.toString()) + ")");
+            }, "MusicSorter-artist-data").start();
         }
 
     }

@@ -1306,3 +1306,218 @@ class NeteaseProvider(BaseProvider):
             return f"https://music.163.com/#/song?id={sid}"
         return "https://music.163.com/"
 
+
+    # ---------------- 在线歌手主页（2.9.0） ----------------
+    def artist_capabilities(self) -> dict:
+        return {
+            "detail": True,
+            "hot_songs": True,
+            "all_songs": True,
+            "albums": True,
+            "album_songs": True,
+        }
+
+    @staticmethod
+    def _artist_song_row(song, artist_id: str = "") -> dict:
+        if not isinstance(song, dict):
+            return {}
+        ar = song.get("ar") or song.get("artists") or []
+        names = []
+        if isinstance(ar, list):
+            for a in ar:
+                if isinstance(a, dict) and str(a.get("name") or "").strip():
+                    names.append(str(a.get("name")).strip())
+        al = song.get("al") or song.get("album") or {}
+        if not isinstance(al, dict):
+            al = {}
+        fee = 0
+        try:
+            fee = int(song.get("fee") or 0)
+        except (TypeError, ValueError):
+            fee = 0
+        duration = 0
+        for k in ("dt", "duration"):
+            try:
+                if int(song.get(k) or 0) > 0:
+                    duration = int(song.get(k) or 0)
+                    break
+            except (TypeError, ValueError):
+                pass
+        return {
+            "song_id": str(song.get("id") or ""),
+            "mid": "",
+            "song_type": 0,
+            "歌名": str(song.get("name") or "未知歌曲"),
+            "歌手": " / ".join(names) or "未知歌手",
+            "专辑": str(al.get("name") or ""),
+            "专辑id": str(al.get("id") or ""),
+            "发行时间": format_release_time(song.get("publishTime") or al.get("publishTime") or ""),
+            "duration_ms": duration,
+            "vip": fee in (1, 4),
+            "fee": fee,
+            "sourcePlatform": "netease",
+            "platformArtistId": str(artist_id or ""),
+        }
+
+    def _require_artist_login(self) -> None:
+        if not self.has_session():
+            raise ProviderError("还没有登录网易云音乐，请先扫码登录")
+
+    def search_artists(self, name: str, limit: int = 5) -> list[dict]:
+        q = str(name or "").strip()
+        if not q:
+            return []
+        try:
+            self._require_artist_login()
+            data = self._weapi("/api/cloudsearch/pc", {
+                "s": q, "type": 100, "limit": max(1, min(int(limit or 5), 10)),
+                "offset": 0, "total": True,
+            })
+            result = data.get("result") or {}
+            rows = []
+            for a in list(result.get("artists") or [])[:limit]:
+                if not isinstance(a, dict):
+                    continue
+                aid = str(a.get("id") or "").strip()
+                if not aid:
+                    continue
+                pic = str(a.get("picUrl") or a.get("img1v1Url") or "").replace("http://", "https://")
+                rows.append({
+                    "platformArtistId": aid,
+                    "platformArtistNumId": aid,
+                    "name": str(a.get("name") or "").strip(),
+                    "avatar": pic,
+                    "area": "",
+                    "fans": a.get("fansSize"),
+                    "songCount": int(a.get("musicSize") or 0),
+                    "albumCount": int(a.get("albumSize") or 0),
+                    "aliases": list(a.get("alias") or a.get("alia") or []),
+                    "sourcePlatform": "netease",
+                })
+            return rows
+        except ProviderError:
+            raise
+        except Exception as e:
+            raise ProviderError(f"搜索网易云歌手失败：{e}") from e
+
+    def artist_detail(self, artist_id: str) -> dict:
+        aid = str(artist_id or "").strip()
+        if not aid.isdigit():
+            raise ProviderError("缺少有效的网易云歌手 ID")
+        try:
+            self._require_artist_login()
+            data = self._weapi(f"/api/v1/artist/{aid}", {})
+            a = data.get("artist") or {}
+            if not isinstance(a, dict) or not a.get("id"):
+                raise ProviderError("网易云没有找到这位歌手")
+            hot = [self._artist_song_row(x, aid) for x in list(data.get("hotSongs") or []) if isinstance(x, dict)]
+            pic = str(a.get("picUrl") or a.get("img1v1Url") or "").replace("http://", "https://")
+            return {
+                "sourcePlatform": "netease",
+                "platformArtistId": aid,
+                "platformArtistNumId": aid,
+                "name": str(a.get("name") or "未知歌手").strip(),
+                "avatar": pic,
+                "area": str(a.get("area") or "").strip(),
+                "fans": a.get("fansCount", a.get("fansSize")),
+                "description": str(a.get("briefDesc") or "").strip(),
+                "aliases": list(a.get("alias") or []),
+                "foreignName": str(a.get("trans") or "").strip(),
+                "tags": [str(x).strip() for x in list(a.get("tags") or []) if str(x).strip()],
+                "songCount": int(a.get("musicSize") or 0),
+                "albumCount": int(a.get("albumSize") or 0),
+                "briefDesc": str(a.get("briefDesc") or "").strip(),
+                "hotSongs": hot,
+                "capabilities": self.artist_capabilities(),
+            }
+        except ProviderError:
+            raise
+        except Exception as e:
+            raise ProviderError(f"加载网易云歌手资料失败：{e}") from e
+
+    def artist_songs(self, artist_id: str, page: int = 1, page_size: int = 30,
+                     order: str = "hot") -> dict:
+        aid = str(artist_id or "").strip()
+        if not aid.isdigit():
+            raise ProviderError("缺少有效的网易云歌手 ID")
+        page = max(1, int(page or 1))
+        size = max(1, min(int(page_size or 30), 60))
+        try:
+            self._require_artist_login()
+            data = self._weapi("/api/v1/artist/songs", {
+                "id": int(aid), "offset": (page - 1) * size, "limit": size,
+                "order": "hot" if order != "time" else "time",
+            })
+            items = [self._artist_song_row(x, aid) for x in list(data.get("songs") or []) if isinstance(x, dict)]
+            total = int(data.get("total") or 0)
+            return {"sourcePlatform": "netease", "platformArtistId": aid, "items": items,
+                    "total": total, "page": page, "pageSize": size,
+                    "has_more": bool(items) and page * size < total}
+        except ProviderError:
+            raise
+        except Exception as e:
+            raise ProviderError(f"加载网易云歌手歌曲失败：{e}") from e
+
+    def artist_albums(self, artist_id: str, page: int = 1, page_size: int = 30) -> dict:
+        aid = str(artist_id or "").strip()
+        if not aid.isdigit():
+            raise ProviderError("缺少有效的网易云歌手 ID")
+        page = max(1, int(page or 1))
+        size = max(1, min(int(page_size or 30), 60))
+        try:
+            self._require_artist_login()
+            data = self._weapi(f"/api/artist/albums/{aid}", {
+                "id": int(aid), "offset": (page - 1) * size, "limit": size,
+            })
+            items = []
+            for a in list(data.get("hotAlbums") or []):
+                if not isinstance(a, dict) or not a.get("id"):
+                    continue
+                items.append({
+                    "platformAlbumId": str(a.get("id") or ""),
+                    "name": str(a.get("name") or "未知专辑"),
+                    "cover": str(a.get("picUrl") or "").replace("http://", "https://"),
+                    "year": format_release_time(a.get("publishTime") or ""),
+                    "trackCount": int(a.get("size") or 0),
+                    "sourcePlatform": "netease",
+                })
+            total = int(data.get("artist", {}).get("albumSize") or len(items)) if isinstance(data.get("artist"), dict) else len(items)
+            more = bool(data.get("more"))
+            return {"sourcePlatform": "netease", "platformArtistId": aid, "items": items,
+                    "total": total, "page": page, "pageSize": size,
+                    "has_more": more or (bool(items) and page * size < total)}
+        except ProviderError:
+            raise
+        except Exception as e:
+            raise ProviderError(f"加载网易云歌手专辑失败：{e}") from e
+
+    def album_songs(self, album_id: str, page: int = 1, page_size: int = 50) -> dict:
+        alid = str(album_id or "").strip()
+        if not alid.isdigit():
+            raise ProviderError("缺少有效的网易云专辑 ID")
+        page = max(1, int(page or 1))
+        size = max(1, min(int(page_size or 50), 80))
+        try:
+            self._require_artist_login()
+            data = self._weapi(f"/api/v1/album/{alid}", {})
+            songs = [self._artist_song_row(x) for x in list(data.get("songs") or []) if isinstance(x, dict)]
+            start = (page - 1) * size
+            items = songs[start:start + size]
+            a = data.get("album") or {}
+            album = {}
+            if isinstance(a, dict) and a.get("id"):
+                album = {
+                    "platformAlbumId": alid,
+                    "name": str(a.get("name") or ""),
+                    "cover": str(a.get("picUrl") or "").replace("http://", "https://"),
+                    "year": format_release_time(a.get("publishTime") or ""),
+                    "sourcePlatform": "netease",
+                }
+            total = len(songs)
+            return {"sourcePlatform": "netease", "platformAlbumId": alid, "album": album,
+                    "items": items, "total": total, "page": page, "pageSize": size,
+                    "has_more": bool(items) and page * size < total}
+        except ProviderError:
+            raise
+        except Exception as e:
+            raise ProviderError(f"加载网易云专辑歌曲失败：{e}") from e

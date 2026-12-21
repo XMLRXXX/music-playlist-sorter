@@ -991,3 +991,221 @@ class QQProvider(BaseProvider):
         q = f"{row.get('歌名', '')} {row.get('歌手', '')}".strip()
         return ("https://y.qq.com/n/ryqq/search?w=" + quote(q)) if q else "https://y.qq.com/"
 
+
+    # ---------------- 在线歌手主页（2.9.0） ----------------
+    def artist_capabilities(self) -> dict:
+        return {
+            "detail": True,
+            "hot_songs": True,
+            "all_songs": True,
+            "albums": True,
+            "album_songs": True,
+        }
+
+    @staticmethod
+    def _artist_song_row(song, artist_id: str = "") -> dict:
+        album = getattr(song, "album", None)
+        singers = getattr(song, "singer", None) or []
+        names = [str(getattr(s, "name", "") or "") for s in singers if str(getattr(s, "name", "") or "")]
+        pay = getattr(song, "pay", None)
+        vip = bool(
+            pay is not None and (
+                int(getattr(pay, "pay_play", 0) or 0) > 0
+                or int(getattr(pay, "pay_month", 0) or 0) > 0
+            )
+        )
+        try:
+            duration_ms = int(getattr(song, "interval", 0) or 0) * 1000
+        except (TypeError, ValueError):
+            duration_ms = 0
+        pub = str(getattr(song, "time_public", "") or "")
+        if not pub and album is not None:
+            pub = str(getattr(album, "time_public", "") or "")
+        album_mid = str(getattr(album, "mid", "") or "") if album is not None else ""
+        return {
+            "song_id": str(getattr(song, "id", "") or ""),
+            "mid": str(getattr(song, "mid", "") or ""),
+            "song_type": int(getattr(song, "type", 0) or 0),
+            "歌名": str(getattr(song, "name", "") or getattr(song, "title", "") or "未知歌曲"),
+            "歌手": " / ".join(names) or "未知歌手",
+            "专辑": str(getattr(album, "name", "") or "") if album is not None else "",
+            "专辑mid": album_mid,
+            "发行时间": format_release_time(pub),
+            "duration_ms": duration_ms,
+            "vip": vip,
+            "sourcePlatform": "qq",
+            "platformArtistId": str(artist_id or ""),
+        }
+
+    def search_artists(self, name: str, limit: int = 5) -> list[dict]:
+        q = str(name or "").strip()
+        if not q:
+            return []
+        async def run():
+            cred, client = await self._authed()
+            from qqmusic_api.modules.search import SearchType
+            resp = await client.search.search_by_type(q, SearchType.SINGER, num=max(1, min(int(limit or 5), 10)), page=1)
+            rows = []
+            for s in list(getattr(resp, "singer", []) or []):
+                mid = str(getattr(s, "mid", "") or "").strip()
+                if not mid:
+                    continue
+                pic = str(getattr(s, "pic", "") or "").replace("http://", "https://")
+                rows.append({
+                    "platformArtistId": mid,
+                    "platformArtistNumId": str(getattr(s, "id", "") or ""),
+                    "name": str(getattr(s, "name", "") or getattr(s, "title", "") or "").strip(),
+                    "avatar": pic,
+                    "area": "",
+                    "fans": None,
+                    "songCount": int(getattr(s, "song_num", 0) or 0),
+                    "albumCount": int(getattr(s, "album_num", 0) or 0),
+                    "sourcePlatform": "qq",
+                })
+                if len(rows) >= limit:
+                    break
+            return rows
+        try:
+            return asyncio.run(run())
+        except ProviderError:
+            raise
+        except Exception as e:
+            raise ProviderError(f"搜索 QQ 音乐歌手失败：{e}") from e
+
+    def artist_detail(self, artist_id: str) -> dict:
+        mid = str(artist_id or "").strip()
+        if not mid:
+            raise ProviderError("缺少 QQ 音乐歌手 MID")
+        async def run():
+            cred, client = await self._authed()
+            resp = await client.singer.get_desc([mid])
+            lst = list(getattr(resp, "singer_list", []) or [])
+            if not lst:
+                raise ProviderError("QQ 音乐没有找到这位歌手")
+            s = lst[0]
+            basic = getattr(s, "basic_info", None)
+            ex = getattr(s, "ex_info", None)
+            pic = getattr(s, "pic", None)
+            avatar = ""
+            if pic is not None:
+                avatar = str(getattr(pic, "pic", "") or getattr(pic, "big_white", "") or "")
+            avatar = avatar.replace("http://", "https://")
+            hot = []
+            total_songs = 0
+            try:
+                sr = await client.singer.get_songs_list(mid, 10, 1)
+                hot = [self._artist_song_row(x, mid) for x in list(getattr(sr, "song_list", []) or [])]
+                total_songs = int(getattr(sr, "total_num", 0) or 0)
+            except Exception:
+                hot = []
+            return {
+                "sourcePlatform": "qq",
+                "platformArtistId": mid,
+                "platformArtistNumId": str(getattr(basic, "id", "") or ""),
+                "name": str(getattr(basic, "name", "") or getattr(basic, "title", "") or "未知歌手"),
+                "avatar": avatar,
+                "area": str(getattr(ex, "area", "") or "") if ex is not None else "",
+                "fans": None,
+                "description": str(getattr(ex, "desc", "") or "") if ex is not None else "",
+                "foreignName": str(getattr(ex, "foreign_name", "") or "") if ex is not None else "",
+                "birthday": str(getattr(ex, "birthday", "") or "") if ex is not None else "",
+                "tags": [x for x in str(getattr(ex, "tag", "") or "").split(",") if x] if ex is not None else [],
+                "songCount": total_songs,
+                "albumCount": None,
+                "hotSongs": hot,
+                "capabilities": self.artist_capabilities(),
+            }
+        try:
+            return asyncio.run(run())
+        except ProviderError:
+            raise
+        except Exception as e:
+            raise ProviderError(f"加载 QQ 音乐歌手资料失败：{e}") from e
+
+    def artist_songs(self, artist_id: str, page: int = 1, page_size: int = 30,
+                     order: str = "hot") -> dict:
+        mid = str(artist_id or "").strip()
+        if not mid:
+            raise ProviderError("缺少 QQ 音乐歌手 MID")
+        page = max(1, int(page or 1))
+        size = max(1, min(int(page_size or 30), 60))
+        async def run():
+            cred, client = await self._authed()
+            r = await client.singer.get_songs_list(mid, size, page, order=(2 if order == "time" else 1))
+            items = [self._artist_song_row(x, mid) for x in list(getattr(r, "song_list", []) or [])]
+            total = int(getattr(r, "total_num", 0) or 0)
+            return {"sourcePlatform": "qq", "platformArtistId": mid, "items": items,
+                    "total": total, "page": page, "pageSize": size,
+                    "has_more": bool(items) and page * size < total}
+        try:
+            return asyncio.run(run())
+        except ProviderError:
+            raise
+        except Exception as e:
+            raise ProviderError(f"加载 QQ 音乐歌手歌曲失败：{e}") from e
+
+    def artist_albums(self, artist_id: str, page: int = 1, page_size: int = 30) -> dict:
+        mid = str(artist_id or "").strip()
+        if not mid:
+            raise ProviderError("缺少 QQ 音乐歌手 MID")
+        page = max(1, int(page or 1))
+        size = max(1, min(int(page_size or 30), 60))
+        async def run():
+            cred, client = await self._authed()
+            r = await client.singer.get_album_list(mid, size, page)
+            items = []
+            for a in list(getattr(r, "album_list", []) or []):
+                amid = str(getattr(a, "mid", "") or "").strip()
+                items.append({
+                    "platformAlbumId": amid,
+                    "name": str(getattr(a, "name", "") or getattr(a, "title", "") or "未知专辑"),
+                    "cover": f"https://y.gtimg.cn/music/photo_new/T002R300x300M000{amid}.jpg" if amid else "",
+                    "year": format_release_time(getattr(a, "time_public", "")),
+                    "trackCount": int(getattr(a, "total_num", 0) or 0),
+                    "sourcePlatform": "qq",
+                })
+            total = int(getattr(r, "total", 0) or 0)
+            return {"sourcePlatform": "qq", "platformArtistId": mid, "items": items,
+                    "total": total, "page": page, "pageSize": size,
+                    "has_more": bool(items) and page * size < total}
+        try:
+            return asyncio.run(run())
+        except ProviderError:
+            raise
+        except Exception as e:
+            raise ProviderError(f"加载 QQ 音乐歌手专辑失败：{e}") from e
+
+    def album_songs(self, album_id: str, page: int = 1, page_size: int = 50) -> dict:
+        amid = str(album_id or "").strip()
+        if not amid:
+            raise ProviderError("缺少 QQ 音乐专辑 MID")
+        page = max(1, int(page or 1))
+        size = max(1, min(int(page_size or 50), 80))
+        async def run():
+            cred, client = await self._authed()
+            r = await client.album.get_song(amid, size, page)
+            items = [self._artist_song_row(x) for x in list(getattr(r, "song_list", []) or [])]
+            total = int(getattr(r, "total_num", 0) or 0)
+            album = {}
+            try:
+                d = await client.album.get_detail(amid)
+                a = getattr(d, "album", None)
+                if a is not None:
+                    album = {
+                        "platformAlbumId": amid,
+                        "name": str(getattr(a, "name", "") or ""),
+                        "cover": f"https://y.gtimg.cn/music/photo_new/T002R300x300M000{amid}.jpg",
+                        "year": format_release_time(getattr(a, "time_public", "")),
+                        "sourcePlatform": "qq",
+                    }
+            except Exception:
+                album = {}
+            return {"sourcePlatform": "qq", "platformAlbumId": amid, "album": album,
+                    "items": items, "total": total, "page": page, "pageSize": size,
+                    "has_more": bool(items) and page * size < total}
+        try:
+            return asyncio.run(run())
+        except ProviderError:
+            raise
+        except Exception as e:
+            raise ProviderError(f"加载 QQ 音乐专辑歌曲失败：{e}") from e

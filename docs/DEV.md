@@ -44,6 +44,7 @@ python -m unittest discover -s tests -v
 - 旧版规划 / 规则覆盖 / 本地 HTTP API 测试保留。
 - PySide6 无界面冒烟测试：主窗口五个页面、筛选控件勾选级联。
 - v2.3：省略标签不设原生 tooltip、悬层滚动条在视口内并自动隐藏、预览行点击发出完整队列且按钮不冒泡、查看全部双击播放、音质档位与大小解析、音质小窗只列真实档位、播放栏显示实际档位并切档（`tests/test_v2_3_improvements.py`，8 项）。
+- Windows 2.9.0 / Android 0.5.35（`tests/test_v2_9_artist.py`、`tests/test_android_v0_5_35.py`）：在线歌手主页按平台与账号隔离、不跨平台补资料，热门/全部/专辑分页与专辑曲目，播放页歌手入口与底部播放条隐藏；双色渐变随机缓慢流动、后台暂停与减少动态效果；队列与错误提示按曲目来源平台及能力降级提示。
 - Android 0.5.34（`tests/test_android_v0_5_34.py`）：播放页/歌词页歌手入口与本地歌手信息页（歌曲/专辑、搜索、播放全部与随机播放）、歌曲列表字母封面缩小与浅色不撞色方案、喜欢爱心描边修边。
 - Windows 2.8.1 / Android 0.5.33（`tests/test_v2_8_player_and_icon.py`、`tests/test_android_v0_5_32.py`、`tests/test_android_v0_5_33.py`）：修复正在播放页重复播放条、音质小窗边框与播放条左区点击；C1 图标按 `docs/LOGO.md` 规范化并补 Android 单色主题图标；Android 自适应图标字形缩小留出边距。
 - Windows 2.8.0（`tests/test_v2_8_player_and_icon.py`）：C1「MS 音轨标」全平台图标与版本链路、正在播放页（歌名/歌手/队列/歌词高亮/点击跳转）、播放队列「下一首播放」/移除/清空、桌面歌词悬浮条、迷你播放模式、会话持久化与重启暂停恢复。
@@ -57,7 +58,7 @@ python -m unittest discover -s tests -v
 - Windows 2.6.0（`tests/test_v2_6_transfer.py`，7 项）：跨平台歌单搬家匹配、官方链接、任务/核对结果持久化与离屏对话框加载。
 - Android WebView Playwright 冒烟（`tests/test_android_ui_smoke.py`，5 项）：使用模拟 `AppBridge` 与种子 localStorage 验证启动读取真实数据、歌单详情缓存命中不发网络请求、按需读取后写缓存、虚拟滚动切换、局部勾选更新、喜欢筛选局部刷新与设置页版本/备份入口，0.5.28 HIG 外壳下歌单双列封面/列表切换持久化、迷你栏热区与全屏大封面、弹层焦点循环与 `inert`，0.5.30 分类与筛选「剔除歌手」搜索多选、摘要/命中数同步与生成方案沿用剔除条件，以及分隔线规则不会把筛选行、歌单曲目行和设置行整行染灰（浅色/深色）。未安装 `playwright` 或浏览器时自动跳过；安装后可单独运行：
   `python -m unittest tests.test_android_ui_smoke -v`（可用环境变量 `MUSICSORTER_CHROMIUM` 指定 Chromium 路径）。
-- 当前全量 269 项测试：`.venv` 全量运行 264 项通过、5 项 Playwright 冒烟因未安装依赖自动跳过；另用安装 Playwright 的 `/opt/python3.12/bin/python` 单独运行这 5 项冒烟通过。
+- 当前全量 291 项测试：`.venv` 全量运行 285 项通过、6 项 Playwright 冒烟因未安装依赖自动跳过；另用安装 Playwright 的 `/opt/python3.12/bin/python` 单独运行相关冒烟通过。
 
 Windows 打包由 GitHub Actions 工作流 `.github/workflows/build-windows.yml` 完成：推送 `v*` 标签后自动跑测试、用 PyInstaller 构建 `MusicSorter.exe`、跑 `--self-test`、生成 `SHA256SUMS.txt` 并发布 Release。本地手动构建可在 Windows 下执行：
 

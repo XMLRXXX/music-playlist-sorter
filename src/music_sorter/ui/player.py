@@ -540,8 +540,18 @@ class PlayerController(QObject):
     def volume(self) -> int:
         return int(self._volume)
 
+    def _row_platform(self, row: dict | None) -> str:
+        if isinstance(row, dict):
+            p = str(row.get("_platform") or row.get("sourcePlatform") or "").strip()
+            if p in ("qq", "netease"):
+                return p
+        return self.platform
+
+    def active_platform(self) -> str:
+        return self._row_platform(self._current_row if self._current_row is not None else None)
+
     def provider(self):
-        return self.state.platform(self.platform)
+        return self.state.platform(self.active_platform())
 
     def _ensure_player(self) -> bool:
         if self._player is not None:
@@ -745,6 +755,9 @@ class PlayerController(QObject):
         def start():
             self.platform = target_platform
             self.stop()
+            for r in rows_list:
+                if not str(r.get("_platform") or "").strip():
+                    r["_platform"] = target_platform
             self.queue = rows_list
             self.index = idx
             self._liked_all = bool(liked_all)
@@ -930,7 +943,8 @@ class PlayerController(QObject):
         self._loading = True
         self.available_qualities = []
         self.actual_quality_mode = ""
-        platform = self.platform
+        platform = self._row_platform(row)
+        self._current_platform = platform
         quality = self.quality_mode
         provider = self.state.platform(platform)
         key = song_key(row)
@@ -976,7 +990,7 @@ class PlayerController(QObject):
                         self._player.stop()
                     except Exception:
                         pass
-                self.error.emit(str(msg))
+                self.error.emit(self._enrich_play_error(str(msg), platform))
 
             run_task(self, work, done, failed)
 
@@ -1028,6 +1042,15 @@ class PlayerController(QObject):
                 self.comments_ready.emit({"count": 0, "display": "", "loading": False})
 
             run_task(self, cwork, cdone, cfailed)
+
+    def _enrich_play_error(self, message: str, platform: str) -> str:
+        other = "netease" if platform == "qq" else "qq"
+        other_name = "网易云音乐" if other == "netease" else "QQ 音乐"
+        text = str(message or "")
+        keywords = ("VIP", "会员", "版权", "付费", "受限", "下架", "地区", "试听", "无法播放", "登录")
+        if any(k in text for k in keywords):
+            return f"{text}。可切换到{other_name}搜索同一歌曲，不会自动跨平台播放或借用资料。"
+        return text
 
     def _on_info_ready(self, token: int, row: dict, platform: str, info) -> None:
         if token != self._resolve_token:
@@ -1380,7 +1403,7 @@ class PlayerController(QObject):
         self._loading = True
         self.loading_changed.emit(True)
         self.message.emit("在线播放失败，正在缓存到本地后重试…")
-        platform = self.platform
+        platform = self._row_platform(row)
         mode = self.quality_mode
         url = str(info.get("url") or "")
         cache_path = self._cache_path(info, row, platform, mode)
@@ -1438,13 +1461,13 @@ class PlayerController(QObject):
     def is_liked(self, row: dict | None) -> bool:
         if not row:
             return False
-        return song_key(row) in self._liked_set(self.platform)
+        return song_key(row) in self._liked_set(self.active_platform())
 
     def toggle_like(self) -> None:
         row = self._current_row
         if not row or self._like_busy:
             return
-        platform = self.platform
+        platform = self.active_platform()
         key = song_key(row)
         target = not self.is_liked(row)
         self._like_busy = True
@@ -1472,7 +1495,7 @@ class PlayerController(QObject):
             else:
                 liked_set.discard(key)
             current = self._current_row
-            if current is not None and song_key(current) == key and self.platform == platform:
+            if current is not None and song_key(current) == key and self.active_platform() == platform:
                 self.liked_changed.emit(bool(target))
             self.message.emit("已加入喜欢" if target else "已取消喜欢")
 
@@ -1505,7 +1528,7 @@ class PlayerController(QObject):
             self.message.emit(f"打开网页失败：{e}")
 
     def fetch_hot_comments(self, row: dict, owner, on_done, on_error) -> None:
-        platform = self.platform
+        platform = self._row_platform(row)
         provider = self.state.platform(platform)
         row_copy = dict(row)
         run_task(owner, lambda _log: provider.hot_comments(row_copy, 30), on_done, on_error)

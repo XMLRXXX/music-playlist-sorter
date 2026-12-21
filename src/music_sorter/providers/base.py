@@ -148,6 +148,38 @@ class BaseProvider(ABC):
         """歌曲对应的平台网页地址。"""
         return ""
 
+    # ---------------- 在线歌手主页（2.9.0） ----------------
+    def artist_capabilities(self) -> dict:
+        """平台歌手主页能力矩阵；不支持的项必须明确标记。"""
+        return {
+            "detail": False,
+            "hot_songs": False,
+            "all_songs": False,
+            "albums": False,
+            "album_songs": False,
+        }
+
+    def search_artists(self, name: str, limit: int = 5) -> list[dict]:
+        """按当前平台搜索歌手，返回 [{platformArtistId, name, avatar, area, fans}]。"""
+        raise ProviderError(f"{self.display_name or '当前平台'}暂不支持在线歌手搜索")
+
+    def artist_detail(self, artist_id: str) -> dict:
+        """返回当前平台歌手资料与热门歌曲；不得借用另一平台数据。"""
+        raise ProviderError(f"{self.display_name or '当前平台'}暂不支持在线歌手资料")
+
+    def artist_songs(self, artist_id: str, page: int = 1, page_size: int = 30,
+                     order: str = "hot") -> dict:
+        """返回 {items, total, has_more, page}，items 为统一歌曲行。"""
+        raise ProviderError(f"{self.display_name or '当前平台'}暂不支持在线歌手歌曲列表")
+
+    def artist_albums(self, artist_id: str, page: int = 1, page_size: int = 30) -> dict:
+        """返回 {items, total, has_more, page}，items 为统一专辑行。"""
+        raise ProviderError(f"{self.display_name or '当前平台'}暂不支持在线歌手专辑列表")
+
+    def album_songs(self, album_id: str, page: int = 1, page_size: int = 50) -> dict:
+        """返回 {items, total, has_more, page, album}。"""
+        raise ProviderError(f"{self.display_name or '当前平台'}暂不支持在线专辑曲目")
+
     def close(self) -> None:
         pass
 

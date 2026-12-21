@@ -805,6 +805,10 @@ public class QqClient {
         row.put("artist", artist.length() == 0 ? "未知歌手" : artist.toString());
         JSONObject album = song.optJSONObject("album");
         row.put("album", album == null ? "" : s(album, "name"));
+        row.put("albumMid", album == null ? "" : s(album, "mid"));
+        JSONObject pay = song.optJSONObject("pay");
+        boolean vip = pay != null && (toInt(pay.opt("pay_play"), 0) > 0 || toInt(pay.opt("pay_month"), 0) > 0);
+        row.put("vip", vip);
         String pub = s(song, "time_public");
         String year = "";
         if (pub.length() >= 4) {
@@ -2157,5 +2161,275 @@ public class QqClient {
         } catch (Exception e) {
             throw new QqException("搜索原唱失败：" + (e.getMessage() == null ? "未知错误" : e.getMessage()));
         }
+    }
+    // ---------------- 在线歌手主页（v0.5.35） ----------------
+    private static String firstYear(String text) {
+        String t = text == null ? "" : text.trim();
+        return t.length() >= 4 && t.substring(0, 4).matches("\\d{4}") ? t.substring(0, 4) : t;
+    }
+
+    public JSONArray searchArtists(String query, int limit) throws QqException {
+        requireCredential();
+        String keyword = query == null ? "" : query.trim();
+        if (keyword.isEmpty()) return new JSONArray();
+        try {
+            int n = limit <= 0 ? 5 : Math.min(limit, 10);
+            Map<String, String> params = new LinkedHashMap<>();
+            params.put("format", "json");
+            params.put("p", "1");
+            params.put("n", String.valueOf(n));
+            params.put("w", keyword);
+            params.put("t", "9");
+            String url = buildUrl("https://c.y.qq.com/soso/fcgi-bin/client_search_cp", params);
+            Map<String, String> h = headers("User-Agent", UA_WEB, "Referer", "https://y.qq.com/");
+            HttpResult r = request("GET", url, h, null, true);
+            if (r.status != 200) throw new QqException("搜索 QQ 音乐歌手失败（HTTP " + r.status + "）");
+            JSONObject root = new JSONObject(r.text());
+            JSONObject data = root.optJSONObject("data");
+            JSONObject singer = data == null ? null : data.optJSONObject("singer");
+            JSONArray list = singer == null ? null : singer.optJSONArray("list");
+            JSONArray out = new JSONArray();
+            if (list != null) {
+                for (int i = 0; i < list.length() && i < n; i++) {
+                    JSONObject row = list.optJSONObject(i);
+                    if (row == null) continue;
+                    String mid = row.optString("singerMID", "").trim();
+                    if (mid.isEmpty()) continue;
+                    JSONObject o = new JSONObject();
+                    o.put("platformArtistId", mid);
+                    o.put("platformArtistNumId", row.optString("singerID", ""));
+                    o.put("name", row.optString("singerName", "").trim());
+                    o.put("avatar", httpsify(row.optString("singerPic", "")));
+                    o.put("area", "");
+                    o.put("fans", JSONObject.NULL);
+                    o.put("songCount", row.optInt("songNum", 0));
+                    o.put("albumCount", row.optInt("albumNum", 0));
+                    o.put("sourcePlatform", "qq");
+                    out.put(o);
+                }
+            }
+            return out;
+        } catch (QqException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new QqException("搜索 QQ 音乐歌手失败：" + (e.getMessage() == null ? "未知错误" : e.getMessage()));
+        }
+    }
+
+    public JSONObject getArtistSongs(String mid, int page, int size, String order) throws QqException {
+        JSONObject cred = requireCredential();
+        String singerMid = mid == null ? "" : mid.trim();
+        if (singerMid.isEmpty()) throw new QqException("缺少 QQ 音乐歌手 MID");
+        int p = Math.max(1, page);
+        int n = Math.max(1, Math.min(size <= 0 ? 30 : size, 60));
+        try {
+            JSONObject param = new JSONObject();
+            param.put("singerMid", singerMid);
+            param.put("order", "time".equals(order) ? 2 : 1);
+            param.put("number", n);
+            param.put("begin", (p - 1) * n);
+            CgiResp cr = cgi("musichall.song_list_server", "GetSingerSongList", param, null, cred, false);
+            JSONObject data = cr.data == null ? new JSONObject() : cr.data;
+            JSONArray list = data.optJSONArray("song_list");
+            JSONArray items = new JSONArray();
+            if (list != null) {
+                for (int i = 0; i < list.length(); i++) {
+                    JSONObject wrap = list.optJSONObject(i);
+                    if (wrap == null) continue;
+                    JSONObject sg = wrap.optJSONObject("songInfo");
+                    if (sg == null) sg = wrap;
+                    JSONObject row = songRow(sg);
+                    row.put("sourcePlatform", "qq");
+                    row.put("platformArtistId", singerMid);
+                    items.put(row);
+                }
+            }
+            int total = data.optInt("total_num", items.length());
+            JSONObject out = new JSONObject();
+            out.put("ok", true);
+            out.put("sourcePlatform", "qq");
+            out.put("platformArtistId", singerMid);
+            out.put("items", items);
+            out.put("total", total);
+            out.put("page", p);
+            out.put("hasMore", items.length() > 0 && p * n < total);
+            return out;
+        } catch (QqException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new QqException("加载 QQ 音乐歌手歌曲失败：" + (e.getMessage() == null ? "未知错误" : e.getMessage()));
+        }
+    }
+
+    public JSONObject getArtistDetail(String mid) throws QqException {
+        JSONObject cred = requireCredential();
+        String singerMid = mid == null ? "" : mid.trim();
+        if (singerMid.isEmpty()) throw new QqException("缺少 QQ 音乐歌手 MID");
+        try {
+            JSONObject param = new JSONObject();
+            param.put("singer_mids", new JSONArray().put(singerMid));
+            param.put("group_singer", true);
+            param.put("wiki_singer", true);
+            param.put("ex_singer", true);
+            param.put("pic", true);
+            param.put("photos", true);
+            CgiResp cr = cgi("music.musichallSinger.SingerInfoInter", "GetSingerDetail", param, null, cred, false);
+            JSONArray list = cr.data == null ? null : cr.data.optJSONArray("singer_list");
+            if (list == null || list.length() == 0) throw new QqException("QQ 音乐没有找到这位歌手");
+            JSONObject s = list.optJSONObject(0);
+            JSONObject basic = s == null ? null : s.optJSONObject("basic_info");
+            JSONObject ex = s == null ? null : s.optJSONObject("ex_info");
+            JSONObject pic = s == null ? null : s.optJSONObject("pic");
+            String name = basic == null ? "" : s_trim(basic, "name");
+            if (name.isEmpty()) name = basic == null ? "" : s_trim(basic, "title");
+            String avatar = "";
+            if (pic != null) {
+                avatar = s_trim(pic, "pic");
+                if (avatar.isEmpty()) avatar = s_trim(pic, "big_white");
+            }
+            JSONObject out = new JSONObject();
+            out.put("ok", true);
+            out.put("sourcePlatform", "qq");
+            out.put("platformArtistId", singerMid);
+            out.put("platformArtistNumId", basic == null ? "" : s(basic, "id"));
+            out.put("name", name.isEmpty() ? "未知歌手" : name);
+            out.put("avatar", httpsify(avatar));
+            out.put("area", ex == null ? "" : s_trim(ex, "area"));
+            out.put("fans", JSONObject.NULL);
+            out.put("description", ex == null ? "" : s_trim(ex, "desc"));
+            out.put("foreignName", ex == null ? "" : s_trim(ex, "foreign_name"));
+            out.put("birthday", ex == null ? "" : s_trim(ex, "birthday"));
+            JSONArray tags = new JSONArray();
+            if (ex != null) {
+                String tag = s_trim(ex, "tag");
+                if (!tag.isEmpty()) {
+                    for (String part : tag.split(",")) if (!part.trim().isEmpty()) tags.put(part.trim());
+                }
+            }
+            out.put("tags", tags);
+            JSONArray hot = new JSONArray();
+            int totalSongs = 0;
+            try {
+                JSONObject sr = getArtistSongs(singerMid, 1, 10, "hot");
+                JSONArray items = sr.optJSONArray("items");
+                if (items != null) hot = items;
+                totalSongs = sr.optInt("total", hot.length());
+            } catch (Exception ignored) {}
+            out.put("hotSongs", hot);
+            out.put("songCount", totalSongs);
+            out.put("albumCount", JSONObject.NULL);
+            JSONObject caps = new JSONObject();
+            caps.put("detail", true);
+            caps.put("hot_songs", true);
+            caps.put("all_songs", true);
+            caps.put("albums", true);
+            caps.put("album_songs", true);
+            out.put("capabilities", caps);
+            return out;
+        } catch (QqException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new QqException("加载 QQ 音乐歌手资料失败：" + (e.getMessage() == null ? "未知错误" : e.getMessage()));
+        }
+    }
+
+    public JSONObject getArtistAlbums(String mid, int page, int size) throws QqException {
+        JSONObject cred = requireCredential();
+        String singerMid = mid == null ? "" : mid.trim();
+        if (singerMid.isEmpty()) throw new QqException("缺少 QQ 音乐歌手 MID");
+        int p = Math.max(1, page);
+        int n = Math.max(1, Math.min(size <= 0 ? 30 : size, 60));
+        try {
+            JSONObject param = new JSONObject();
+            param.put("singerMid", singerMid);
+            param.put("order", 1);
+            param.put("number", n);
+            param.put("begin", (p - 1) * n);
+            CgiResp cr = cgi("music.musichallAlbum.AlbumListServer", "GetAlbumList", param, null, cred, false);
+            JSONObject data = cr.data == null ? new JSONObject() : cr.data;
+            JSONArray list = data.optJSONArray("album_list");
+            JSONArray items = new JSONArray();
+            if (list != null) {
+                for (int i = 0; i < list.length(); i++) {
+                    JSONObject a = list.optJSONObject(i);
+                    if (a == null) continue;
+                    String amid = s_trim(a, "mid");
+                    if (amid.isEmpty()) continue;
+                    JSONObject o = new JSONObject();
+                    o.put("platformAlbumId", amid);
+                    o.put("name", s_trim(a, "name").isEmpty() ? s_trim(a, "title") : s_trim(a, "name"));
+                    o.put("cover", "https://y.gtimg.cn/music/photo_new/T002R300x300M000" + amid + ".jpg");
+                    o.put("year", firstYear(s_trim(a, "time_public")));
+                    o.put("trackCount", a.optInt("total_num", 0));
+                    o.put("sourcePlatform", "qq");
+                    items.put(o);
+                }
+            }
+            int total = data.optInt("total", items.length());
+            JSONObject out = new JSONObject();
+            out.put("ok", true);
+            out.put("sourcePlatform", "qq");
+            out.put("platformArtistId", singerMid);
+            out.put("items", items);
+            out.put("total", total);
+            out.put("page", p);
+            out.put("hasMore", items.length() > 0 && p * n < total);
+            return out;
+        } catch (QqException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new QqException("加载 QQ 音乐歌手专辑失败：" + (e.getMessage() == null ? "未知错误" : e.getMessage()));
+        }
+    }
+
+    public JSONObject getAlbumSongs(String albumMid, int page, int size) throws QqException {
+        JSONObject cred = requireCredential();
+        String amid = albumMid == null ? "" : albumMid.trim();
+        if (amid.isEmpty()) throw new QqException("缺少 QQ 音乐专辑 MID");
+        int p = Math.max(1, page);
+        int n = Math.max(1, Math.min(size <= 0 ? 50 : size, 80));
+        try {
+            JSONObject param = new JSONObject();
+            param.put("albumMid", amid);
+            param.put("begin", (p - 1) * n);
+            param.put("num", n);
+            CgiResp cr = cgi("music.musichallAlbum.AlbumSongList", "GetAlbumSongList", param, null, cred, false);
+            JSONObject data = cr.data == null ? new JSONObject() : cr.data;
+            JSONArray list = data.optJSONArray("song_list");
+            JSONArray items = new JSONArray();
+            if (list != null) {
+                for (int i = 0; i < list.length(); i++) {
+                    JSONObject wrap = list.optJSONObject(i);
+                    if (wrap == null) continue;
+                    JSONObject sg = wrap.optJSONObject("songInfo");
+                    if (sg == null) sg = wrap;
+                    JSONObject row = songRow(sg);
+                    row.put("sourcePlatform", "qq");
+                    items.put(row);
+                }
+            }
+            int total = data.optInt("total_num", items.length());
+            JSONObject out = new JSONObject();
+            out.put("ok", true);
+            out.put("sourcePlatform", "qq");
+            out.put("platformAlbumId", amid);
+            out.put("items", items);
+            out.put("total", total);
+            out.put("page", p);
+            out.put("hasMore", items.length() > 0 && p * n < total);
+            JSONObject album = new JSONObject();
+            album.put("platformAlbumId", amid);
+            album.put("sourcePlatform", "qq");
+            out.put("album", album);
+            return out;
+        } catch (QqException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new QqException("加载 QQ 音乐专辑歌曲失败：" + (e.getMessage() == null ? "未知错误" : e.getMessage()));
+        }
+    }
+
+    private static String s_trim(JSONObject o, String key) {
+        return s(o, key).trim();
     }
 }
