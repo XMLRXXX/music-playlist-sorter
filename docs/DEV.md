@@ -44,12 +44,13 @@ python -m unittest discover -s tests -v
 - 旧版规划 / 规则覆盖 / 本地 HTTP API 测试保留。
 - PySide6 无界面冒烟测试：主窗口五个页面、筛选控件勾选级联。
 - v2.3：省略标签不设原生 tooltip、悬层滚动条在视口内并自动隐藏、预览行点击发出完整队列且按钮不冒泡、查看全部双击播放、音质档位与大小解析、音质小窗只列真实档位、播放栏显示实际档位并切档（`tests/test_v2_3_improvements.py`，8 项）。
+- Android 0.5.29（`tests/test_android_v0_5_29.py`，3 项）：分类与筛选页「歌手」行及歌单曲目行分隔线覆盖回归，校验分隔线只作用于伪元素或边框，浅深色下列表行表面保持透明。
 - Android 0.5.28（`tests/test_android_v0_5_28.py`，9 项）：Apple HIG 不透明内容卡片与玻璃控制层、系统字体 200% 与双指缩放、44dp 触控热区、浅深色对比度 token、歌单大封面/紧凑列表切换与持久化、歌曲封面与新版迷你播放栏、全屏大封面、安全区外弹层焦点循环与 `inert` 背景、CSS 括号平衡与 JS 语法。
 - Android 0.5.27（`tests/test_android_v0_5_27.py`，10 项）：本地存储写入失败兜底与完整备份恢复、启动初始化顺序、歌单详情虚拟滚动与局部刷新、网易云列表优先同步与 15 分钟详情缓存、隐藏读取 WebView 复用、版本/文档一致、前端模块拆分及 Node 行为测试。
 - Windows 2.6.0（`tests/test_v2_6_transfer.py`，7 项）：跨平台歌单搬家匹配、官方链接、任务/核对结果持久化与离屏对话框加载。
-- Android WebView Playwright 冒烟（`tests/test_android_ui_smoke.py`，3 项）：使用模拟 `AppBridge` 与种子 localStorage 验证启动读取真实数据、歌单详情缓存命中不发网络请求、按需读取后写缓存、虚拟滚动切换、局部勾选更新、喜欢筛选局部刷新与设置页版本/备份入口，以及 0.5.28 HIG 外壳下歌单双列封面/列表切换持久化、迷你栏热区与全屏大封面、弹层焦点循环与 `inert`。未安装 `playwright` 或浏览器时自动跳过；安装后可单独运行：
+- Android WebView Playwright 冒烟（`tests/test_android_ui_smoke.py`，4 项）：使用模拟 `AppBridge` 与种子 localStorage 验证启动读取真实数据、歌单详情缓存命中不发网络请求、按需读取后写缓存、虚拟滚动切换、局部勾选更新、喜欢筛选局部刷新与设置页版本/备份入口，0.5.28 HIG 外壳下歌单双列封面/列表切换持久化、迷你栏热区与全屏大封面、弹层焦点循环与 `inert`，以及分隔线规则不会把筛选行、歌单曲目行和设置行整行染灰（浅色/深色）。未安装 `playwright` 或浏览器时自动跳过；安装后可单独运行：
   `python -m unittest tests.test_android_ui_smoke -v`（可用环境变量 `MUSICSORTER_CHROMIUM` 指定 Chromium 路径）。
-- 当前全量 234 项测试：`.venv` 全量运行 231 项通过、3 项 Playwright 冒烟因未安装依赖自动跳过；另用安装 Playwright 的 `/opt/python3.12/bin/python` 单独运行这 3 项冒烟通过。
+- 当前全量 238 项测试：`.venv` 全量运行 234 项通过、4 项 Playwright 冒烟因未安装依赖自动跳过；另用安装 Playwright 的 `/opt/python3.12/bin/python` 单独运行这 4 项冒烟通过。
 
 Windows 打包由 GitHub Actions 工作流 `.github/workflows/build-windows.yml` 完成：推送 `v*` 标签后自动跑测试、用 PyInstaller 构建 `MusicSorter.exe`、跑 `--self-test`、生成 `SHA256SUMS.txt` 并发布 Release。本地手动构建可在 Windows 下执行：
 

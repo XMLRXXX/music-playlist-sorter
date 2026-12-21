@@ -311,6 +311,60 @@ class AndroidUiSmokeTests(unittest.TestCase):
         finally:
             context.close()
 
+    def test_divider_rules_do_not_tint_whole_rows(self):
+        context, page, errors = self._open_page()
+        try:
+            # 分类与筛选第 3 步：流派与歌手两行都应是透明底，不能整行染灰
+            page.click('#nav [data-tab="wizard"]')
+            page.wait_for_selector('#main [data-action="wz-next"]')
+            page.click('#main [data-action="wz-next"]')
+            page.wait_for_timeout(120)
+            page.click('#main [data-action="wz-next"]')
+            page.wait_for_selector('.wizard-filter-card')
+            def wizard_row_bgs():
+                return page.evaluate(
+                    "Array.from(document.querySelectorAll('.wizard-filter-card .setting-row')).map(b => getComputedStyle(b).backgroundColor)"
+                )
+            self.assertEqual(wizard_row_bgs(), ["rgba(0, 0, 0, 0)", "rgba(0, 0, 0, 0)"])
+
+            # 打开并关闭歌手弹层后，行背景仍保持干净
+            page.click('[data-action="open-wizard-artist"]')
+            page.wait_for_selector('#sheet-root .sheet-close')
+            page.click('#sheet-root .sheet-close')
+            page.wait_for_timeout(180)
+            self.assertEqual(wizard_row_bgs(), ["rgba(0, 0, 0, 0)", "rgba(0, 0, 0, 0)"])
+
+            # 深色模式同样不整行渲染成分隔线底色
+            page.evaluate("document.documentElement.setAttribute('data-theme', 'dark')")
+            page.wait_for_timeout(80)
+            self.assertEqual(wizard_row_bgs(), ["rgba(0, 0, 0, 0)", "rgba(0, 0, 0, 0)"])
+            page.evaluate("document.documentElement.setAttribute('data-theme', 'light')")
+
+            # 歌单详情：除选中/播放行外，其余曲目行保持透明底，仅保留 1px 分隔线
+            page.click('#nav [data-tab="library"]')
+            page.wait_for_selector('.library-seg-item[data-view="playlists"]')
+            page.click('.library-seg-item[data-view="playlists"]')
+            page.wait_for_selector('button.pl-list-row[data-id="7001"]')
+            page.click('button.pl-list-row[data-id="7001"]')
+            page.wait_for_selector('.pl-track-row')
+            track_bgs = page.evaluate(
+                "Array.from(document.querySelectorAll('.pl-track-row')).slice(1).map(r => getComputedStyle(r).backgroundColor)"
+            )
+            self.assertGreater(len(track_bgs), 0)
+            self.assertEqual(set(track_bgs), {"rgba(0, 0, 0, 0)"})
+
+            # 设置页全部 setting-row 同样应透明，只由 ::before 负责分隔线
+            page.click('#nav [data-tab="profile"]')
+            page.wait_for_selector('.settings-card .setting-row')
+            setting_bgs = page.evaluate(
+                "Array.from(document.querySelectorAll('.settings-card .setting-row')).map(r => getComputedStyle(r).backgroundColor)"
+            )
+            self.assertGreater(len(setting_bgs), 2)
+            self.assertEqual(set(setting_bgs), {"rgba(0, 0, 0, 0)"})
+            self.assertEqual(errors, [])
+        finally:
+            context.close()
+
 
 if __name__ == "__main__":
     unittest.main()

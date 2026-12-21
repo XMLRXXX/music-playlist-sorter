@@ -3346,9 +3346,11 @@ html[data-theme="dark"] .about-stat {
 }
 .list-card .song-row + .song-row::before,
 .settings-card .setting-row + .setting-row::before,
+.wizard-filter-card .setting-row + .setting-row::before {
+  background: var(--content-divider) !important;
+}
 .list-card .pl-track-row + .pl-track-row,
 .wizard-filter-card .setting-row + .setting-row {
-  background: var(--content-divider) !important;
   border-top-color: var(--content-divider) !important;
 }
 .list-card .song-row:active, .list-card .pl-track-row:active,
