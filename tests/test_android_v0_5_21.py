@@ -110,7 +110,9 @@ class AndroidStaticTests(unittest.TestCase):
         self.assertGreater(idx, 0)
         end = self.app_js.find("function updatePlayerProgressDom", idx)
         seg = self.app_js[idx:end if end > idx else idx + 2500]
-        self.assertNotIn("player-mini-like", seg)
+        # v0.5.28 起迷你栏恢复喜欢与下一首快捷按钮；仍不内嵌完整队列按钮和拖动进度条
+        self.assertIn("player-mini-like", seg)
+        self.assertIn("player-next", seg)
         self.assertNotIn("player-queue-btn", seg)
         self.assertNotIn("player-seek", seg)
 

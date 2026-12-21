@@ -2,7 +2,7 @@
 (function () {
   'use strict';
 
-  const APP_VERSION = '0.5.27';
+  const APP_VERSION = '0.5.28';
   const DESKTOP_VERSION = '2.6.0';
   const STORAGE_KEY = 'musicsorter_android_v1';
   const BACKUP_VERSION = 2;
@@ -102,6 +102,7 @@
     plus: '<path d="M12 5v14M5 12h14"/>',
     tag: '<path d="M3.5 12.2V5a1.5 1.5 0 0 1 1.5-1.5h7.2l8.3 8.3a1.5 1.5 0 0 1 0 2.1l-6.1 6.1a1.5 1.5 0 0 1-2.1 0L3.5 12.2Z"/><circle cx="8" cy="8" r="1.3"/>',
     list: '<path d="M8 6h12M8 12h12M8 18h12"/><circle cx="4" cy="6" r="1"/><circle cx="4" cy="12" r="1"/><circle cx="4" cy="18" r="1"/>',
+    grid: '<rect x="3.5" y="3.5" width="7" height="7" rx="2"/><rect x="13.5" y="3.5" width="7" height="7" rx="2"/><rect x="3.5" y="13.5" width="7" height="7" rx="2"/><rect x="13.5" y="13.5" width="7" height="7" rx="2"/>',
     clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7.5V12l3 2"/>',
     more: '<circle cx="5" cy="12" r="1.5"/><circle cx="12" cy="12" r="1.5"/><circle cx="19" cy="12" r="1.5"/>',
     'more-vertical': '<circle cx="12" cy="5" r="1.4"/><circle cx="12" cy="12" r="1.4"/><circle cx="12" cy="19" r="1.4"/>',
@@ -502,6 +503,7 @@
     plMergeDelSrc: false,
     plMergeName: '',
     plQuery: '',
+    plView: 'grid',
     taxDraft: null,
     taxRenames: [],
     taxSel: null,
@@ -1469,6 +1471,95 @@
     document.body.classList.toggle('modal-open', !!ui.sheet || !!ui.preview || !!ui.syncing || !!ui.writing);
   }
 
+  // v0.5.28：弹层与全屏播放页焦点管理（HIG：焦点进入、循环、背景 inert、关闭后归还）
+  const modalA11y = { root: null, dialog: null, opener: null, busy: false };
+  function activeModalRoot() {
+    const sheet = qs('#sheet-root .sheet');
+    if (sheet) return qs('#sheet-root');
+    const preview = qs('#preview-root .preview-screen');
+    if (preview) return qs('#preview-root');
+    if (player.fullOpen) {
+      const fp = qs('#full-player-root .fp-full:not(.closing)');
+      if (fp) return qs('#full-player-root');
+    }
+    return null;
+  }
+  function modalFocusables(root) {
+    if (!root) return [];
+    return Array.from(root.querySelectorAll('button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])')).filter(function (el) {
+      if (el.closest('[hidden]') || el.getAttribute('aria-hidden') === 'true') return false;
+      const r = el.getBoundingClientRect();
+      return r.width > 1 && r.height > 1 && getComputedStyle(el).visibility !== 'hidden';
+    });
+  }
+  function syncModalA11y() {
+    if (modalA11y.busy) return;
+    modalA11y.busy = true;
+    try {
+      const root = activeModalRoot();
+      const dialog = root ? (root.querySelector('[role="dialog"]') || root.firstElementChild) : null;
+      const prevRoot = modalA11y.root;
+      const prevDialog = modalA11y.dialog;
+      const app = qs('#app');
+      if (root && root !== prevRoot) {
+        const ae = document.activeElement;
+        if (ae && ae !== document.body && !root.contains(ae)) modalA11y.opener = ae;
+      }
+      if (app) {
+        Array.from(app.children).forEach(function (el) {
+          const keep = !root || el === root || el.id === 'toast';
+          if (!keep && root) {
+            el.setAttribute('inert', '');
+            el.setAttribute('data-modal-inert', '1');
+            el.setAttribute('aria-hidden', 'true');
+          } else if (el.getAttribute('data-modal-inert') === '1') {
+            el.removeAttribute('inert');
+            el.removeAttribute('data-modal-inert');
+            el.removeAttribute('aria-hidden');
+          }
+        });
+      }
+      if (root && dialog) {
+        dialog.setAttribute('tabindex', '-1');
+        const ae = document.activeElement;
+        if (!dialog.contains(ae) && (dialog !== prevDialog || !prevRoot)) {
+          const preferred = dialog.querySelector('.sheet-close, .fp-close') || modalFocusables(root)[0] || dialog;
+          try { preferred.focus({ preventScroll: true }); } catch (e) { try { preferred.focus(); } catch (e2) {} }
+        }
+      } else if (!root && prevRoot) {
+        const op = modalA11y.opener;
+        modalA11y.opener = null;
+        if (op && op.isConnected) {
+          try { op.focus({ preventScroll: true }); } catch (e) { try { op.focus(); } catch (e2) {} }
+        }
+      }
+      modalA11y.root = root || null;
+      modalA11y.dialog = root ? dialog : null;
+    } finally {
+      modalA11y.busy = false;
+    }
+  }
+  // Tab / Shift+Tab 在当前弹层内循环
+  document.addEventListener('keydown', function (e) {
+    if (e.key !== 'Tab' || modalA11y.busy) return;
+    const root = modalA11y.root || activeModalRoot();
+    if (!root) return;
+    const list = modalFocusables(root);
+    if (!list.length) { e.preventDefault(); return; }
+    const first = list[0];
+    const last = list[list.length - 1];
+    const active = document.activeElement;
+    if (e.shiftKey) {
+      if (active === first || !root.contains(active)) {
+        e.preventDefault();
+        last.focus({ preventScroll: true });
+      }
+    } else if (active === last || !root.contains(active)) {
+      e.preventDefault();
+      first.focus({ preventScroll: true });
+    }
+  }, true);
+
   // ── 渲染：喜欢管理 ─────────────────────────────────────
   function counts() {
     return {
@@ -1513,6 +1604,14 @@
     else if (ui.filter === 'pending') { title = '没有待复核的歌曲'; sub = '补完分类后「待复核」标记会自动移除。'; }
     return '<div class="list-card"><div class="empty-state"><div class="empty-icon">' + icon(ui.query.trim() ? 'search' : 'check-circle') + '</div><div class="empty-title">' + esc(title) + '</div><div class="empty-sub">' + esc(sub) + '</div></div></div>';
   }
+  function songCoverHtml(track, cls) {
+    const h = songHash(track || {});
+    const h1 = h % 360;
+    const h2 = (h1 + 56 + (h % 43)) % 360;
+    const title = String(track && track.title || '').trim();
+    const letter = (title ? (Array.from(title)[0] || '♪') : '♪').toUpperCase();
+    return '<span class="song-cover ' + (cls || '') + '" style="--sc-h:' + h1 + ';--sc-h2:' + h2 + '" aria-hidden="true"><span class="song-cover-letter">' + esc(letter) + '</span></span>';
+  }
   function songRowHtml(row) {
     const checked = ui.selected.has(row.key);
     const unclass = isUnclassified(row);
@@ -1524,6 +1623,7 @@
     const active = !!player.current && player.playlistId === 'likes' && !!sid && String(player.current.songId || '') === sid;
     return '<div class="song-row ' + (checked ? 'selected ' : '') + (active ? 'current ' : '') + (active && player.playing && !player.loading ? 'playing ' : '') + (invalid ? 'is-invalid ' : '') + '" data-row-key="' + attr(row.key) + '" data-song-id="' + attr(sid) + '">' +
       '<button class="song-main" type="button" data-action="likes-track-play" data-key="' + attr(row.key) + '" aria-label="播放 ' + attr(row.title) + '">' +
+        songCoverHtml(row, 'song-cover-list' + (active && player.playing && !player.loading ? ' is-live' : '')) +
         '<span class="song-info"><span class="song-title">' + esc(row.title) + '</span><span class="song-sub">' + esc(row.artist) + (row.album ? ' · ' + esc(row.album) : '') + '</span></span>' +
         '<span class="song-tags"><span class="tag-line"><span class="tag ' + tagTone + '">' + esc(tags[0]) + '</span>' + (more > 0 ? '<span class="tag more">+' + more + '</span>' : '') + '</span>' + (invalid ? '<span class="pending-label invalid-label">QQ已失效</span>' : (row.pending ? '<span class="pending-label">待复核</span>' : '')) + '</span>' +
       '</button>' +
@@ -1907,6 +2007,15 @@
     render();
     window.scrollTo(0, 0);
   }
+  const PL_VIEW_KEY = 'musicsorter_android_plview_v1';
+  function readPlViewPref() {
+    try {
+      return localStorage.getItem(PL_VIEW_KEY) === 'list' ? 'list' : 'grid';
+    } catch (e) { return 'grid'; }
+  }
+  function savePlViewPref() {
+    try { localStorage.setItem(PL_VIEW_KEY, ui.plView === 'list' ? 'list' : 'grid'); } catch (e) {}
+  }
   function playlistListMatchesQuery(p, q) {
     if (!q) return true;
     if (String(p.name || '').toLowerCase().indexOf(q) >= 0) return true;
@@ -1932,6 +2041,7 @@
     if (q && !editable.length && !readonly.length) {
       return '<div class="list-card"><div class="empty-state"><div class="empty-icon">' + icon('search') + '</div><div class="empty-title">没有匹配的歌单</div><div class="empty-sub">换个歌单名、歌名或歌手关键词再试。</div><button class="btn btn-secondary btn-sm" type="button" data-action="pl-clear-search" style="margin-top:12px">清空搜索</button></div></div>';
     }
+    const gridMode = ui.plView !== 'list' && !selMode;
     const row = function (p) {
       const ro = !isEditablePlaylist(p);
       const coverTone = ro ? 'ro' : playlistCoverTone(p);
@@ -1944,25 +2054,38 @@
           '<span class="playlist-cover ' + coverTone + '">' + icon(ro ? 'heart' : 'playlist') + '</span>' + meta +
           (ro ? '<span class="pl-ro-tag">只读</span>' : '') + '</button>';
       }
+      if (gridMode) {
+        return '<button class="pl-list-row pl-grid-card ' + (ro ? 'is-readonly ' : '') + coverTone + '" type="button" data-action="open-playlist" data-id="' + attr(p.id) + '" data-editable="' + (ro ? '0' : '1') + '" aria-label="打开歌单：' + attr(p.name) + '">' +
+          '<span class="playlist-cover pl-grid-cover ' + coverTone + '">' + icon(ro ? 'heart' : 'playlist') + '</span>' + meta +
+          '<span class="pl-grid-open" aria-hidden="true">' + icon('play' ) + '</span>' +
+          (ro ? '<span class="pl-ro-tag">只读</span>' : '') + '</button>';
+      }
       return '<button class="setting-row pl-list-row ' + (ro ? '' : coverTone) + '" type="button" data-action="open-playlist" data-id="' + attr(p.id) + '" data-editable="' + (ro ? '0' : '1') + '">' +
         '<span class="playlist-cover ' + coverTone + '">' + icon(ro ? 'heart' : 'playlist') + '</span>' + meta +
         icon('chevron-right') + '</button>';
     };
+    const listWrap = function (items, emptyText) {
+      if (!items.length) return '<div class="settings-card"><div class="pl-empty-line">' + emptyText + '</div></div>';
+      if (gridMode) return '<div class="pl-grid">' + items.map(row).join('') + '</div>';
+      return '<div class="settings-card">' + items.map(row).join('') + '</div>';
+    };
     const allSel = editable.length > 0 && editable.every(function (p) { return ui.plPick.has(String(p.id)); });
+    const viewToggle = (!selMode && editableAll.length + readonlyAll.length > 0)
+      ? '<button class="text-btn pl-view-toggle" type="button" data-action="pl-view-toggle" aria-label="切换歌单显示方式">' + icon(ui.plView === 'list' ? 'grid' : 'list') + '<span>' + (ui.plView === 'list' ? '大封面' : '列表') + '</span></button>'
+      : '';
     const editLabel = '<div class="section-label pl-section-label"><span>' + (q ? '自建歌单 · 匹配 ' + editable.length + ' / ' + editableAll.length + ' 个' : '自建歌单 · ' + editableAll.length + ' 个（可编辑）') + '</span>' +
+      '<span class="pl-section-actions">' + viewToggle +
       (selMode
         ? '<button class="text-btn" type="button" data-action="pl-select-all">' + (allSel ? '取消全选' : '全选') + '</button>'
-        : (editable.length ? '<button class="text-btn" type="button" data-action="pl-select-start">选择</button>' : '')) + '</div>';
+        : (editable.length ? '<button class="text-btn" type="button" data-action="pl-select-start">选择</button>' : '')) + '</span></div>';
     const selHint = selMode ? '<div class="pl-sel-hint">' + icon('check-circle') + '<span>已选 ' + ui.plPick.size + ' 个歌单 · 选 2 个以上可以合并</span></div>' : '';
     const roLabel = '<div class="section-label">喜欢与收藏 · ' + (q ? '匹配 ' + readonly.length + ' / ' + readonlyAll.length + ' 个' : readonlyAll.length + ' 个（只读）') + '</div>';
     let html = '';
     if (!q || editable.length) {
-      html += editLabel + selHint +
-        '<div class="settings-card">' + (editable.length ? editable.map(row).join('') : '<div class="pl-empty-line">还没有自建歌单，点「新建歌单」创建一个。</div>') + '</div>';
+      html += editLabel + selHint + listWrap(editable, '还没有自建歌单，点「新建歌单」创建一个。');
     }
     if (!q || readonly.length) {
-      html += roLabel +
-        '<div class="settings-card">' + (readonly.length ? readonly.map(row).join('') : '<div class="pl-empty-line">暂无只读歌单。</div>') + '</div>';
+      html += roLabel + listWrap(readonly, '暂无只读歌单。');
     }
     return html;
   }
@@ -2007,6 +2130,7 @@
     const active = !!player.current && !!sid && String(player.current.songId) === sid && String(player.playlistId) === String(ui.playlistSel || '');
     const canPlay = /^\d+$/.test(sid);
     return '<div class="pl-track-row ' + (selected ? 'selected ' : '') + (active ? 'current ' : '') + (active && player.playing && !player.loading ? 'playing ' : '') + (active && player.loading ? 'loading ' : '') + '" role="button" tabindex="0" data-action="playlist-track-play" data-song-id="' + attr(sid) + '" data-pl-track-id="' + attr(sid) + '" aria-label="' + (active && player.playing ? '暂停 ' : '播放 ') + attr(t.title || '未知歌曲') + '">' +
+      songCoverHtml(t, 'song-cover-track' + (active && player.playing && !player.loading ? ' is-live' : '')) +
       '<div class="pl-track-main">' +
         '<div class="pl-track-title-line">' + (active ? '<span class="pl-track-live">' + trackLiveInnerHtml() + '</span>' : '') + '<span class="pl-track-title">' + esc(t.title || '未知歌曲') + '</span></div>' +
         '<div class="pl-track-sub">' + esc(sub) + '</div>' +
@@ -2685,8 +2809,8 @@
     const cover = meta && meta.cover && player.coverFailedKey !== key ? String(meta.cover) : '';
     const title = String(track && track.title || '').trim();
     const letter = (title ? (Array.from(title)[0] || '♪') : '♪').toUpperCase();
-    const styleAttr = cls === 'fp-cover' ? '' : ' style="' + songPaletteVars(track) + '"';
-    return '<span class="' + (cls || 'fp-cover') + '"' + styleAttr + '>' +
+    const styleAttr = cls === 'fp-cover-art' ? '' : ' style="' + songPaletteVars(track) + '"';
+    return '<span class="' + (cls || 'fp-cover-art') + '"' + styleAttr + '>' +
       '<span class="cover-letter">' + esc(letter) + '</span>' +
       (cover ? '<img class="cover-img" src="' + attr(cover) + '" alt="" draggable="false">' : '') +
     '</span>';
@@ -2781,7 +2905,7 @@
     const cur = player.current;
     if (!cur) return;
     const slot = qs('#fp-cover-slot');
-    if (slot) { slot.innerHTML = coverArtHtml(cur, 'fp-cover'); bindCoverImages(slot); }
+    if (slot) { slot.innerHTML = coverArtHtml(cur, 'fp-cover-art'); bindCoverImages(slot); }
     const albumChip = qs('#fp-album-chip');
     const metaNow = trackMetaFor(cur);
     if (albumChip) {
@@ -3023,18 +3147,10 @@
             '</section>' +
             '<section class="fp-page fp-player-page" data-page="2" aria-label="播放页">' +
               '<div class="fp-stage fp-drag-zone">' +
-                '<div class="fp-deck">' +
+                '<div class="fp-artwork">' +
                   '<div class="fp-deck-glow" aria-hidden="true"></div>' +
-                  '<div class="fp-vinyl">' +
-                    '<div class="fp-disc">' +
-                      '<span class="fp-disc-sheen" aria-hidden="true"></span>' +
-                      '<div class="fp-label" id="fp-cover-slot">' + coverArtHtml(cur, 'fp-cover') + '</div>' +
-                      '<span class="fp-spindle" aria-hidden="true"></span>' +
-                    '</div>' +
-                    '<span class="fp-disc-glare" aria-hidden="true"></span>' +
-                  '</div>' +
-                  '<div class="fp-tonearm" aria-hidden="true"><span class="fp-arm-pivot"></span><span class="fp-arm-shaft"><span class="fp-arm-rod"></span><span class="fp-arm-head"></span></span></div>' +
-                  '<div class="fp-deck-foot" aria-hidden="true"><span class="fp-led"></span></div>' +
+                  '<div class="fp-art-card" id="fp-cover-slot">' + coverArtHtml(cur, 'fp-cover-art') + '</div>' +
+                  '<span class="fp-art-sheen" aria-hidden="true"></span>' +
                 '</div>' +
               '</div>' +
               '<div class="fp-info">' +
@@ -3185,13 +3301,16 @@
     else subText = cur.artist || '未知歌手';
     const subCls = player.error ? 'player-sub error' : 'player-sub';
     const playIcon = player.loading ? spinnerHTML('small on-brand') : icon(player.playing ? 'pause' : 'play');
+    const liked = isCurrentSongLiked();
     const pct = player.duration > 0 ? Math.max(0, Math.min(100, player.currentTime / player.duration * 100)) : 0;
     root.innerHTML = '<div class="player-bar" role="region" aria-label="播放控制">' +
       '<div class="player-top">' +
         '<button class="player-mini-art" id="player-mini-art" type="button" data-action="player-expand" aria-label="展开播放器">' + coverArtHtml(cur, 'player-mini-cover') + '</button>' +
         '<button class="player-info player-open-btn" type="button" data-action="player-expand" aria-label="展开播放器：' + attr(cur.title || '未知歌曲') + '，左右滑动切歌"><span class="player-title">' + esc(cur.title || '未知歌曲') + '</span><span class="' + subCls + '" title="' + attr(subText) + '">' + esc(subText) + '</span></button>' +
         '<div class="player-controls">' +
+          '<button class="player-btn player-like-btn' + (liked ? ' liked' : '') + '" id="player-mini-like" type="button" data-action="player-like" aria-label="' + (liked ? '取消喜欢' : '喜欢') + '" aria-pressed="' + (liked ? 'true' : 'false') + '">' + icon('heart') + '</button>' +
           '<button class="player-btn primary" type="button" data-action="player-toggle" aria-label="' + (player.playing ? '暂停' : '播放') + '" ' + (player.loading ? 'disabled' : '') + '>' + playIcon + '</button>' +
+          '<button class="player-btn player-next-btn" type="button" data-action="player-next" aria-label="下一首">' + icon('skip-next') + '</button>' +
         '</div>' +
       '</div>' +
       '<div class="player-mini-progress" aria-hidden="true"><span id="player-mini-fill" style="width:' + pct.toFixed(1) + '%"></span></div>' +
@@ -9403,6 +9522,13 @@
       case 'pl-select-cancel': exitPlaylistSel(); break;
       case 'pl-select-all': plSelectAllToggle(); break;
       case 'pl-pick': togglePlPick(el.dataset.id); break;
+      case 'pl-view-toggle':
+        if (ui.plSelMode) break;
+        ui.plView = ui.plView === 'list' ? 'grid' : 'list';
+        savePlViewPref();
+        render();
+        haptic();
+        break;
       case 'pl-readonly': showToast('只读歌单不能管理'); break;
       case 'pl-bulk-delete': requestBulkDeletePlaylists(); break;
       case 'pl-merge-start': startPlaylistMerge(); break;
@@ -9838,6 +9964,7 @@
   // ── 启动 ───────────────────────────────────────────────
   function init() {
     systemTheme = currentSystemTheme();
+    ui.plView = readPlViewPref();
     mergeNativeAccount();
     migrateV46UiState();
     setupAudioEvents();
@@ -9864,6 +9991,15 @@
       }
     });
     render();
+    if (window.MutationObserver) {
+      const mo = new MutationObserver(function () { syncModalA11y(); });
+      ['#sheet-root', '#preview-root'].forEach(function (sel) {
+        const el = qs(sel);
+        if (el) mo.observe(el, { childList: true, subtree: true });
+      });
+      const fpRoot = qs('#full-player-root');
+      if (fpRoot) mo.observe(fpRoot, { childList: true, subtree: true, attributes: true, attributeFilter: ['class'] });
+    }
     requestAnimationFrame(function () {
       requestAnimationFrame(function () {
         if (bridge) { try { bridge.ready(); } catch (e) {} }

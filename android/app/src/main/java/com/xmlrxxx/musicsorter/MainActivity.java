@@ -238,8 +238,10 @@ public class MainActivity extends Activity {
         s.setAllowContentAccess(false);
         s.setAllowFileAccessFromFileURLs(false);
         s.setAllowUniversalAccessFromFileURLs(false);
-        s.setSupportZoom(false);
-        s.setBuiltInZoomControls(false);
+        s.setUseWideViewPort(true);
+        s.setLoadWithOverviewMode(true);
+        s.setSupportZoom(true);
+        s.setBuiltInZoomControls(true);
         s.setDisplayZoomControls(false);
         s.setMediaPlaybackRequiresUserGesture(false);
         s.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
@@ -261,8 +263,8 @@ public class MainActivity extends Activity {
     private void applySystemTextZoom(WebSettings s) {
         float scale = getResources().getConfiguration().fontScale;
         if (scale <= 0f) scale = 1f;
-        // 跟随系统字体大小设置，同时限制极端值避免版式被撑坏
-        scale = Math.max(0.85f, Math.min(1.6f, scale));
+        // 跟随系统字体大小设置，按无障碍规范允许放大到 200%
+        scale = Math.max(0.85f, Math.min(2.0f, scale));
         s.setTextZoom(Math.round(scale * 100f));
     }
 

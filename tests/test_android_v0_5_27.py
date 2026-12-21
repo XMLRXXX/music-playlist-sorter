@@ -31,9 +31,13 @@ class AndroidV0527Tests(unittest.TestCase):
         cls.manifest = read(MANIFEST)
 
     def test_version_and_docs_no_drift(self):
-        self.assertIn('android:versionCode="52"', self.manifest)
-        self.assertIn('android:versionName="0.5.27"', self.manifest)
-        self.assertIn("const APP_VERSION = '0.5.27';", self.js)
+        # 版本断言只要求不早于 0.5.27；当前版本由最新版本测试负责。
+        code = int(re.search(r'android:versionCode="(\d+)"', self.manifest).group(1))
+        self.assertGreaterEqual(code, 52)
+        ver = tuple(int(x) for x in re.search(r'android:versionName="([^"]+)"', self.manifest).group(1).split('.'))
+        self.assertGreaterEqual(ver, (0, 5, 27))
+        app_ver = re.search(r"const APP_VERSION = '([^']+)';", self.js).group(1)
+        self.assertEqual(app_ver, re.search(r'android:versionName="([^"]+)"', self.manifest).group(1))
         self.assertIn("const DESKTOP_VERSION = '2.6.0';", self.js)
         self.assertNotIn("桌面端 v2.4.3", self.js)
         self.assertIn("桌面端 v' + DESKTOP_VERSION", self.js)

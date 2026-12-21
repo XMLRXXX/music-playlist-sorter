@@ -91,7 +91,7 @@ class AndroidUiSmokeTests(unittest.TestCase):
               try { localStorage.setItem('musicsorter_android_v1', %s); } catch (e) {}
               window.__calls = [];
               const record = (name) => (...args) => { window.__calls.push([name, ...args]); };
-              const methods = ['ready','vibrate','haptic','setSystemBars','updateMediaSession','exportFile','copyText','openApp','neteaseAction','cancelNeteaseAction','cancelNeteaseTask','cancelNeteaseWrite','getCoverPalette'];
+              const methods = ['ready','vibrate','haptic','setSystemBars','updateMediaSession','exportFile','copyText','openApp','neteaseAction','cancelNeteaseAction','cancelNeteaseTask','cancelNeteaseWrite','getCoverPalette','getPlayUrl','getTrackMeta','reportPlayback'];
               const bridge = {
                 getSystemTheme: () => 'light',
                 isDynamicColorSupported: () => false,
@@ -192,7 +192,7 @@ class AndroidUiSmokeTests(unittest.TestCase):
             page.click('#nav [data-tab="profile"]')
             page.wait_for_selector(".about-card")
             body = page.locator("#main").inner_text()
-            self.assertIn("桌面端 v2.6.0 · Android 0.5.27", body)
+            self.assertRegex(body, r"桌面端 v2\.6\.0 · Android 0\.5\.\d+")
             self.assertIn("导出完整备份", body)
             self.assertIn("导入备份或桌面端数据", body)
             self.assertIn("本地存储", body)
@@ -213,6 +213,100 @@ class AndroidUiSmokeTests(unittest.TestCase):
             # 同一页面 DOM 节点被复用（没有整页 innerHTML 重绘）
             marker = page.evaluate("document.querySelector('.library-page').__msMarker || 0")
             self.assertEqual(marker, 1)
+            self.assertEqual(errors, [])
+        finally:
+            context.close()
+
+
+    def test_hig_shell_playlist_views_and_modal_focus(self):
+        context, page, errors = self._open_page()
+        try:
+            # 曲库歌曲行：补上渐变封面首字
+            page.click('#nav [data-tab="library"]')
+            page.wait_for_selector(".song-cover")
+            self.assertGreaterEqual(page.locator(".song-cover-letter").count(), 2)
+
+            # 歌单默认双列大封面：封面接近卡片内宽，不是 40px 小图标
+            page.click('.library-seg-item[data-view="playlists"]')
+            page.wait_for_selector(".pl-grid")
+            self.assertGreaterEqual(page.locator(".pl-grid-card").count(), 2)
+            card = page.locator(".pl-grid-card").first.bounding_box()
+            cover = page.locator(".pl-grid-card .pl-grid-cover").first.bounding_box()
+            self.assertIsNotNone(card)
+            self.assertIsNotNone(cover)
+            self.assertGreater(cover["width"], card["width"] - 30)
+            self.assertAlmostEqual(cover["width"], cover["height"], delta=2)
+
+            # 切换紧凑列表并持久化；重载后仍保持列表视图
+            page.click('[data-action="pl-view-toggle"]')
+            page.wait_for_selector(".settings-card .pl-list-row")
+            self.assertEqual(page.evaluate("localStorage.getItem('musicsorter_android_plview_v1')"), "list")
+            page.reload(wait_until="load")
+            page.wait_for_selector("#nav .nav-item")
+            page.click('#nav [data-tab="library"]')
+            page.wait_for_selector('.library-seg-item[data-view="playlists"]')
+            page.click('.library-seg-item[data-view="playlists"]')
+            page.wait_for_selector('button.pl-list-row[data-id="7001"]')
+            self.assertEqual(page.locator(".pl-grid").count(), 0)
+            page.click('[data-action="pl-view-toggle"]')
+            page.wait_for_selector(".pl-grid")
+            self.assertEqual(page.evaluate("localStorage.getItem('musicsorter_android_plview_v1')"), "grid")
+
+            # 喜欢页播放：新版迷你栏为封面、喜欢、播放、下一首，均 ≥44px
+            page.click('.library-seg-item[data-view="likes"]')
+            page.wait_for_selector(".song-main")
+            page.locator(".song-main").first.click()
+            page.wait_for_selector(".player-bar")
+            page.wait_for_timeout(180)
+            mini_controls = ["#player-mini-art", "#player-mini-like", ".player-btn.primary", '[data-action="player-next"]']
+            for sel in mini_controls:
+                box = page.locator(sel).first.bounding_box()
+                self.assertIsNotNone(box, sel)
+                self.assertGreaterEqual(round(box["width"]), 44, sel)
+                self.assertGreaterEqual(round(box["height"]), 44, sel)
+            like = page.locator("#player-mini-like")
+            self.assertIn(like.get_attribute("aria-pressed"), ("true", "false"))
+            self.assertEqual(page.locator("#player-mini-like + .player-btn.primary").count(), 1)
+
+            # 全屏播放页：大专辑封面构图，旧唱片机结构移除
+            page.click("#player-mini-art")
+            page.wait_for_selector(".fp-full")
+            page.wait_for_timeout(320)
+            art = page.locator(".fp-artwork").bounding_box()
+            self.assertGreater(art["width"], 200)
+            self.assertAlmostEqual(art["width"], art["height"], delta=2)
+            self.assertEqual(page.locator(".fp-cover-art").count(), 1)
+            self.assertEqual(page.locator(".fp-deck").count(), 0)
+            page.click(".fp-close")
+            page.wait_for_timeout(300)
+
+            # 弹层焦点：打开聚焦关闭按钮、背景 inert、Tab 不逃逸、Escape 后焦点回到触发按钮
+            opener_sel = '[data-action="open-likes-tools"]'
+            page.click(opener_sel)
+            page.wait_for_selector(".sheet")
+            page.wait_for_timeout(140)
+            active = page.evaluate("document.activeElement.className || ''")
+            self.assertIn("sheet-close", active)
+            self.assertTrue(page.evaluate("document.querySelector('#main').hasAttribute('inert')"))
+            page.keyboard.press("Tab")
+            self.assertTrue(page.evaluate("document.querySelector('#sheet-root').contains(document.activeElement)"))
+            page.keyboard.press("Escape")
+            page.wait_for_timeout(160)
+            self.assertFalse(page.evaluate("document.querySelector('#main').hasAttribute('inert')"))
+            self.assertTrue(page.evaluate("(sel) => document.activeElement.matches(sel)", opener_sel))
+
+            # 360px 宽：迷你栏不挤压到 42px，页面没有横向溢出
+            page.set_viewport_size({"width": 360, "height": 800})
+            page.wait_for_timeout(160)
+            for sel in mini_controls:
+                box = page.locator(sel).first.bounding_box()
+                self.assertIsNotNone(box, sel)
+                self.assertGreaterEqual(round(box["width"]), 44, "360px " + sel)
+                self.assertGreaterEqual(round(box["height"]), 44, "360px " + sel)
+            self.assertLessEqual(
+                page.evaluate("document.documentElement.scrollWidth"),
+                page.evaluate("window.innerWidth"),
+            )
             self.assertEqual(errors, [])
         finally:
             context.close()
