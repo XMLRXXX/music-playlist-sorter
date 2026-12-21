@@ -1779,7 +1779,7 @@ class PlayerBar(QFrame):
         "play": "player-play", "pause": "player-pause", "prev": "player-track-prev",
         "next": "player-track-next", "shuffle": "shuffle", "volume": "volume-2",
         "mute": "volume-off", "heart": "heart", "heart_filled": "heart-filled",
-        "queue": "playlist", "comment": "message-circle", "sound": "sparkles",
+        "queue": "playlist", "comment": "message-circle",
     }
 
     def __init__(self, controller: PlayerController, parent=None):
@@ -1938,7 +1938,7 @@ class PlayerBar(QFrame):
         root.addWidget(left, 0, 0, 1, 1)
         root.addWidget(center, 0, 0, 1, 3, Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignVCenter)
 
-        # ---------- 右：音量 + 音质 + 音效 + 歌词 + 队列 ----------
+        # ---------- 右：音量 + 音质 + 歌词 + 队列 ----------
         right = QWidget()
         right.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
         rl = QHBoxLayout(right)
@@ -1962,9 +1962,6 @@ class PlayerBar(QFrame):
         self.quality_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.quality_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.quality_btn.setFixedSize(40, 26)
-        self.sound_btn = self._icon_button("sound", "音效", 18)
-        self.sound_btn.setEnabled(False)
-        self.sound_btn.setToolTip("音效暂不支持：QQ 音乐 / 网易云的专有音效、均衡器属于平台私有能力，第三方播放器无法接入；可用系统音量或外放设备调节。")
         self.lyrics_btn = QPushButton("词")
         self.lyrics_btn.setObjectName("lyricsBtn")
         self.lyrics_btn.setCheckable(True)
@@ -1973,7 +1970,7 @@ class PlayerBar(QFrame):
         self.lyrics_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.lyrics_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.queue_btn = self._icon_button("queue", "播放队列", 18, checkable=True)
-        for w in (self.volume_btn, self.volume_slider, sep, self.quality_btn, self.sound_btn, self.lyrics_btn, self.queue_btn):
+        for w in (self.volume_btn, self.volume_slider, sep, self.quality_btn, self.lyrics_btn, self.queue_btn):
             rl.addWidget(w)
         root.addWidget(right, 0, 2, 1, 1, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         root.setColumnStretch(0, 1)
