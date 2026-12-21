@@ -418,6 +418,54 @@ class AndroidUiSmokeTests(unittest.TestCase):
         finally:
             context.close()
 
+    def test_artist_page_from_player_and_compact_letter_covers(self):
+        context, page, errors = self._open_page()
+        try:
+            page.click('#nav [data-tab="library"]')
+            page.wait_for_selector('.song-cover-list')
+            box = page.locator('.song-cover-list').first.bounding_box()
+            self.assertIsNotNone(box)
+            self.assertAlmostEqual(box["width"], 30, delta=0.5)
+            self.assertAlmostEqual(box["height"], 30, delta=0.5)
+
+            page.locator('.song-main').first.click()
+            page.wait_for_selector('.player-info.player-open-btn')
+            page.locator('.player-info.player-open-btn').click()
+            page.wait_for_selector('.fp-full')
+            self.assertIn("周杰伦", page.locator('.fp-player-page .fp-artist').inner_text())
+
+            page.locator('.fp-player-page .fp-artist').click()
+            page.wait_for_selector('#artist-page')
+            self.assertIn("周杰伦", page.locator('#artist-page').inner_text())
+            self.assertIn("1 首歌曲", page.locator('#artist-page .artist-stats').inner_text())
+
+            page.click('.artist-tab[data-tab="albums"]')
+            page.wait_for_selector('.artist-album-card')
+            self.assertEqual(page.locator('.artist-album-card').count(), 1)
+            page.locator('.artist-album-card').first.click()
+            page.wait_for_selector('.artist-album-filter')
+            self.assertIn("叶惠美", page.locator('.artist-album-filter').inner_text())
+            self.assertEqual(page.locator('.artist-track').count(), 1)
+            page.click('[data-action="artist-clear-album"]')
+            page.wait_for_timeout(120)
+
+            page.fill('#artist-search-input', '不存在的歌')
+            page.wait_for_selector('#artist-tab-results .artist-empty')
+            page.click('[data-action="artist-reset-filters"]')
+            page.wait_for_selector('.artist-track')
+
+            # 返回键先关歌手页，播放页保留；再按一次才退出播放页
+            page.evaluate("window.__handleBack()")
+            page.wait_for_timeout(120)
+            self.assertEqual(page.locator('#artist-page').count(), 0)
+            self.assertEqual(page.locator('.fp-full').count(), 1)
+            page.evaluate("window.__handleBack()")
+            page.wait_for_timeout(450)
+            self.assertEqual(page.locator('.fp-full').count(), 0)
+            self.assertEqual(errors, [])
+        finally:
+            context.close()
+
 
 if __name__ == "__main__":
     unittest.main()
