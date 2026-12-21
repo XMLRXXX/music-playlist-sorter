@@ -223,7 +223,7 @@ class RippleButton(QPushButton):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         path = QPainterPath()
-        path.addRoundedRect(QRectF(self.rect()).adjusted(1, 1, -1, -1), 18, 18)
+        path.addRoundedRect(QRectF(self.rect()).adjusted(1, 1, -1, -1), 10, 10)
         painter.setClipPath(path)
         name = self.objectName()
         if name in ("primary", "danger"):
@@ -578,9 +578,9 @@ class SlidingPill(QWidget):
     def paintEvent(self, _event):  # noqa: N802
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-        radius = max(12.0, (self.height() - 2.0) / 2.0)
+        radius = 10.0
         track = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
-        painter.setPen(QPen(theme.color_token("GLASS_LINE"), 1))
+        painter.setPen(QPen(theme.color_token("SEG_BORDER"), 1))
         painter.setBrush(theme.color_token("SEG_TRACK"))
         painter.drawRoundedRect(track, radius, radius)
         if not self._keys:
@@ -590,11 +590,11 @@ class SlidingPill(QWidget):
         rect = self._segment_rect(idx)
         pill_h = max(1.0, self.height() - 6.0)
         pill = QRectF(self._indicator_x, 3.0, max(rect.width(), self._indicator_w or rect.width()), pill_h)
-        pill_r = max(10.0, pill_h / 2.0)
-        shadow = theme.color_token("GLASS_EDGE", 36)
+        pill_r = 8.0
+        shadow = QColor(0, 0, 0, 22 if theme.current_mode() == "light" else 40)
         painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(theme.color_token("GLOW_BLUE", 26) if theme.current_mode() == "dark" else shadow)
-        painter.drawRoundedRect(pill.translated(0, 1.5), pill_r, pill_r)
+        painter.setBrush(shadow)
+        painter.drawRoundedRect(pill.translated(0, 1), pill_r, pill_r)
         painter.setBrush(theme.color_token("SEG_PILL"))
         painter.setPen(QPen(theme.color_token("SEG_BORDER"), 1))
         painter.drawRoundedRect(pill, pill_r, pill_r)
@@ -603,7 +603,7 @@ class SlidingPill(QWidget):
         for i, (_key, label) in enumerate(self._options):
             seg = self._segment_rect(i)
             selected = i == idx
-            font = theme.font(10, 700 if selected else 500)
+            font = theme.font(10, 700 if selected else 400)
             painter.setFont(font)
             if selected:
                 color = theme.color_token("TEXT")
@@ -664,10 +664,10 @@ class Toast(QFrame):
     """轻量全局 toast：成功/警告/失败，3 秒自动消失。"""
 
     KIND_COLORS = {
-        "success": ("#248a3d", "#eaf7ee"),
-        "warning": ("#b25000", "#fff4e8"),
-        "error": ("#d70015", "#ffeceb"),
-        "info": ("#0a84ff", "#eaf4ff"),
+        "success": ("#248A3D", "#EAF7EE"),
+        "warning": ("#B25000", "#FFF4E8"),
+        "error": ("#D70015", "#FFECEB"),
+        "info": ("#0A84FF", "#EAF4FF"),
     }
 
     def __init__(self, text: str, kind: str = "info", parent=None):
@@ -676,7 +676,7 @@ class Toast(QFrame):
         self.setProperty("kind", kind)
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, False)
         if theme.current_mode() == "dark":
-            dark_map = {"success": "#66D8A4", "warning": "#FFC069", "error": "#FF8A84", "info": "#6CB6FF"}
+            dark_map = {"success": theme.SUCCESS, "warning": theme.WARNING, "error": theme.DANGER, "info": theme.ACCENT}
             fg = dark_map.get(kind, dark_map["info"])
             bg = theme.GLASS_BG_STRONG
         else:
@@ -720,30 +720,22 @@ class Toast(QFrame):
 
 
 class GlassPanel(QFrame):
-    """简化玻璃质感面板：半透明白底 + 1px 白描边 + 轻阴影。"""
+    """v2.7 不透明纸面面板：正文区域不再用半透明玻璃，磨砂仅留给播放条/弹层/抽屉。"""
 
-    def __init__(self, parent=None, radius: int = 14):
+    def __init__(self, parent=None, radius: int = 18):
         super().__init__(parent)
         self._radius = radius
         self.setObjectName("glassPanel")
-        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
-        try:
-            effect = QGraphicsDropShadowEffect(self)
-            effect.setBlurRadius(24)
-            effect.setOffset(0, 8)
-            effect.setColor(QColor(0, 0, 0, 28))
-            self.setGraphicsEffect(effect)
-        except Exception:
-            pass
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, False)
 
     def paintEvent(self, _event):  # noqa: N802
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-        rect = QRectF(self.rect()).adjusted(1, 1, -1, -1)
+        rect = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
         path = QPainterPath()
         path.addRoundedRect(rect, self._radius, self._radius)
-        painter.fillPath(path, theme.color_token("GLASS_BG_STRONG"))
-        painter.setPen(QPen(theme.color_token("GLASS_EDGE"), 1))
+        painter.fillPath(path, theme.color_token("PANEL_BG"))
+        painter.setPen(QPen(theme.color_token("SEPARATOR"), 1))
         painter.drawPath(path)
         painter.end()
 
@@ -1223,36 +1215,29 @@ class StepRail(QWidget):
             circle = QRectF(cx - r, ys - r, r * 2, r * 2)
             if i < self.current:
                 painter.setPen(Qt.PenStyle.NoPen)
-                painter.setBrush(theme.color_token("ACCENT"))
+                painter.setBrush(theme.color_token("ACCENT_FILL"))
                 painter.drawEllipse(circle)
-                theme.paint_glyph(painter, "check", QRectF(cx - 7, ys - 7, 14, 14), QColor("#FFFFFF"))
+                theme.paint_glyph(painter, "check", QRectF(cx - 7, ys - 7, 14, 14), theme.color_token("ON_ACCENT"))
                 text_color = theme.color_token("TEXT_SECONDARY")
-                weight = 500
+                weight = 400
             elif i == self.current:
-                halo = QColor(theme.ACCENT)
-                halo.setAlpha(44)
-                painter.setPen(Qt.PenStyle.NoPen)
-                painter.setBrush(halo)
-                painter.drawEllipse(circle.adjusted(-4, -4, 4, 4))
-                grad = QLinearGradient(cx, ys - r, cx, ys + r)
-                grad.setColorAt(0.0, QColor(theme.ACCENT_HOVER))
-                grad.setColorAt(1.0, QColor(theme.ACCENT))
-                painter.setBrush(grad)
+                painter.setPen(QPen(theme.color_token("ACCENT"), 2))
+                painter.setBrush(theme.color_token("ACCENT_SOFT"))
                 painter.drawEllipse(circle)
-                painter.setPen(theme.color_token("ON_ACCENT"))
+                painter.setPen(theme.color_token("ACCENT"))
                 painter.setFont(theme.font(10, 700))
                 painter.drawText(circle, Qt.AlignmentFlag.AlignCenter, str(i + 1))
                 text_color = theme.color_token("TEXT")
                 weight = 700
             else:
-                painter.setPen(QPen(theme.color_token("GLASS_LINE"), 1))
-                painter.setBrush(theme.color_token("GLASS_BG_STRONG"))
+                painter.setPen(QPen(theme.color_token("SEPARATOR"), 1))
+                painter.setBrush(theme.color_token("PANEL_BG"))
                 painter.drawEllipse(circle)
-                painter.setPen(theme.color_token("TEXT_SECONDARY"))
-                painter.setFont(theme.font(10, 500))
+                painter.setPen(theme.color_token("TEXT_TERTIARY"))
+                painter.setFont(theme.font(10, 400))
                 painter.drawText(circle, Qt.AlignmentFlag.AlignCenter, str(i + 1))
                 text_color = theme.color_token("TEXT_TERTIARY")
-                weight = 500
+                weight = 400
             painter.setPen(text_color)
             painter.setFont(theme.font(11, weight))
             painter.drawText(QRectF(cx - 60, ys + r + 8, 120, 22), Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop, label)
@@ -1317,16 +1302,14 @@ def paint_clean_check_indicator(painter: QPainter, rect, state, *, enabled: bool
 
     accent = theme.color_token("ACCENT")
     if not enabled:
-        fill = QColor("#EEF2F8") if theme.current_mode() == "light" else QColor("#1B2338")
-        border = QColor("#D5DDEA") if theme.current_mode() == "light" else QColor("#34405A")
+        fill = QColor(theme.SURFACE_ALT)
+        border = QColor(theme.SEPARATOR)
     elif state in (Qt.CheckState.Checked, Qt.CheckState.PartiallyChecked):
         fill = QColor(accent)
         border = QColor(accent)
     else:
-        fill = QColor("#F8FBFF") if theme.current_mode() == "light" else QColor("#1B2440")
-        border = QColor(accent) if hovered else (
-            QColor("#B7C3D7") if theme.current_mode() == "light" else QColor("#6F7F9F")
-        )
+        fill = QColor(theme.INPUT_BG)
+        border = QColor(accent) if hovered else QColor(theme.BORDER_STRONG)
 
     painter.save()
     try:

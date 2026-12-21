@@ -61,9 +61,9 @@ class GalleryWindow(QMainWindow):
         hl = QHBoxLayout(header)
         hl.setContentsMargins(28, 20, 28, 16)
         hl.setSpacing(12)
-        hl.addWidget(make_label("MusicSorter · v2.2 组件画廊", "pageTitle"))
+        hl.addWidget(make_label("MusicSorter · v2.7 组件画廊", "pageTitle"))
         hl.addStretch(1)
-        hl.addWidget(make_label("Liquid Glass · 浅色 / 深色 · 蓝 #0A84FF", "muted"))
+        hl.addWidget(make_label("Apple HIG + Spotify Desktop · 浅色 / 深色 · 品牌蓝", "muted"))
         outer.addWidget(header)
 
         scroll = QScrollArea()
@@ -197,12 +197,9 @@ class GalleryWindow(QMainWindow):
         return box
 
     def _glass_section(self) -> QVBoxLayout:
-        box = _section("6 · 玻璃面板（简化）", "半透明白底 + 1px 白描边 + 轻阴影；不做实时背景模糊")
+        box = _section("6 · 纸面面板", "正文用不透明纸面 + 1px 细分隔线；磨砂仅留给播放条、弹层与抽屉")
         host = QFrame()
-        host.setStyleSheet(
-            "background: qlineargradient(x1:0, y1:0, x2:1, y2:1, "
-            "stop:0 #dceeff, stop:0.55 #f3f0ff, stop:1 #e8f7f0); border-radius: 16px;"
-        )
+        host.setStyleSheet(f"background: {theme.BG}; border: none; border-radius: 16px;")
         hl = QHBoxLayout(host)
         hl.setContentsMargins(24, 24, 24, 24)
         panel = GlassPanel()
@@ -210,8 +207,8 @@ class GalleryWindow(QMainWindow):
         pl = QVBoxLayout(panel)
         pl.setContentsMargins(20, 16, 20, 16)
         pl.setSpacing(6)
-        pl.addWidget(make_label("GlassPanel", "sectionTitle"))
-        pl.addWidget(make_label("浮层/播放栏底衬可用；圆角 14px，背景透明度 84%。", "muted", wrap=True))
+        pl.addWidget(make_label("GlassPanel（纸面模式）", "sectionTitle"))
+        pl.addWidget(make_label("正文区域不透明、无全窗柔光；圆角 18px，背景使用 PANEL_BG。", "muted", wrap=True))
         hl.addWidget(panel, 1)
         box.addWidget(host)
         return box

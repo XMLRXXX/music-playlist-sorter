@@ -31,12 +31,12 @@ class LiquidGlassThemeTests(unittest.TestCase):
     def test_light_and_dark_palettes_switch_tokens(self):
         theme.set_mode("dark")
         self.assertEqual(theme.current_mode(), "dark")
-        self.assertEqual(theme.BG, "#05070F")
-        self.assertEqual(theme.TEXT, "#F3F6FF")
+        self.assertEqual(theme.BG, "#0D0D10")
+        self.assertEqual(theme.TEXT, "#F5F5F7")
         theme.set_mode("light")
         self.assertEqual(theme.current_mode(), "light")
-        self.assertEqual(theme.BG, "#EBF1FB")
-        self.assertEqual(theme.TEXT, "#0F1A2E")
+        self.assertEqual(theme.BG, "#F5F5F7")
+        self.assertEqual(theme.TEXT, "#1D1D1F")
 
     def test_stylesheet_has_glass_shell_and_capsule_controls(self):
         theme.set_mode("light")
@@ -45,9 +45,9 @@ class LiquidGlassThemeTests(unittest.TestCase):
         self.assertIn("QFrame#topBar", css)
         self.assertIn("QPushButton#themeBtn", css)
         self.assertIn("QPushButton#primary {", css)
-        self.assertRegex(css, r"QPushButton#primary \{\s*background: qlineargradient")
-        self.assertRegex(css, r"QPushButton#primary \{[^}]*border-radius: 19px;[^}]*min-height: 22px;")
-        self.assertRegex(css, r"QPushButton#secondary \{[^}]*border-radius: 19px;")
+        self.assertRegex(css, r"QPushButton#primary \{\s*background: #0066CC;")
+        self.assertRegex(css, r"QPushButton#primary \{[^}]*border-radius: 10px;[^}]*min-height: 22px;")
+        self.assertRegex(css, r"QPushButton#secondary \{[^}]*border-radius: 10px;")
         self.assertIn("padding: 1px 4px;", css)
         # 旧约定：QSS 中不允许出现 font-weight: 500/600
         self.assertNotIn("font-weight: 500", css)
@@ -63,7 +63,7 @@ class LiquidGlassThemeTests(unittest.TestCase):
             _apply_app_config(SimpleNamespace(data_dir=Path(tmp)))
             self.assertEqual(theme.preferred_mode(), "dark")
             self.assertEqual(theme.current_mode(), "dark")
-            self.assertEqual(theme.BG, "#05070F")
+            self.assertEqual(theme.BG, "#0D0D10")
 
     def test_settings_appearance_combo_lists_modes_and_persists_choice(self):
         with tempfile.TemporaryDirectory() as tmp:

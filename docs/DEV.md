@@ -47,6 +47,7 @@ python -m unittest discover -s tests -v
 - Android 0.5.29（`tests/test_android_v0_5_29.py`，3 项）：分类与筛选页「歌手」行及歌单曲目行分隔线覆盖回归，校验分隔线只作用于伪元素或边框，浅深色下列表行表面保持透明。
 - Android 0.5.28（`tests/test_android_v0_5_28.py`，9 项）：Apple HIG 不透明内容卡片与玻璃控制层、系统字体 200% 与双指缩放、44dp 触控热区、浅深色对比度 token、歌单大封面/紧凑列表切换与持久化、歌曲封面与新版迷你播放栏、全屏大封面、安全区外弹层焦点循环与 `inert` 背景、CSS 括号平衡与 JS 语法。
 - Android 0.5.27（`tests/test_android_v0_5_27.py`，10 项）：本地存储写入失败兜底与完整备份恢复、启动初始化顺序、歌单详情虚拟滚动与局部刷新、网易云列表优先同步与 15 分钟详情缓存、隐藏读取 WebView 复用、版本/文档一致、前端模块拆分及 Node 行为测试。
+- Windows 2.7.0（`tests/test_v2_7_desktop_hig.py`）：Apple HIG + Spotify Desktop 视觉 token、无全窗柔光、纸面面板、侧栏折叠记忆、设置页行布局与版本链路。
 - Windows 2.6.0（`tests/test_v2_6_transfer.py`，7 项）：跨平台歌单搬家匹配、官方链接、任务/核对结果持久化与离屏对话框加载。
 - Android WebView Playwright 冒烟（`tests/test_android_ui_smoke.py`，4 项）：使用模拟 `AppBridge` 与种子 localStorage 验证启动读取真实数据、歌单详情缓存命中不发网络请求、按需读取后写缓存、虚拟滚动切换、局部勾选更新、喜欢筛选局部刷新与设置页版本/备份入口，0.5.28 HIG 外壳下歌单双列封面/列表切换持久化、迷你栏热区与全屏大封面、弹层焦点循环与 `inert`，以及分隔线规则不会把筛选行、歌单曲目行和设置行整行染灰（浅色/深色）。未安装 `playwright` 或浏览器时自动跳过；安装后可单独运行：
   `python -m unittest tests.test_android_ui_smoke -v`（可用环境变量 `MUSICSORTER_CHROMIUM` 指定 Chromium 路径）。

@@ -55,10 +55,13 @@ class AndroidV0528Tests(unittest.TestCase):
         self.assertGreaterEqual(ver, (0, 5, 28))
         app_ver = re.search(r"const APP_VERSION = '([^']+)';", self.js).group(1)
         self.assertEqual(app_ver, re.search(r'android:versionName="([^"]+)"', self.manifest).group(1))
-        # PC 端本版不改，仍保持 2.6.0。
-        self.assertIn("const DESKTOP_VERSION = '2.6.0';", self.js)
-        self.assertIn('__version__ = "2.6.0"', read(ROOT / "src" / "music_sorter" / "__init__.py"))
-        self.assertIn('version = "2.6.0"', read(ROOT / "pyproject.toml"))
+        # 桌面端版本独立演进，旧测试只要求不低于 2.6.0 且三处一致。
+        desktop_match = re.search(r"const DESKTOP_VERSION = '([^']+)';", self.js)
+        self.assertIsNotNone(desktop_match)
+        desktop_ver = desktop_match.group(1)
+        self.assertGreaterEqual(tuple(int(x) for x in desktop_ver.split(".")), (2, 6, 0))
+        self.assertIn(f'__version__ = "{desktop_ver}"', read(ROOT / "src" / "music_sorter" / "__init__.py"))
+        self.assertIn(f'version = "{desktop_ver}"', read(ROOT / "pyproject.toml"))
         changelog = read(ROOT / "CHANGELOG.md")
         self.assertIn("## Android 手机版 0.5.28", changelog)
         self.assertLess(changelog.index("## Android 手机版 0.5.28"), changelog.index("## Android 手机版 0.5.27"))

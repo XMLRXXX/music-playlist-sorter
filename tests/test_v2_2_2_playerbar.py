@@ -104,6 +104,8 @@ class PlayerBarLayoutTests(unittest.TestCase):
         self.assertEqual(theme.PLAYER_HEIGHT, 84)
 
     def test_disabled_seek_slider_uses_thin_track(self):
+        theme.apply_theme(self.app, "light")
+        expected_track = QColor(theme.TRACK_OFF).name()
         host = QWidget()
         host.setObjectName("host")
         host.setAutoFillBackground(True)
@@ -120,7 +122,7 @@ class PlayerBarLayoutTests(unittest.TestCase):
             image = slider.grab().toImage()
             track_rows = [
                 y for y in range(image.height())
-                if QColor(image.pixel(150, y)).name() == "#ececf0"
+                if QColor(image.pixel(150, y)).name() == expected_track
             ]
             self.assertEqual(len(track_rows), 4, f"disabled track rows={track_rows}")
             self.assertEqual(track_rows, [8, 9, 10, 11])

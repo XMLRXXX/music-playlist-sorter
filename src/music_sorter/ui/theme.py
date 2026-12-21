@@ -13,109 +13,128 @@ from PySide6.QtGui import (
 # v2.5 Liquid Glass 视觉系统：与 Android 端同一套蓝紫青柔光 + 半透明玻璃 token
 # 深色/浅色两套调色板在运行时可切换，旧常量名保持不变以兼容已有页面。
 _LIGHT = {
-    "BG": "#EBF1FB",
-    "BG_TOP": "#EEF3FC",
-    "BG_MID": "#EAF1FB",
-    "BG_BOTTOM": "#EDF2FB",
-    "SIDEBAR_BG": "rgba(255,255,255,188)",
-    "SURFACE": "rgba(255,255,255,198)",
-    "CARD": "rgba(255,255,255,186)",
-    "SURFACE_ALT": "rgba(255,255,255,138)",
-    "SURFACE_SOLID": "#F8FBFF",
-    "BORDER": "rgba(255,255,255,190)",
-    "SEPARATOR": "rgba(106,126,166,34)",
-    "BORDER_STRONG": "rgba(106,126,166,70)",
-    "HOVER_BG": "rgba(255,255,255,160)",
-    "TEXT": "#0F1A2E",
-    "TEXT_PRIMARY": "#0F1A2E",
-    "TEXT_SECONDARY": "#485570",
-    "TEXT_TERTIARY": "#5E6A83",
+    # v2.7 Apple HIG + Spotify Desktop：不透明纸面 + 品牌蓝，磨砂只留给浮层
+    "BG": "#F5F5F7",
+    "BG_TOP": "#F5F5F7",
+    "BG_MID": "#F5F5F7",
+    "BG_BOTTOM": "#F5F5F7",
+    "WINDOW_BG": "#F5F5F7",
+    "PANEL_BG": "#FFFFFF",
+    "PANEL_ALT": "#FAFAFC",
+    "SIDEBAR_BG": "#FFFFFF",
+    "SURFACE": "#FFFFFF",
+    "CARD": "#FFFFFF",
+    "SURFACE_ALT": "#FAFAFC",
+    "SURFACE_SOLID": "#FFFFFF",
+    "SURFACE_HOVER": "#F0F1F4",
+    "SURFACE_ACTIVE": "#E8E9ED",
+    "INPUT_BG": "#FFFFFF",
+    "BORDER": "rgba(60,60,67,30)",
+    "SEPARATOR": "rgba(60,60,67,30)",
+    "BORDER_STRONG": "rgba(60,60,67,52)",
+    "HOVER_BG": "#F0F1F4",
+    "TEXT": "#1D1D1F",
+    "TEXT_PRIMARY": "#1D1D1F",
+    "TEXT_SECONDARY": "#6E6E73",
+    "TEXT_TERTIARY": "#8E8E93",
     "ACCENT": "#0A84FF",
+    "ACCENT_FILL": "#0066CC",
+    "ACCENT_FILL_HOVER": "#0071E3",
+    "ACCENT_FILL_PRESSED": "#005BB5",
     "ON_ACCENT": "#FFFFFF",
     "ACCENT_HOVER": "#2A96FF",
     "ACCENT_PRESSED": "#0071E3",
-    "ACCENT_SOFT": "rgba(10,132,255,34)",
+    "ACCENT_SOFT": "rgba(10,132,255,30)",
     "SUCCESS": "#248A3D",
     "SUCCESS_BRIGHT": "#30D158",
-    "SUCCESS_SOFT": "rgba(48,209,88,34)",
+    "SUCCESS_SOFT": "rgba(48,209,88,30)",
     "WARNING": "#B25000",
     "WARNING_BRIGHT": "#FF9F0A",
-    "WARNING_SOFT": "rgba(255,159,10,34)",
+    "WARNING_SOFT": "rgba(255,159,10,30)",
     "DANGER": "#D70015",
     "DANGER_BRIGHT": "#FF453A",
-    "DANGER_SOFT": "rgba(255,69,58,34)",
-    "GLASS_BG": "rgba(255,255,255,168)",
-    "GLASS_BG_STRONG": "rgba(255,255,255,204)",
-    "GLASS_EDGE": "rgba(255,255,255,238)",
-    "GLASS_LINE": "rgba(255,255,255,180)",
-    "NAV_BG": "rgba(255,255,255,186)",
-    "TOPBAR_BTN_BG": "rgba(255,255,255,164)",
-    "SEG_TRACK": "rgba(118,138,178,38)",
-    "SEG_PILL": "rgba(255,255,255,238)",
-    "SEG_BORDER": "rgba(255,255,255,222)",
-    "TRACK_BG": "#DCE4F0",
-    "TRACK_OFF": "#ececf0",
+    "DANGER_SOFT": "rgba(255,69,58,30)",
+    "GLASS_BG": "rgba(255,255,255,244)",
+    "GLASS_BG_STRONG": "rgba(255,255,255,250)",
+    "GLASS_EDGE": "rgba(60,60,67,30)",
+    "GLASS_LINE": "rgba(60,60,67,24)",
+    "NAV_BG": "#FFFFFF",
+    "TOPBAR_BTN_BG": "#FAFAFC",
+    "SEG_TRACK": "#F0F1F4",
+    "SEG_PILL": "#FFFFFF",
+    "SEG_BORDER": "rgba(60,60,67,30)",
+    "TRACK_BG": "#E5E5EA",
+    "TRACK_OFF": "#E5E5EA",
     "KNOB_BG": "#FFFFFF",
-    "KNOB_BORDER": "#D2D2D7",
-    "SCROLL_HANDLE": "rgba(78,98,138,90)",
-    "SCROLL_HANDLE_HOVER": "rgba(78,98,138,140)",
-    "GLOW_BLUE": "#4698FF",
-    "GLOW_VIOLET": "#8C6EFF",
-    "GLOW_TEAL": "#38CEBE",
-    "GLOW_ORANGE": "#FFAA60",
+    "KNOB_BORDER": "#C7C7CC",
+    "SCROLL_HANDLE": "rgba(60,60,67,72)",
+    "SCROLL_HANDLE_HOVER": "rgba(60,60,67,140)",
+    "GLOW_BLUE": "#0A84FF",
+    "GLOW_VIOLET": "#0A84FF",
+    "GLOW_TEAL": "#30D158",
+    "GLOW_ORANGE": "#FF9F0A",
 }
 
 _DARK = {
-    "BG": "#05070F",
-    "BG_TOP": "#05070F",
-    "BG_MID": "#070C1A",
-    "BG_BOTTOM": "#04060D",
-    "SIDEBAR_BG": "rgba(20,27,48,194)",
-    "SURFACE": "rgba(20,27,48,205)",
-    "CARD": "rgba(20,27,48,196)",
-    "SURFACE_ALT": "rgba(255,255,255,18)",
-    "SURFACE_SOLID": "#11172A",
+    "BG": "#0D0D10",
+    "BG_TOP": "#0D0D10",
+    "BG_MID": "#0D0D10",
+    "BG_BOTTOM": "#0D0D10",
+    "WINDOW_BG": "#0D0D10",
+    "PANEL_BG": "#18181C",
+    "PANEL_ALT": "#202024",
+    "SIDEBAR_BG": "#141417",
+    "SURFACE": "#18181C",
+    "CARD": "#18181C",
+    "SURFACE_ALT": "#202024",
+    "SURFACE_SOLID": "#18181C",
+    "SURFACE_HOVER": "#242428",
+    "SURFACE_ACTIVE": "#2C2C30",
+    "INPUT_BG": "#0F0F12",
     "BORDER": "rgba(255,255,255,30)",
-    "SEPARATOR": "rgba(255,255,255,20)",
-    "BORDER_STRONG": "rgba(255,255,255,56)",
-    "HOVER_BG": "rgba(255,255,255,18)",
-    "TEXT": "#F3F6FF",
-    "TEXT_PRIMARY": "#F3F6FF",
-    "TEXT_SECONDARY": "#B1BCD4",
-    "TEXT_TERTIARY": "#8794AE",
+    "SEPARATOR": "rgba(255,255,255,30)",
+    "BORDER_STRONG": "rgba(255,255,255,58)",
+    "HOVER_BG": "#242428",
+    "TEXT": "#F5F5F7",
+    "TEXT_PRIMARY": "#F5F5F7",
+    "TEXT_SECONDARY": "#A1A1A6",
+    "TEXT_TERTIARY": "#6E6E73",
     "ACCENT": "#409CFF",
+    "ACCENT_FILL": "#409CFF",
+    "ACCENT_FILL_HOVER": "#5AAEFF",
+    "ACCENT_FILL_PRESSED": "#2D8BF0",
     "ON_ACCENT": "#06121F",
     "ACCENT_HOVER": "#5AAEFF",
     "ACCENT_PRESSED": "#2D8BF0",
-    "ACCENT_SOFT": "rgba(64,156,255,48)",
-    "SUCCESS": "#66D8A4",
-    "SUCCESS_BRIGHT": "#66D8A4",
-    "SUCCESS_SOFT": "rgba(66,200,140,40)",
-    "WARNING": "#FFC069",
-    "WARNING_BRIGHT": "#FFC069",
-    "WARNING_SOFT": "rgba(255,159,10,40)",
-    "DANGER": "#FF8A84",
-    "DANGER_BRIGHT": "#FF8A84",
-    "DANGER_SOFT": "rgba(255,105,97,40)",
-    "GLASS_BG": "rgba(20,27,48,168)",
-    "GLASS_BG_STRONG": "rgba(27,36,64,205)",
-    "GLASS_EDGE": "rgba(255,255,255,36)",
+    "ACCENT_SOFT": "rgba(64,156,255,46)",
+    "SUCCESS": "#30D158",
+    "SUCCESS_BRIGHT": "#30D158",
+    "SUCCESS_SOFT": "rgba(48,209,88,34)",
+    "WARNING": "#FF9F0A",
+    "WARNING_BRIGHT": "#FF9F0A",
+    "WARNING_SOFT": "rgba(255,159,10,34)",
+    "DANGER": "#FF453A",
+    "DANGER_BRIGHT": "#FF453A",
+    "DANGER_SOFT": "rgba(255,69,58,34)",
+    "GLASS_BG": "rgba(24,24,28,232)",
+    "GLASS_BG_STRONG": "rgba(28,28,32,242)",
+    "GLASS_EDGE": "rgba(255,255,255,30)",
     "GLASS_LINE": "rgba(255,255,255,26)",
-    "NAV_BG": "rgba(15,22,42,186)",
-    "TOPBAR_BTN_BG": "rgba(255,255,255,18)",
-    "SEG_TRACK": "rgba(255,255,255,20)",
-    "SEG_PILL": "#48484A",
+    "NAV_BG": "#141417",
+    "TOPBAR_BTN_BG": "#202024",
+    "SEG_TRACK": "#202024",
+    "SEG_PILL": "#333337",
     "SEG_BORDER": "rgba(255,255,255,26)",
-    "TRACK_BG": "#2A3348",
-    "TRACK_OFF": "#1B2233",
-    "KNOB_BG": "#F3F6FF",
-    "KNOB_BORDER": "#8794AE",
-    "SCROLL_HANDLE": "rgba(235,240,255,80)",
+    "TRACK_BG": "#2C2C30",
+    "TRACK_OFF": "#2C2C30",
+    "KNOB_BG": "#F5F5F7",
+    "KNOB_BORDER": "#6E6E73",
+    "SCROLL_HANDLE": "rgba(235,240,255,70)",
     "SCROLL_HANDLE_HOVER": "rgba(235,240,255,130)",
-    "GLOW_BLUE": "#347FFF",
-    "GLOW_VIOLET": "#8A58FF",
-    "GLOW_TEAL": "#22B0AA",
-    "GLOW_ORANGE": "#FF964A",
+    "GLOW_BLUE": "#409CFF",
+    "GLOW_VIOLET": "#409CFF",
+    "GLOW_TEAL": "#30D158",
+    "GLOW_ORANGE": "#FF9F0A",
 }
 
 _ACTIVE_MODE = "light"
@@ -127,15 +146,15 @@ _CHEVRON_DOWN = ""
 GRID = 8
 PAGE_MARGIN = 24
 CARD_PADDING = 16
-RADIUS_CARD = 20
-RADIUS_CONTROL = 12
+RADIUS_CARD = 18
+RADIUS_CONTROL = 10
 RADIUS_PILL = 999
-CONTROL_HEIGHT = 38
-BUTTON_HEIGHT = 38
+CONTROL_HEIGHT = 36
+BUTTON_HEIGHT = 36
 TABLE_ROW_HEIGHT = 44
 PLAYER_HEIGHT = 84
-SHADOW_CARD = "0 2px 6px rgba(24,44,88,.06), 0 14px 34px rgba(48,78,138,.10)"
-SHADOW_POPUP = "0 12px 34px rgba(24,44,88,.16)"
+SHADOW_CARD = "0 1px 2px rgba(0,0,0,.04), 0 8px 20px rgba(0,0,0,.06)"
+SHADOW_POPUP = "0 12px 34px rgba(0,0,0,.18)"
 
 # 动效 token（秒转毫秒；可在设置页关闭）
 REDUCE_MOTION = False
@@ -272,40 +291,8 @@ def color_token(token: str, alpha: int | None = None) -> QColor:
 
 
 def paint_ambient_background(widget, painter: QPainter) -> None:
-    """静态柔光背景：线性蓝白渐变 + 蓝/紫/青/橙径向光晕，不做常驻动画与实时模糊。"""
-    rect = QRectF(widget.rect())
-    w, h = max(1.0, rect.width()), max(1.0, rect.height())
-    base = QLinearGradient(0.0, 0.0, 0.0, h)
-    base.setColorAt(0.0, QColor(BG_TOP))
-    base.setColorAt(0.55, QColor(BG_MID))
-    base.setColorAt(1.0, QColor(BG_BOTTOM))
-    painter.fillRect(rect, base)
-    dark = _ACTIVE_MODE == "dark"
-    max_dim = max(w, h)
-    glows = [
-        (0.88 * w, -0.06 * h, 0.62 * max_dim, GLOW_BLUE, 82 if dark else 72),
-        (0.00 * w, 0.04 * h, 0.54 * max_dim, GLOW_VIOLET, 62 if dark else 50),
-        (0.52 * w, 0.40 * h, 0.44 * max_dim, GLOW_TEAL, 34 if dark else 25),
-        (0.92 * w, 0.88 * h, 0.38 * max_dim, GLOW_ORANGE, 32 if dark else 22),
-    ]
-    painter.save()
-    painter.setPen(Qt.PenStyle.NoPen)
-    for cx, cy, radius, color_hex, alpha in glows:
-        g = QRadialGradient(QPointF(cx, cy), max(1.0, radius))
-        c0 = QColor(color_hex)
-        c0.setAlpha(alpha)
-        c1 = QColor(color_hex)
-        c1.setAlpha(0)
-        g.setColorAt(0.0, c0)
-        g.setColorAt(0.52, c0 if alpha < 40 else QColor(color_hex))
-        if alpha >= 40:
-            mid = QColor(color_hex)
-            mid.setAlpha(int(alpha * 0.28))
-            g.setColorAt(0.52, mid)
-        g.setColorAt(1.0, c1)
-        painter.setBrush(g)
-        painter.drawEllipse(QPointF(cx, cy), radius, radius)
-    painter.restore()
+    """v2.7 不透明纸面背景：窗口底层只铺纯色，不再绘制全窗蓝紫/青色柔光。"""
+    painter.fillRect(QRectF(widget.rect()), QColor(BG))
 
 
 def set_reduce_motion(enabled: bool) -> None:
@@ -2129,5 +2116,397 @@ QFrame#playModeItem {{
 }}
 QFrame#playModeItem[hovered="true"] {{ background: {SURFACE_ALT}; border-color: {GLASS_LINE}; }}
 QFrame#playModeItem[selected="true"] {{ background: {ACCENT_SOFT}; border-color: {GLASS_LINE}; }}
+
+
+/* ===================== v2.7 Apple HIG + Spotify Desktop 统一皮肤 ===================== */
+QMainWindow, QDialog {{
+    background: {BG};
+}}
+QFrame#sidebar {{
+    background: {PANEL_BG};
+    border: 1px solid {SEPARATOR};
+    border-radius: 18px;
+}}
+QFrame#topBar {{
+    background: transparent;
+    border: none;
+    border-radius: 0px;
+}}
+QLabel#brandTitle {{
+    font-size: 12pt;
+    font-weight: 700;
+    color: {TEXT};
+}}
+QLabel#brandSub {{
+    font-size: 9pt;
+    color: {TEXT_SECONDARY};
+}}
+QLabel#pageTitle {{
+    font-size: 21pt;
+    font-weight: 700;
+    color: {TEXT};
+}}
+QLabel#pageSubtitle {{
+    font-size: 10.5pt;
+    color: {TEXT_SECONDARY};
+}}
+QLabel#sectionTitle {{
+    font-size: 12.5pt;
+    font-weight: 700;
+    color: {TEXT};
+}}
+QLabel#cardTitle {{
+    font-size: 11.5pt;
+    font-weight: 700;
+    color: {TEXT};
+}}
+QLabel#muted {{
+    color: {TEXT_SECONDARY};
+    font-size: 9.5pt;
+}}
+QLabel#tinyMuted {{
+    color: {TEXT_TERTIARY};
+    font-size: 9pt;
+}}
+QFrame#card, QWidget#card {{
+    background: {PANEL_BG};
+    border: 1px solid {SEPARATOR};
+    border-radius: 18px;
+}}
+QFrame#softCard {{
+    background: {PANEL_ALT};
+    border: 1px solid {SEPARATOR};
+    border-radius: 14px;
+}}
+QFrame#statCard {{
+    background: {PANEL_BG};
+    border: 1px solid {SEPARATOR};
+    border-radius: 14px;
+}}
+QFrame#statCard[accent="true"] {{
+    background: {ACCENT_SOFT};
+    border: 1px solid {ACCENT};
+}}
+QFrame#banner, QFrame#warnBanner, QFrame#successBanner, QFrame#dangerBanner {{
+    border-radius: 12px;
+}}
+QFrame#settingsSection {{
+    background: {PANEL_BG};
+    border: 1px solid {SEPARATOR};
+    border-radius: 18px;
+}}
+QFrame#settingsRow {{
+    background: transparent;
+    border: none;
+    border-radius: 10px;
+}}
+QFrame#settingsDivider {{
+    background: {SEPARATOR};
+    border: none;
+    min-height: 1px;
+    max-height: 1px;
+}}
+QPushButton {{
+    background: {SURFACE_ALT};
+    border: 1px solid {BORDER};
+    border-radius: 10px;
+    padding: 8px 16px;
+    color: {TEXT};
+    font-size: 10pt;
+    font-weight: 400;
+}}
+QPushButton:hover {{ background: {SURFACE_HOVER}; border-color: {BORDER_STRONG}; }}
+QPushButton:pressed {{ background: {SURFACE_ACTIVE}; }}
+QPushButton:focus {{ border: 1px solid {ACCENT}; }}
+QPushButton:disabled {{ color: {TEXT_TERTIARY}; background: {SURFACE_ALT}; border-color: {BORDER}; }}
+QPushButton#primary {{
+    background: {ACCENT_FILL};
+    color: {ON_ACCENT};
+    border: 1px solid {ACCENT_FILL};
+    border-radius: 10px;
+    font-weight: 700;
+    padding: 7px 18px;
+    min-height: 22px;
+}}
+QPushButton#primary:hover {{ background: {ACCENT_FILL_HOVER}; border-color: {ACCENT_FILL_HOVER}; }}
+QPushButton#primary:pressed {{ background: {ACCENT_FILL_PRESSED}; border-color: {ACCENT_FILL_PRESSED}; }}
+QPushButton#primary:disabled {{ background: {SURFACE_ALT}; color: {TEXT_TERTIARY}; border-color: {BORDER}; }}
+QPushButton#secondary {{
+    background: {SURFACE};
+    color: {TEXT};
+    border: 1px solid {BORDER_STRONG};
+    border-radius: 10px;
+    padding: 7px 14px;
+    min-height: 22px;
+}}
+QPushButton#secondary:hover {{ background: {SURFACE_HOVER}; border-color: {BORDER_STRONG}; }}
+QPushButton#secondary:pressed {{ background: {SURFACE_ACTIVE}; }}
+QPushButton#secondary:disabled {{ color: {TEXT_TERTIARY}; background: {SURFACE_ALT}; border-color: {BORDER}; }}
+QPushButton#ghost {{
+    background: transparent;
+    color: {ACCENT};
+    border: 1px solid transparent;
+    border-radius: 10px;
+    padding: 6px 12px;
+}}
+QPushButton#ghost:hover {{ background: {ACCENT_SOFT}; border-color: transparent; }}
+QPushButton#ghost:disabled {{ color: {TEXT_TERTIARY}; background: transparent; }}
+QPushButton#danger {{
+    background: {DANGER_SOFT};
+    color: {DANGER};
+    border: 1px solid {DANGER};
+    border-radius: 10px;
+    font-weight: 700;
+    padding: 7px 16px;
+    min-height: 22px;
+}}
+QPushButton#danger:hover {{ background: {DANGER}; color: #FFFFFF; border-color: {DANGER}; }}
+QPushButton#danger:disabled {{ background: {SURFACE_ALT}; color: {TEXT_TERTIARY}; border-color: {BORDER}; }}
+QPushButton#link {{
+    background: transparent;
+    color: {ACCENT};
+    border: none;
+    padding: 2px 4px;
+}}
+QPushButton#navPill {{
+    text-align: left;
+    padding: 11px 14px;
+    border-radius: 10px;
+    background: transparent;
+    border: 1px solid transparent;
+    color: {TEXT_SECONDARY};
+    font-size: 10.5pt;
+    font-weight: 400;
+}}
+QPushButton#navPill:hover {{ background: {SURFACE_HOVER}; color: {TEXT}; }}
+QPushButton#navPill:checked {{
+    background: transparent;
+    color: {ACCENT};
+    font-weight: 700;
+    border-color: transparent;
+}}
+QFrame#navIndicator {{
+    background: {ACCENT_SOFT};
+    border: 1px solid {ACCENT};
+    border-radius: 10px;
+}}
+QPushButton#topIconBtn, QPushButton#themeBtn {{
+    background: {SURFACE_ALT};
+    border: 1px solid {BORDER};
+    border-radius: 10px;
+    padding: 0px;
+    min-width: 34px;
+    max-width: 34px;
+    min-height: 34px;
+    max-height: 34px;
+}}
+QPushButton#themeBtn {{ max-width: 56px; min-width: 56px; }}
+QPushButton#topIconBtn:hover, QPushButton#themeBtn:hover {{ background: {SURFACE_HOVER}; border-color: {BORDER_STRONG}; }}
+QPushButton#winCtrlBtn, QPushButton#winCtrlClose {{
+    background: transparent;
+    border: 1px solid transparent;
+    border-radius: 8px;
+    padding: 0px;
+}}
+QPushButton#winCtrlBtn:hover {{ background: {SURFACE_HOVER}; border-color: {BORDER}; }}
+QPushButton#winCtrlBtn:pressed {{ background: {SURFACE_ACTIVE}; }}
+QPushButton#winCtrlClose:hover {{ background: #E5484D; border-color: #E5484D; }}
+QPushButton#winCtrlClose:pressed {{ background: #C93C40; border-color: #C93C40; }}
+QFrame#segmented {{
+    background: {SEG_TRACK};
+    border: 1px solid {SEG_BORDER};
+    border-radius: 10px;
+}}
+QPushButton#segBtn {{
+    background: transparent;
+    border: none;
+    border-radius: 8px;
+    padding: 5px 14px;
+    color: {TEXT_SECONDARY};
+}}
+QPushButton#segBtn:hover {{ color: {TEXT}; }}
+QPushButton#segBtn:checked {{ background: {SEG_PILL}; color: {TEXT}; font-weight: 700; border: 1px solid {SEG_BORDER}; }}
+QLineEdit, QPlainTextEdit, QTextEdit, QSpinBox, QDoubleSpinBox, QComboBox {{
+    background: {INPUT_BG};
+    border: 1px solid {BORDER_STRONG};
+    border-radius: 10px;
+    padding: 8px 12px;
+    color: {TEXT};
+    selection-background-color: {ACCENT_SOFT};
+    selection-color: {TEXT};
+}}
+QComboBox {{ padding-right: 30px; }}
+QLineEdit:focus, QPlainTextEdit:focus, QTextEdit:focus, QSpinBox:focus, QDoubleSpinBox:focus, QComboBox:focus {{
+    border: 1px solid {ACCENT};
+    background: {SURFACE_SOLID};
+}}
+QLineEdit:disabled, QComboBox:disabled, QSpinBox:disabled, QDoubleSpinBox:disabled, QPlainTextEdit:disabled {{
+    background: {SURFACE_ALT};
+    color: {TEXT_TERTIARY};
+    border-color: {BORDER};
+}}
+QLineEdit#yearInput, QLineEdit#searchInput {{
+    background: {INPUT_BG};
+    border: 1px solid {BORDER_STRONG};
+    border-radius: 10px;
+    padding: 5px 12px;
+    color: {TEXT};
+}}
+QLineEdit#yearInput:focus, QLineEdit#searchInput:focus {{ border: 1px solid {ACCENT}; background: {SURFACE_SOLID}; }}
+QComboBox QAbstractItemView {{
+    background: {SURFACE_SOLID};
+    border: 1px solid {SEPARATOR};
+    border-radius: 10px;
+    padding: 4px;
+    selection-background-color: {ACCENT_SOFT};
+    selection-color: {TEXT};
+    outline: none;
+}}
+QTreeWidget, QTableWidget, QListWidget {{
+    background: transparent;
+    border: none;
+    border-radius: 10px;
+    gridline-color: transparent;
+    selection-background-color: {ACCENT_SOFT};
+    selection-color: {TEXT};
+    alternate-background-color: transparent;
+    color: {TEXT};
+}}
+QTreeWidget::item, QListWidget::item {{
+    padding: 6px 8px;
+    border-radius: 8px;
+}}
+QTreeWidget::item:hover, QListWidget::item:hover {{ background: {SURFACE_HOVER}; }}
+QTreeWidget::item:selected, QListWidget::item:selected {{ background: {ACCENT_SOFT}; color: {TEXT}; }}
+QTableWidget::item {{
+    padding: 6px 8px;
+    border-bottom: 1px solid {SEPARATOR};
+    color: {TEXT};
+}}
+QTableWidget::item:hover {{ background: {SURFACE_HOVER}; }}
+QTableWidget::item:selected {{ background: {ACCENT_SOFT}; color: {TEXT}; }}
+QHeaderView::section {{
+    background: transparent;
+    color: {TEXT_TERTIARY};
+    font-size: 9pt;
+    font-weight: 700;
+    border: none;
+    border-bottom: 1px solid {SEPARATOR};
+    padding: 8px;
+    text-align: left;
+}}
+QListWidget#playlistList::item {{
+    padding: 0px;
+    margin: 2px 0;
+    border-radius: 10px;
+}}
+QFrame#resultRow {{
+    background: {PANEL_ALT};
+    border: 1px solid {SEPARATOR};
+    border-radius: 12px;
+}}
+QFrame#resultRow:hover {{ background: {SURFACE_HOVER}; border-color: {ACCENT}; }}
+QFrame#playerBar {{
+    background: {GLASS_BG_STRONG};
+    border: 1px solid {SEPARATOR};
+    border-radius: 18px;
+}}
+QPushButton#playBtn {{
+    background: {ACCENT_FILL};
+    color: {ON_ACCENT};
+    border: none;
+    border-radius: 22px;
+    padding: 0px;
+    min-width: 44px; max-width: 44px; min-height: 44px; max-height: 44px;
+}}
+QPushButton#playBtn:hover {{ background: {ACCENT_FILL_HOVER}; }}
+QPushButton#playBtn:pressed {{ background: {ACCENT_FILL_PRESSED}; }}
+QPushButton#playBtn:disabled {{ background: {SURFACE_ALT}; }}
+QPushButton#qualityBtn {{
+    background: {SURFACE_ALT};
+    color: {TEXT_SECONDARY};
+    border: 1px solid {BORDER};
+    border-radius: 9px;
+    padding: 0;
+    min-width: 40px; max-width: 40px; min-height: 24px; max-height: 24px;
+    font-size: 9pt;
+    font-weight: 700;
+}}
+QPushButton#qualityBtn:hover {{ background: {SURFACE_HOVER}; color: {TEXT}; }}
+QPushButton#qualityBtn[active="true"] {{ background: {ACCENT_SOFT}; color: {ACCENT}; border-color: {ACCENT}; }}
+QPushButton#lyricsBtn, QPushButton#playerIconBtn, QPushButton#playerModeBtn {{
+    border-radius: 9px;
+}}
+QPushButton#lyricsBtn:hover, QPushButton#playerIconBtn:hover, QPushButton#playerModeBtn:hover {{
+    background: {SURFACE_HOVER};
+    border-color: {BORDER};
+}}
+QPushButton#lyricsBtn:checked, QPushButton#playerIconBtn:checked, QPushButton#playerModeBtn:pressed {{
+    background: {ACCENT_SOFT};
+    border-color: {ACCENT};
+}}
+QFrame#qualityPopupCard, QFrame#lyricsPanel, QFrame#queuePanel {{
+    background: {GLASS_BG_STRONG};
+    border: 1px solid {SEPARATOR};
+    border-radius: 18px;
+}}
+QFrame#qualityItem, QListWidget#lyricsList::item, QListWidget#queueList::item {{
+    border-radius: 8px;
+}}
+QFrame#qualityItem:hover, QListWidget#lyricsList::item:hover, QListWidget#queueList::item:hover {{ background: {SURFACE_HOVER}; }}
+QListWidget#queueList::item:selected {{ background: {ACCENT_SOFT}; color: {TEXT}; }}
+QMenu {{
+    background: {SURFACE_SOLID};
+    border: 1px solid {SEPARATOR};
+    border-radius: 12px;
+    padding: 6px;
+}}
+QMenu::item {{ padding: 8px 24px 8px 12px; border-radius: 8px; color: {TEXT}; }}
+QMenu::item:selected {{ background: {ACCENT_SOFT}; color: {ACCENT}; }}
+QMenu::separator {{ height: 1px; background: {SEPARATOR}; margin: 5px 8px; }}
+QFrame#tagChip {{
+    background: {SURFACE_ALT};
+    border: 1px solid {SEPARATOR};
+    border-radius: 12px;
+}}
+QFrame#tagChip[kind="accent"] {{ background: {ACCENT_SOFT}; border: 1px solid {ACCENT}; }}
+QFrame#tagChip[kind="success"] {{ background: {SUCCESS_SOFT}; border: 1px solid {SUCCESS}; }}
+QFrame#tagChip[kind="warning"] {{ background: {WARNING_SOFT}; border: 1px solid {WARNING}; }}
+QFrame#tagChip[kind="danger"] {{ background: {DANGER_SOFT}; border: 1px solid {DANGER}; }}
+QToolTip, QFrame#hoverTip {{
+    background: {SURFACE_SOLID};
+    color: {TEXT};
+    border: 1px solid {SEPARATOR};
+    border-radius: 10px;
+}}
+
+QLabel#topbarTitle {{
+    font-size: 14pt;
+    font-weight: 700;
+    color: {TEXT};
+    background: transparent;
+}}
+QPushButton#navPill[collapsed="true"] {{
+    padding: 0px;
+    text-align: center;
+}}
+
+QLabel#settingsSectionTitle {{
+    font-size: 12pt;
+    font-weight: 700;
+    color: {TEXT};
+    background: transparent;
+}}
+QLabel#rowLabel {{
+    font-size: 10.5pt;
+    font-weight: 700;
+    color: {TEXT};
+    background: transparent;
+}}
+QLabel#rowDesc {{
+    font-size: 9pt;
+    color: {TEXT_SECONDARY};
+    background: transparent;
+}}
 """
 

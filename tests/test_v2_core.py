@@ -529,7 +529,7 @@ class UiSmokeTest(unittest.TestCase):
         try:
             import math
             from PySide6.QtCore import Qt, QRectF
-            from PySide6.QtGui import QImage, QPainter
+            from PySide6.QtGui import QColor, QImage, QPainter
             from PySide6.QtTest import QTest
             from PySide6.QtWidgets import QApplication, QStyle, QStyleOptionViewItem
         except Exception as e:  # pragma: no cover
@@ -571,11 +571,10 @@ class UiSmokeTest(unittest.TestCase):
             self.assertFalse(ed.genre_check.isChecked())
             ed.close()
 
-            for mode, border_hex, fill_hex in (
-                ("light", "#b7c3d7", "#f8fbff"),
-                ("dark", "#6f7f9f", "#1b2440"),
-            ):
+            for mode in ("light", "dark"):
                 theme.apply_theme(app, mode)
+                border_hex = QColor(theme.BORDER_STRONG).name()
+                fill_hex = QColor(theme.INPUT_BG).name()
                 for dpr in (1.0, 1.25, 1.5, 1.75, 2.0):
                     img = QImage(128, 128, QImage.Format.Format_ARGB32_Premultiplied)
                     img.fill(Qt.GlobalColor.transparent)

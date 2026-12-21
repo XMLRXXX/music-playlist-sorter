@@ -169,13 +169,9 @@ def _rounded_cover(src: QPixmap | None, size: int = 52, radius: int = 10, dpr: f
         dw, dh = sw * scale, sh * scale
         p.drawPixmap(QRectF((w - dw) / 2, (h - dh) / 2, dw, dh), src, QRectF(0, 0, sw, sh))
     else:
-        dark = theme.current_mode() == "dark"
-        grad = QLinearGradient(0, 0, w, h)
-        grad.setColorAt(0.0, QColor("#223258" if dark else "#eaf3ff"))
-        grad.setColorAt(1.0, QColor("#1A2744" if dark else "#d6e5fb"))
-        p.fillRect(0, 0, w, h, grad)
+        p.fillRect(0, 0, w, h, theme.color_token("SURFACE_ALT"))
         gsize = w * 0.54
-        theme.paint_glyph(p, "wizard", QRectF((w - gsize) / 2, (h - gsize) / 2, gsize, gsize), QColor("#7FB0F2" if dark else "#8ab4ee"))
+        theme.paint_glyph(p, "wizard", QRectF((w - gsize) / 2, (h - gsize) / 2, gsize, gsize), theme.color_token("TEXT_TERTIARY"))
     p.end()
     out.setDevicePixelRatio(dpr)
     return out
@@ -262,10 +258,7 @@ class SeekSlider(QSlider):
         enabled = self.isEnabled()
         dark = theme.current_mode() == "dark"
         p.setPen(Qt.PenStyle.NoPen)
-        if enabled:
-            p.setBrush(QColor(theme.TRACK_BG if dark else "#e5e5ea"))
-        else:
-            p.setBrush(QColor("#2A3348" if dark else "#ececf0"))
+        p.setBrush(QColor(theme.TRACK_BG if enabled else theme.TRACK_OFF))
         p.drawRoundedRect(track, track_h / 2.0, track_h / 2.0)
 
         span = self.maximum() - self.minimum()
@@ -274,7 +267,7 @@ class SeekSlider(QSlider):
             ratio = min(1.0, max(0.0, (self.value() - self.minimum()) / float(span)))
         if ratio > 0.0:
             active = QRectF(track.x(), track.y(), max(track_h, track.width() * ratio), track_h)
-            p.setBrush(QColor(theme.ACCENT if enabled else "#c7c7cc"))
+            p.setBrush(QColor(theme.ACCENT_FILL if enabled else theme.TRACK_OFF))
             p.drawRoundedRect(active, track_h / 2.0, track_h / 2.0)
 
         knob = float(self.KNOB_SIZE) if (enabled and self.isSliderDown()) else float(self.KNOB_SIZE - 2)
@@ -283,13 +276,13 @@ class SeekSlider(QSlider):
         knob_rect = QRectF(cx - knob / 2.0, cy - knob / 2.0, knob, knob)
         if enabled:
             p.setPen(Qt.PenStyle.NoPen)
-            p.setBrush(QColor("#ffffff"))
+            p.setBrush(QColor(theme.KNOB_BG))
             p.drawEllipse(knob_rect.adjusted(-1, -1, 1, 1))
-            p.setBrush(QColor(theme.ACCENT))
+            p.setBrush(QColor(theme.ACCENT_FILL if theme.current_mode() == "light" else theme.ACCENT))
             p.drawEllipse(knob_rect.adjusted(1.5, 1.5, -1.5, -1.5))
         else:
-            p.setBrush(QColor("#2A3348" if dark else "#ffffff"))
-            p.setPen(QPen(QColor("#566784" if dark else ("#d2d2d7" if span > 0 else "#dcdce2")), 1.2))
+            p.setBrush(QColor(theme.TRACK_OFF))
+            p.setPen(QPen(QColor(theme.KNOB_BORDER), 1.2))
             p.drawEllipse(knob_rect)
         p.end()
 
@@ -1624,14 +1617,14 @@ class GlassPopupCard(QFrame):
             # 抓图失败兜底：半透明渐变底
             grad = QLinearGradient(0, 0, 0, r.height())
             if dark:
-                grad.setColorAt(0.0, QColor(28, 38, 68, 225))
-                grad.setColorAt(1.0, QColor(15, 22, 42, 225))
+                grad.setColorAt(0.0, QColor(36, 36, 40, 235))
+                grad.setColorAt(1.0, QColor(24, 24, 28, 235))
             else:
-                grad.setColorAt(0.0, QColor(255, 255, 255, 218))
-                grad.setColorAt(1.0, QColor(244, 248, 255, 208))
+                grad.setColorAt(0.0, QColor(255, 255, 255, 245))
+                grad.setColorAt(1.0, QColor(248, 248, 250, 240))
             painter.fillRect(r, grad)
-        # 半透明染色：浅色约 69% 白，深色约 70% 深蓝
-        tint = QColor(255, 255, 255, 176) if not dark else QColor(14, 21, 42, 178)
+        # 半透明染色：浅色近白，深色中性灰（浮层保留轻磨砂）
+        tint = QColor(255, 255, 255, 190) if not dark else QColor(24, 24, 28, 190)
         painter.fillRect(r, tint)
         # 顶部高光
         sheen = QLinearGradient(0, r.top(), 0, r.top() + r.height() * 0.46)

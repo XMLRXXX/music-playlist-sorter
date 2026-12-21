@@ -9,7 +9,7 @@ from pathlib import Path
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from music_sorter import transfer  # noqa: E402
+from music_sorter import __version__ as desktop_version, transfer  # noqa: E402
 
 
 class TransferCoreTests(unittest.TestCase):
@@ -127,7 +127,7 @@ class TransferDialogOffscreenTests(unittest.TestCase):
                 self.assertEqual(dlg.stack.currentIndex(), 1)
                 self.assertEqual(dlg.link_edit.text(), "https://y.qq.com/n/ryqq/playlist/123")
                 self.assertIn("跑步", dlg.task_meta_label.text())
-                self.assertEqual(dlg.footer_hint.text().split(" · ")[0], "v2.6.0")
+                self.assertEqual(dlg.footer_hint.text().split(" · ")[0], f"v{desktop_version}")
             finally:
                 dlg.close()
                 app.processEvents()

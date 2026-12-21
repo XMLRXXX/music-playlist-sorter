@@ -18,7 +18,24 @@ from .widgets import AmbientBackground, SegmentedControl, hbox, make_label, vbox
 from .wizard import WizardPage
 from .workers import run_task
 from .. import __version__
-from ..config import PLATFORM_NAMES
+from ..config import PLATFORM_NAMES, load_config, save_config
+
+
+_PAGE_TITLES = {
+    "wizard": "开始整理",
+    "playlist": "歌单管理",
+    "likes": "喜欢管理",
+    "taxonomy": "分类与命名",
+    "settings": "设置",
+}
+
+_NAV_ITEMS = (
+    ("wizard", "开始整理", "sparkles", "wizard"),
+    ("playlist", "歌单管理", "playlist", "playlist"),
+    ("likes", "喜欢管理", "heart", "like"),
+    ("taxonomy", "分类与命名", "tags", "taxonomy"),
+    ("settings", "设置", "settings", "settings"),
+)
 
 
 def _force_exit_now() -> None:
@@ -111,6 +128,8 @@ class MainWindow(QMainWindow):
         self._force_exit_on_close = False
         self.platform = "qq"
         self._current_page = "wizard"
+        self._sidebar_collapsed = self._load_sidebar_collapsed()
+        self._nav_toggle_buttons: dict[str, tuple[QPushButton, str, str]] = {}
         self.setWindowTitle("MusicSorter · 歌单整理工作台")
         self.setWindowIcon(theme.app_icon())
         # Windows 端保留原生窗口样式（阴影、贴靠、缩放、任务栏动画），通过 WM_NCCALCSIZE
@@ -122,7 +141,7 @@ class MainWindow(QMainWindow):
                 Qt.WindowType.WindowCloseButtonHint
             )
         self.resize(1360, 860)
-        self.setMinimumSize(1180, 760)
+        self.setMinimumSize(1100, 740)
         self._nav_anim: QPropertyAnimation | None = None
         self._scheme_watch_connected = False
         self._titlebar_no_drag_widgets: list[QWidget] = []
@@ -136,8 +155,8 @@ class MainWindow(QMainWindow):
         root = AmbientBackground()
         self.setCentralWidget(root)
         outer = QHBoxLayout(root)
-        outer.setContentsMargins(16, 16, 16, 16)
-        outer.setSpacing(14)
+        outer.setContentsMargins(12, 12, 12, 12)
+        outer.setSpacing(12)
         outer.addWidget(self._build_sidebar())
 
         content = QWidget()
@@ -259,23 +278,46 @@ class MainWindow(QMainWindow):
         self.refresh_account_async()
 
     # ---------------- 左侧边栏 ----------------
+    def _load_sidebar_collapsed(self) -> bool:
+        try:
+            cfg = load_config(getattr(self.state, "data_dir", None))
+            ui_cfg = cfg.get("ui") if isinstance(cfg.get("ui"), dict) else {}
+            return bool(ui_cfg.get("sidebar_collapsed", False))
+        except Exception:
+            return False
+
+    def _save_sidebar_collapsed(self, collapsed: bool) -> None:
+        try:
+            cfg = load_config(getattr(self.state, "data_dir", None))
+            ui_cfg = cfg.get("ui") if isinstance(cfg.get("ui"), dict) else {}
+            ui_cfg["sidebar_collapsed"] = bool(collapsed)
+            cfg["ui"] = ui_cfg
+            save_config(cfg, getattr(self.state, "data_dir", None))
+        except Exception:
+            pass
+
     def _build_sidebar(self) -> QFrame:
         side = QFrame()
         side.setObjectName("sidebar")
-        side.setFixedWidth(248)
+        self._sidebar = side
+        side.setFixedWidth(76 if self._sidebar_collapsed else 256)
         layout = QVBoxLayout(side)
-        layout.setContentsMargins(14, 20, 14, 16)
+        layout.setContentsMargins(12 if self._sidebar_collapsed else 14, 16, 12 if self._sidebar_collapsed else 14, 14)
         layout.setSpacing(4)
+        self._sidebar_layout = layout
 
         brand = QHBoxLayout()
-        brand.setContentsMargins(8, 2, 6, 0)
+        brand.setContentsMargins(8 if not self._sidebar_collapsed else 4, 2, 4, 0)
         brand.setSpacing(10)
+        self._brand_row = brand
         logo = QLabel()
-        logo.setPixmap(theme.app_icon().pixmap(40, 40))
-        logo.setFixedSize(40, 40)
+        logo.setPixmap(theme.app_icon().pixmap(36, 36))
+        logo.setFixedSize(36, 36)
         brand.addWidget(logo)
-        btext = QVBoxLayout()
-        btext.setSpacing(2)
+        self._brand_text = QWidget()
+        btext = QVBoxLayout(self._brand_text)
+        btext.setContentsMargins(0, 0, 0, 0)
+        btext.setSpacing(1)
         title_row = QHBoxLayout()
         title_row.setContentsMargins(0, 0, 0, 0)
         title_row.setSpacing(6)
@@ -284,11 +326,13 @@ class MainWindow(QMainWindow):
         title_row.addStretch(1)
         btext.addLayout(title_row)
         brand_sub = make_label("歌单整理工作台", "brandSub")
-        brand_sub.setFixedHeight(18)
+        brand_sub.setFixedHeight(16)
         btext.addWidget(brand_sub)
-        brand.addLayout(btext, 1)
+        brand.addWidget(self._brand_text, 1)
+        if self._sidebar_collapsed:
+            self._brand_text.hide()
         layout.addLayout(brand)
-        layout.addSpacing(21)
+        layout.addSpacing(18 if not self._sidebar_collapsed else 22)
 
         self.nav_buttons: dict[str, QPushButton] = {}
         self._nav_group = QButtonGroup(self)
@@ -304,52 +348,98 @@ class MainWindow(QMainWindow):
         self._nav_indicator.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
         self._nav_indicator.hide()
 
-        def add_nav(key: str, text: str, glyph: str):
-            tabler_name = {
-                "wizard": "sparkles", "playlist": "playlist", "like": "heart",
-                "taxonomy": "tags", "settings": "settings",
-            }.get(glyph, glyph)
-            btn = QPushButton(text)
+        def add_nav(key: str, text: str, tabler_name: str, _glyph: str):
+            btn = QPushButton("" if self._sidebar_collapsed else text)
             btn.setObjectName("navPill")
             btn.setCheckable(True)
             btn.setFixedHeight(42)
             btn.setCursor(Qt.CursorShape.PointingHandCursor)
             btn.setIcon(theme.tabler_icon(tabler_name, theme.TEXT_SECONDARY, 19))
             btn.setIconSize(QSize(19, 19))
+            btn.setToolTip(text if self._sidebar_collapsed else "")
+            if self._sidebar_collapsed:
+                btn.setStyleSheet("")  # 由 QSS 动态属性控制居中
             btn.toggled.connect(lambda checked, b=btn, g=tabler_name: (
                 b.setIcon(theme.tabler_icon(g, theme.ACCENT if checked else theme.TEXT_SECONDARY, 19)),
                 self._move_nav_indicator(b) if checked else None))
             btn.clicked.connect(lambda _=False, k=key: self.show_page(k))
             self._nav_group.addButton(btn)
             self.nav_buttons[key] = btn
+            self._nav_toggle_buttons[key] = (btn, text, tabler_name)
             nav_layout.addWidget(btn)
 
-        add_nav("wizard", "开始整理", "wizard")
-        add_nav("playlist", "歌单管理", "playlist")
-        add_nav("likes", "喜欢管理", "like")
-        add_nav("taxonomy", "分类与命名", "taxonomy")
-        add_nav("settings", "设置", "settings")
+        for key, text, icon_name, glyph in _NAV_ITEMS:
+            add_nav(key, text, icon_name, glyph)
         layout.addWidget(nav_wrap)
         layout.addStretch(1)
-        footer = make_label(f"本地桌面应用 · 数据只存本机\n版本 {__version__}", "tinyMuted")
-        footer.setContentsMargins(8, 0, 0, 0)
-        layout.addWidget(footer)
+        self._sidebar_footer = make_label(f"本地桌面应用 · 数据只存本机\n版本 {__version__}", "tinyMuted")
+        self._sidebar_footer.setContentsMargins(8, 0, 0, 0)
+        if self._sidebar_collapsed:
+            self._sidebar_footer.hide()
+        layout.addWidget(self._sidebar_footer)
+        self._apply_sidebar_collapsed_state()
         return side
+
+    def _toggle_sidebar(self) -> None:
+        self._set_sidebar_collapsed(not self._sidebar_collapsed)
+        self._save_sidebar_collapsed(self._sidebar_collapsed)
+
+    def _set_sidebar_collapsed(self, collapsed: bool) -> None:
+        self._sidebar_collapsed = bool(collapsed)
+        self._apply_sidebar_collapsed_state()
+
+    def _apply_sidebar_collapsed_state(self) -> None:
+        if not hasattr(self, "_sidebar"):
+            return
+        collapsed = bool(self._sidebar_collapsed)
+        self._sidebar.setFixedWidth(76 if collapsed else 256)
+        self._sidebar_layout.setContentsMargins(10 if collapsed else 14, 16, 10 if collapsed else 14, 14)
+        self._brand_row.setContentsMargins(6 if collapsed else 8, 2, 4, 0)
+        if hasattr(self, "_brand_text"):
+            self._brand_text.setVisible(not collapsed)
+        if hasattr(self, "_sidebar_footer"):
+            self._sidebar_footer.setVisible(not collapsed)
+        for key, (btn, text, icon_name) in getattr(self, "_nav_toggle_buttons", {}).items():
+            btn.setText("" if collapsed else text)
+            btn.setToolTip(text if collapsed else "")
+            btn.setProperty("collapsed", collapsed)
+            try:
+                btn.style().unpolish(btn)
+                btn.style().polish(btn)
+            except Exception:
+                pass
+            checked = btn.isChecked()
+            btn.setIcon(theme.tabler_icon(icon_name, theme.ACCENT if checked else theme.TEXT_SECONDARY, 19))
+        if hasattr(self, "_sidebar_toggle"):
+            self._sidebar_toggle.setIcon(theme.tabler_icon("chevron-right" if collapsed else "chevron-left", theme.TEXT_SECONDARY, 18))
+            self._sidebar_toggle.setToolTip("展开侧栏" if collapsed else "折叠侧栏")
+            self._sidebar_toggle.setAccessibleName("展开侧栏" if collapsed else "折叠侧栏")
+        QTimer.singleShot(0, self._sync_nav_indicator)
 
     # ---------------- 顶栏 ----------------
     def _build_topbar(self) -> QFrame:
         bar = QFrame()
         bar.setObjectName("topBar")
-        bar.setFixedHeight(58)
-        l = hbox(bar, (20, 8, 14, 8), 10)
-        hint = make_label("本地桌面应用 · 数据只存本机", "tinyMuted")
-        l.addWidget(hint)
+        bar.setFixedHeight(56)
+        l = hbox(bar, (14, 8, 12, 8), 10)
+        self._sidebar_toggle = QPushButton()
+        self._sidebar_toggle.setObjectName("topIconBtn")
+        self._sidebar_toggle.setFixedSize(34, 34)
+        self._sidebar_toggle.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._sidebar_toggle.setIcon(theme.tabler_icon(
+            "chevron-right" if self._sidebar_collapsed else "chevron-left", theme.TEXT_SECONDARY, 18))
+        self._sidebar_toggle.setToolTip("展开侧栏" if self._sidebar_collapsed else "折叠侧栏")
+        self._sidebar_toggle.setAccessibleName("展开侧栏" if self._sidebar_collapsed else "折叠侧栏")
+        self._sidebar_toggle.clicked.connect(self._toggle_sidebar)
+        l.addWidget(self._sidebar_toggle)
+        self._topbar_title = make_label(_PAGE_TITLES.get(self._current_page, ""), "topbarTitle")
+        l.addWidget(self._topbar_title)
         l.addStretch(1)
         self.account_wrap = QFrame()
         self.account_wrap.setObjectName("accountPill")
         self.account_wrap.setStyleSheet(
-            f"QFrame#accountPill {{ background: {theme.GLASS_BG_STRONG}; "
-            f"border: 1px solid {theme.GLASS_LINE}; border-radius: 16px; }}"
+            f"QFrame#accountPill {{ background: {theme.SURFACE_ALT}; "
+            f"border: 1px solid {theme.BORDER}; border-radius: 10px; }}"
         )
         al = QHBoxLayout(self.account_wrap)
         al.setContentsMargins(12, 4, 10, 4)
@@ -368,14 +458,15 @@ class MainWindow(QMainWindow):
         l.addWidget(self.account_wrap)
         self.platform_seg = SegmentedControl([("qq", "QQ 音乐"), ("netease", "网易云音乐")])
         self.platform_seg.setFixedWidth(216)
+        self.platform_seg.setFixedHeight(34)
         self.platform_seg.changed.connect(self._on_platform_changed)
         self.platform_seg.set_current(self.platform, emit=False)
         l.addWidget(self.platform_seg)
         self.theme_btn = QPushButton("深色" if theme.current_mode() == "light" else "浅色")
         self.theme_btn.setObjectName("themeBtn")
-        self.theme_btn.setFixedSize(58, 36)
+        self.theme_btn.setFixedSize(58, 34)
         self.theme_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.theme_btn.setToolTip("切换浅色 / 深色外观")
+        self.theme_btn.setToolTip("切换浅色 / 深色外观；跟随系统可在设置页选择")
         self.theme_btn.clicked.connect(self._toggle_theme)
         l.addWidget(self.theme_btn)
         self.min_btn = WindowControlButton("min", bar)
@@ -395,7 +486,7 @@ class MainWindow(QMainWindow):
         l.addWidget(controls, 0, Qt.AlignmentFlag.AlignVCenter)
         self._window_controls = controls
         self._titlebar_no_drag_widgets = [
-            self.account_wrap, self.platform_seg, self.theme_btn,
+            self._sidebar_toggle, self.account_wrap, self.platform_seg, self.theme_btn,
             self.min_btn, self.max_btn, self.close_btn,
         ]
         self._update_window_controls()
@@ -571,6 +662,8 @@ class MainWindow(QMainWindow):
             return
         self.stack.setCurrentWidget(page)
         self._current_page = key
+        if hasattr(self, "_topbar_title"):
+            self._topbar_title.setText(_PAGE_TITLES.get(key, ""))
         btn = self.nav_buttons.get(key)
         if btn and not btn.isChecked():
             btn.setChecked(True)

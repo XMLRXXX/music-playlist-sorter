@@ -52,7 +52,7 @@ class CleanCheckTests(unittest.TestCase):
 
     def test_clean_check_indicator_vector_states(self):
         unchecked = self._render_check(Qt.CheckState.Unchecked)
-        self.assertEqual(unchecked.pixelColor(24, 16), QColor("#b7c3d7"))
+        self.assertEqual(unchecked.pixelColor(24, 16).name(), QColor(theme.BORDER_STRONG).name())
         checked = self._render_check(Qt.CheckState.Checked)
         border = checked.pixelColor(24, 16)
         self.assertEqual(border.name().lower(), theme.ACCENT.lower())

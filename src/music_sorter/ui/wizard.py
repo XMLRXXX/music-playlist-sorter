@@ -306,7 +306,7 @@ class WizardPage(QWidget):
         self._scheme_dedupe_mode = "same_playlist"
         self._risk_notified = False
 
-        root = vbox(self, (28, 10, 28, 14), 10)
+        root = vbox(self, (24, 12, 24, 14), 10)
         root.addLayout(page_header("开始整理", "把「我喜欢的音乐」整理成你自己的歌单，一步一步来。"))
         self.rail = StepRail()
         root.addWidget(self.rail)
