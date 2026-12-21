@@ -1,5 +1,10 @@
 # Changelog
 
+## Android 手机版 0.5.33
+
+### 调整
+- 缩小 Android 自适应图标前景字形：`ADAPTIVE_GLYPH_SCALE` 从 0.825 调到 0.61，字形随系统 72dp 遮罩显示后约占图标宽度 64%，解决桌面图标「MS」贴边显挤的问题；同步更新 Android 13+ 单色主题图标。
+
 ## Windows 桌面版 2.8.1
 
 ### 修复

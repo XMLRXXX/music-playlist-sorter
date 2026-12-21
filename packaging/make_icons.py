@@ -21,8 +21,9 @@ GLYPH_STROKE = 48
 # 标志安全框：x=76, y=145, w=360, h=222；上下左右光学居中，左右留白 76，上下留白 145。
 # 原始字形先按像素边界裁切，再等比缩放并居中放进安全框，禁止各端手动挪位置。
 GLYPH_SAFE_BOX = (76, 145, 360, 222)
-# Android 自适应前景：108dp 画布中画面只占中央 66dp 安全直径（61.1%），取 58% 留余量。
-ADAPTIVE_GLYPH_SCALE = 0.825
+# Android 自适应前景：108dp 画布中系统通常只显示中央 72dp 遮罩区域。
+# 取 0.61 让字形随遮罩显示后约占图标宽度 64%，四周留出呼吸感，不贴边也不显得拥挤。
+ADAPTIVE_GLYPH_SCALE = 0.61
 
 
 def px(v: float) -> int:
@@ -126,7 +127,7 @@ def _glyph_layer(scale: float = 1.0) -> Image.Image:
     """把原始 C1 字形按像素边界等比缩放进统一安全框并光学居中。
 
     scale=1.0 为桌面/iOS 风格圆角方与圆形图标；Android 自适应前景传
-    ADAPTIVE_GLYPH_SCALE，把图形缩进 66dp 安全直径以内。
+    ADAPTIVE_GLYPH_SCALE，把图形缩进 66dp 安全直径以内，并给厂商遮罩留出视觉留白。
     """
     raw = _draw_raw_glyph()
     bbox = raw.getchannel("A").getbbox()

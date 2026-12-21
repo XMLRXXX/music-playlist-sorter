@@ -2,7 +2,7 @@
 (function () {
   'use strict';
 
-  const APP_VERSION = '0.5.32';
+  const APP_VERSION = '0.5.33';
   const DESKTOP_VERSION = '2.8.1';
   const STORAGE_KEY = 'musicsorter_android_v1';
   const BACKUP_VERSION = 2;
