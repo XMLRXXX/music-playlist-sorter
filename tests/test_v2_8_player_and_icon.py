@@ -124,10 +124,10 @@ class IconAndVersionTests(unittest.TestCase):
                 if c.blue() > 120 and c.blue() > c.red() + 25:
                     blue_like += 1
         self.assertGreater(blue_like / max(1, total), 0.35)
-        from PIL import Image
-
-        with Image.open(ROOT / "packaging/MusicSorter.ico") as ico:
-            self.assertGreaterEqual(len(ico.ico.sizes()), 7)
+        raw = (ROOT / "packaging/MusicSorter.ico").read_bytes()
+        self.assertEqual(raw[:4], b"\x00\x00\x01\x00")
+        count = int.from_bytes(raw[4:6], "little")
+        self.assertGreaterEqual(count, 7)
 
     def test_theme_app_icon_loads_packaged_png(self):
         app = QApplication.instance() or QApplication([])
