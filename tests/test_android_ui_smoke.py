@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import threading
 import time
@@ -192,7 +193,10 @@ class AndroidUiSmokeTests(unittest.TestCase):
             page.click('#nav [data-tab="profile"]')
             page.wait_for_selector(".about-card")
             body = page.locator("#main").inner_text()
-            self.assertRegex(body, r"桌面端 v2\.7\.0 · Android 0\.5\.\d+")
+            js = (WWW / "app.js").read_text(encoding="utf-8")
+            desktop_ver = re.search(r"const DESKTOP_VERSION = '([^']+)'", js).group(1)
+            android_ver = re.search(r"const APP_VERSION = '([^']+)'", js).group(1)
+            self.assertIn(f"桌面端 v{desktop_ver} · Android {android_ver}", body)
             self.assertIn("导出完整备份", body)
             self.assertIn("导入备份或桌面端数据", body)
             self.assertIn("本地存储", body)
