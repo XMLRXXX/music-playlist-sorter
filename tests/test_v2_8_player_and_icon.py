@@ -434,6 +434,38 @@ class MainWindowExtrasTests(unittest.TestCase):
         win.close()
         self.app.processEvents()
 
+    def test_theme_switch_keeps_duplicate_player_bar_hidden_in_now_playing(self):
+        from music_sorter.ui.main_window import MainWindow
+
+        theme.apply_theme(self.app, "light")
+        win = MainWindow(self.state)
+        win.resize(1280, 820)
+        win.show()
+        self.app.processEvents()
+        win.show_page("wizard")
+        self.app.processEvents()
+        self.assertTrue(win.player_bar.isVisible())
+        win.show_page("nowplaying")
+        self.app.processEvents()
+        self.assertFalse(win.player_bar.isVisible())
+        # 深/浅色切换会重建界面，重建后正在播放页底部播放条不能重新出现
+        for pref in ("dark", "light", "dark"):
+            win.apply_theme_preference(pref)
+            self.app.processEvents()
+            self.assertEqual(win._current_page_key(), "nowplaying", pref)
+            self.assertFalse(win.player_bar.isVisible(), pref)
+        win.show_page("wizard")
+        self.app.processEvents()
+        self.assertTrue(win.player_bar.isVisible())
+        win._open_now_playing()
+        self.app.processEvents()
+        self.assertFalse(win.player_bar.isVisible())
+        win.apply_theme_preference("light")
+        self.app.processEvents()
+        self.assertFalse(win.player_bar.isVisible())
+        win.close()
+        self.app.processEvents()
+
     def test_new_tab_icons_exist_in_resources(self):
         for name in ("maximize.svg", "minimize.svg", "pip.svg"):
             path = ROOT / "src/music_sorter/resources/icons/tabler" / name

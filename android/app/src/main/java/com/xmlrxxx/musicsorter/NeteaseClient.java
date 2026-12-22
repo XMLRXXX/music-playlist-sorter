@@ -1874,6 +1874,7 @@ public class NeteaseClient {
             out.put("ok", false);
             out.put("cover", "");
             out.put("lyric", "");
+            out.put("wordLyric", "");
             out.put("album", "");
             String sid = songId == null ? "" : songId.trim();
             if (!isDigits(sid)) return out;
@@ -1909,10 +1910,15 @@ public class NeteaseClient {
                 lp.put("lv", 1);
                 lp.put("kv", 1);
                 lp.put("tv", -1);
+                lp.put("yv", 1);
+                lp.put("rv", 1);
                 JSONObject ld = post("/api/song/lyric", lp);
                 JSONObject lrc = ld == null ? null : ld.optJSONObject("lrc");
                 String lyric = lrc == null ? "" : str(lrc, "lyric");
                 if (!lyric.trim().isEmpty()) out.put("lyric", lyric);
+                JSONObject yrc = ld == null ? null : ld.optJSONObject("yrc");
+                String wordLyric = yrc == null ? "" : str(yrc, "lyric");
+                if (!wordLyric.trim().isEmpty()) out.put("wordLyric", wordLyric);
             } catch (Exception ignored) {}
             return out;
         } catch (Exception e) {

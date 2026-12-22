@@ -1246,6 +1246,27 @@ class NeteaseProvider(BaseProvider):
         except Exception:
             return ""
 
+    def lyrics_document(self, row: dict) -> dict:
+        """一次取回 LRC 与 YRC 逐字歌词；部分歌曲没有 yrc，由调用方自动回落 LRC。"""
+        sid = str(row.get("song_id") or "").strip()
+        if not sid.isdigit():
+            return {"lrc": "", "word": ""}
+        try:
+            data = self._weapi(
+                "/api/song/lyric",
+                {"id": int(sid), "lv": -1, "kv": -1, "tv": -1, "yv": 1, "rv": 1},
+            )
+            if not isinstance(data, dict) or not data:
+                data = self._weapi("/api/song/lyric", {"id": int(sid), "lv": -1, "kv": -1, "tv": -1})
+            lrc = data.get("lrc") if isinstance(data, dict) else {}
+            yrc = data.get("yrc") if isinstance(data, dict) else {}
+            return {
+                "lrc": str((lrc or {}).get("lyric") or "") if isinstance(lrc, dict) else "",
+                "word": str((yrc or {}).get("lyric") or "") if isinstance(yrc, dict) else "",
+            }
+        except Exception:
+            return {"lrc": "", "word": ""}
+
     def comment_count(self, row: dict) -> dict:
         sid = str(row.get("song_id") or "").strip()
         if not sid.isdigit():

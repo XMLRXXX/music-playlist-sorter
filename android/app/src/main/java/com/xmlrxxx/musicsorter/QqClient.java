@@ -871,6 +871,7 @@ public class QqClient {
             out.put("ok", false);
             out.put("cover", "");
             out.put("lyric", "");
+            out.put("wordLyric", "");
             out.put("album", "");
             JSONObject cred = requireCredential();
             String sid = songId == null ? "" : songId.trim();
@@ -940,6 +941,45 @@ public class QqClient {
             } catch (QqException e) {
                 if (e.expired) throw e;
             }
+            // 逐字歌词：同一 CGI 以 crypt=1&qrc=1 请求，返回十六进制 3DES+zlib 密文。
+            // 部分歌曲无逐字版权/制作，此时 wordLyric 保持为空，由前端自动回落逐行 LRC。
+            try {
+                JSONObject qp = new JSONObject();
+                qp.put("crypt", 1);
+                qp.put("lrc_t", 0);
+                qp.put("qrc", 1);
+                qp.put("qrc_t", 0);
+                qp.put("roma", 0);
+                qp.put("roma_t", 0);
+                qp.put("trans", 0);
+                qp.put("trans_t", 0);
+                qp.put("needSingingAnnotations", false);
+                qp.put("type", stype);
+                qp.put("songMid", trackMid);
+                if (songNum > 0) qp.put("songId", songNum);
+                qp.put("songMID", trackMid);
+                qp.put("songID", songNum);
+                qp.put("songType", stype);
+                qp.put("format", 1);
+                qp.put("inCharset", "utf8");
+                qp.put("outCharset", "utf-8");
+                CgiResp qr = cgi("music.musichallSong.PlayLyricInfo", "GetPlayLyricInfo", qp, null, cred, false);
+                if (qr.data != null) {
+                    String qraw = s(qr.data, "lyric").trim();
+                    if (qraw.isEmpty()) qraw = s(qr.data, "qrc").trim();
+                    if (!qraw.isEmpty()) {
+                        String decodedQrc = qraw;
+                        if (qraw.indexOf('<') < 0 && qraw.indexOf('[') < 0) {
+                            decodedQrc = QrcDecoder.decrypt(qraw);
+                        }
+                        if (decodedQrc != null && decodedQrc.indexOf("LyricContent") >= 0) {
+                            out.put("wordLyric", decodedQrc);
+                        }
+                    }
+                }
+            } catch (QqException e) {
+                if (e.expired) throw e;
+            } catch (Exception ignored) {}
             return out;
         } catch (QqException e) {
             throw e;

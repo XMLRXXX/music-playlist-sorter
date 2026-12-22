@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import threading
 import time
 from pathlib import Path
@@ -900,6 +901,47 @@ class QQProvider(BaseProvider):
             return asyncio.run(run())
         except Exception:
             return ""
+
+    def lyrics_document(self, row: dict) -> dict:
+        """分别取普通 LRC 与解密后的 QRC 逐字歌词；QRC 不可用时仅返回 LRC。"""
+        async def run():
+            cred, client = await self._authed()
+            sid = str(row.get("song_id") or "").strip()
+            mid = str(row.get("mid") or "").strip()
+            try:
+                stype = int(str(row.get("song_type") or "1") or 1)
+            except (TypeError, ValueError):
+                stype = 1
+            value = int(sid) if sid.isdigit() else mid
+            lrc_text = ""
+            for candidate in (value, mid):
+                if not candidate:
+                    continue
+                try:
+                    resp = await client.lyric.get_lyric(candidate, song_type=stype, qrc=False)
+                    text = str(getattr(resp, "lyric", "") or "")
+                    if text.strip():
+                        lrc_text = text
+                        break
+                except Exception:
+                    continue
+            word_text = ""
+            for candidate in (value, mid):
+                if not candidate:
+                    continue
+                try:
+                    resp = await client.lyric.get_lyric(candidate, song_type=stype, qrc=True)
+                    text = str(getattr(resp, "lyric", "") or "")
+                    if "LyricContent" in text or re.search(r"\[\d+,\d+\]\(", text):
+                        word_text = text
+                        break
+                except Exception:
+                    continue
+            return {"lrc": lrc_text, "word": word_text}
+        try:
+            return asyncio.run(run())
+        except Exception:
+            return {"lrc": "", "word": ""}
 
     def comment_count(self, row: dict) -> dict:
         async def run():

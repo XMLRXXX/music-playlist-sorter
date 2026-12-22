@@ -20,6 +20,7 @@ from .player import (
     CommentsDialog, ElidedLabel, PLAY_MODES, PLAY_MODE_LABELS, PLAY_MODE_ORDER, PlayModeButton,
     SeekSlider, _rounded_cover, format_time, normalize_play_mode,
 )
+from .lyrics_view import LyricListWidget, LyricsPayload, lines_from_entries
 from .widgets import install_auto_hide_scrollbar, make_label, secondary_button
 from ..config import load_config, save_config
 from ..quality import QUALITY_LABELS, normalize_quality
@@ -80,167 +81,22 @@ class CoverArt(QLabel):
         self.setPixmap(_rounded_cover(None, self._size, self._radius, dpr))
 
 
-class LyricsView(QListWidget):
-    """正在播放页的大字号歌词列表：当前句居中高亮，点击跳转。"""
-
-    seek_requested = Signal(int)
+class LyricsView(LyricListWidget):
+    """正在播放页的大字号歌词列表：固定行高、逐字/逐行填充、平滑滚动跟随与点击跳转。"""
 
     def __init__(self, parent=None):
-        super().__init__(parent)
-        self.setObjectName("npLyricsList")
-        install_auto_hide_scrollbar(self)
-        self.setWordWrap(True)
-        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self.setSelectionMode(QAbstractItemView.SelectionMode.NoSelection)
-        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self.itemClicked.connect(self._on_item_clicked)
-        self._entries: list[tuple[int, str]] = []
-        self._times: list[int] = []
-        self._active = -1
-        self._last_ms = 0
-        self._pad = 0
-        self.set_placeholder("在歌单管理中双击歌曲即可播放并显示歌词")
-
-    def set_placeholder(self, text: str) -> None:
-        self._entries = []
-        self._times = []
-        self._active = -1
-        self._pad = 0
-        self.clear()
-        item = QListWidgetItem(str(text))
-        item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
-        item.setForeground(QColor(theme.TEXT_TERTIARY))
-        item.setFont(theme.font(11, 400))
-        item.setFlags(Qt.ItemFlag.ItemIsEnabled)
-        item.setData(Qt.ItemDataRole.UserRole, None)
-        item.setSizeHint(QSize(200, 120))
-        self.addItem(item)
-
-    def _spacer_height(self) -> int:
-        h = self.viewport().height()
-        if h < 80:
-            h = 420
-        return max(24, h // 2 - 34)
-
-    def _make_spacer(self) -> QListWidgetItem:
-        item = QListWidgetItem("")
-        item.setFlags(Qt.ItemFlag.ItemIsEnabled)
-        item.setData(Qt.ItemDataRole.UserRole, None)
-        item.setSizeHint(QSize(10, self._spacer_height()))
-        return item
-
-    def _update_spacers(self) -> None:
-        if not self._entries or self._pad != 1:
-            return
-        h = self._spacer_height()
-        top = self.item(0)
-        bottom = self.item(self.count() - 1)
-        if top is not None:
-            top.setSizeHint(QSize(10, h))
-        if bottom is not None:
-            bottom.setSizeHint(QSize(10, h))
-
-    def set_entries(self, entries, empty_text: str = "纯音乐或暂无歌词") -> None:
-        items = [(int(t), str(txt).strip()) for t, txt in (entries or []) if str(txt).strip()]
-        if not items:
-            self.set_placeholder(empty_text)
-            return
-        self._entries = items
-        self._times = [t for t, _ in items]
-        self._active = -1
-        self._pad = 1
-        self.clear()
-        self.addItem(self._make_spacer())
-        for ms, text in items:
-            item = QListWidgetItem(text)
-            item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
-            item.setData(Qt.ItemDataRole.UserRole, ms)
-            item.setForeground(QColor(theme.TEXT_SECONDARY))
-            item.setFont(theme.font(11, 500))
-            self.addItem(item)
-        self.addItem(self._make_spacer())
-        self._apply_size_hints()
-        self._refresh_highlight(self._last_ms, force=True)
-
-    def _text_width(self) -> int:
-        return max(220, (self.viewport().width() if self.viewport().width() > 40 else 460) - 28)
-
-    def _apply_size_hints(self) -> None:
-        if not self._entries:
-            return
-        width = self._text_width()
-        base_font = theme.font(11, 500)
-        active_font = theme.font(14, 700)
-        fm_base = QFontMetrics(base_font)
-        fm_active = QFontMetrics(active_font)
-        for i, (_, text) in enumerate(self._entries):
-            item = self.item(self._pad + i)
-            if item is None:
-                continue
-            r1 = fm_base.boundingRect(0, 0, width, 10000, Qt.TextFlag.TextWordWrap, text)
-            r2 = fm_active.boundingRect(0, 0, width, 10000, Qt.TextFlag.TextWordWrap, text)
-            item.setSizeHint(QSize(width, max(38, max(r1.height(), r2.height()) + 22)))
-
-    def resizeEvent(self, event) -> None:  # noqa: N802
-        super().resizeEvent(event)
-        if self._entries:
-            self._update_spacers()
-            self._apply_size_hints()
-            self._refresh_highlight(self._last_ms, force=True)
-
-    def set_position(self, ms) -> None:
-        self._last_ms = int(ms or 0)
-        if self.isVisible():
-            self._refresh_highlight(self._last_ms)
-
-    def _refresh_highlight(self, ms: int, force: bool = False) -> None:
-        if not self._entries:
-            return
-        idx = bisect_right(self._times, int(ms or 0)) - 1
-        idx = max(0, min(idx, len(self._entries) - 1))
-        if not force and idx == self._active:
-            return
-        old = self._active
-        self._active = idx
-        active_font = theme.font(14, 700)
-        base_font = theme.font(11, 500)
-        passed_font = theme.font(11, 400)
-        for i in range(len(self._entries)):
-            item = self.item(self._pad + i)
-            if item is None:
-                continue
-            if i == idx:
-                item.setFont(active_font)
-                item.setForeground(QColor(theme.ACCENT))
-            elif i < idx:
-                item.setFont(passed_font)
-                item.setForeground(QColor(theme.TEXT_TERTIARY))
-            else:
-                item.setFont(base_font)
-                item.setForeground(QColor(theme.TEXT_SECONDARY))
-        if idx != old or force:
-            cur = self.item(self._pad + idx)
-            if cur is not None:
-                self.scrollToItem(cur, QAbstractItemView.ScrollHint.PositionAtCenter)
-
-    def _on_item_clicked(self, item) -> None:
-        if not self._entries or item is None:
-            return
-        ms = item.data(Qt.ItemDataRole.UserRole)
-        if isinstance(ms, (int, float)):
-            self._last_ms = int(ms)
-            self.seek_requested.emit(int(ms))
-            self._refresh_highlight(self._last_ms, force=True)
-
-    def showEvent(self, event) -> None:  # noqa: N802
-        super().showEvent(event)
-        QTimer.singleShot(0, lambda: self._on_shown())
-
-    def _on_shown(self) -> None:
-        if self._entries:
-            self._update_spacers()
-            self._apply_size_hints()
-            self._refresh_highlight(self._last_ms, force=True)
+        super().__init__(
+            parent,
+            object_name="npLyricsList",
+            base_pt=11,
+            active_pt=14,
+            min_height=38,
+            vpad=11,
+            margin=14,
+            spacer=True,
+            placeholder_height=120,
+            placeholder_text="在歌单管理中双击歌曲即可播放并显示歌词",
+        )
 
 
 class NowPlayingPage(QWidget):
@@ -733,6 +589,7 @@ class NowPlayingPage(QWidget):
 
     def _on_playback_changed(self, playing: bool) -> None:
         self._playing = bool(playing)
+        self.lyrics_view.set_playing(self._playing)
         self._refresh_play_button()
 
     def _refresh_play_button(self) -> None:
@@ -847,11 +704,13 @@ class NowPlayingPage(QWidget):
         self.update()
 
     def _on_lyrics(self, entries) -> None:
-        self._entries = [(int(t), str(txt)) for t, txt in (entries or []) if str(txt).strip()]
+        lines = [line for line in lines_from_entries(entries) if str(line.get("text") or "").strip()]
+        self._entries = [(int(line["t"]), str(line["text"])) for line in lines]
         if not self._entries:
             self.lyrics_view.set_entries([], "纯音乐或暂无歌词")
             return
-        self.lyrics_view.set_entries(self._entries)
+        payload = entries if hasattr(entries, "lines") else LyricsPayload(self._entries, lines)
+        self.lyrics_view.set_entries(payload)
         self.lyrics_view.set_position(self._last_ms)
 
     def _on_play_mode_changed(self, mode: str) -> None:

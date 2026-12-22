@@ -717,11 +717,9 @@ class MainWindow(QMainWindow):
         if bar is None:
             return
         should_show = (not self._immersive) and self._current_page_key() not in ("nowplaying", "artist")
-        if should_show:
-            if not bar.isVisible():
-                bar.show()
-        elif bar.isVisible():
-            bar.hide()
+        # 主题切换会重建整套界面；新控件在首次布局前 isVisible() 仍为 False，
+        # 必须显式 setVisible，否则“正在播放”页的重复播放条会在窗口显示时重新冒出来。
+        bar.setVisible(bool(should_show))
 
     def show_page(self, key: str) -> None:
         page = self.pages.get(key)

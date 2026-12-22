@@ -27,6 +27,7 @@ from PySide6.QtWidgets import (
 
 from . import theme
 from .widgets import install_auto_hide_scrollbar, make_label, secondary_button
+from .lyrics_view import LyricsPayload, LyricListWidget, build_lyrics_payload
 from .workers import run_task
 from ..config import load_config, save_config
 from ..providers.base import format_comment_count
@@ -994,26 +995,43 @@ class PlayerController(QObject):
 
             run_task(self, work, done, failed)
 
-        # 歌词异步加载
+        # 歌词异步加载（同时取逐字歌词，无逐字时自动回落逐行 LRC）
         lyr_key = (platform, key)
         if lyr_key in self._lyrics_cache:
-            self.lyrics_loaded.emit(list(self._lyrics_cache[lyr_key]))
+            cached = self._lyrics_cache[lyr_key]
+            if isinstance(cached, LyricsPayload):
+                self.lyrics_loaded.emit(LyricsPayload(list(cached), cached.lines))
+            else:
+                self.lyrics_loaded.emit(list(cached))
         else:
             def lwork(_log):
-                return parse_lrc(provider.lyrics(row))
+                doc_fn = getattr(provider, "lyrics_document", None)
+                doc = {}
+                if callable(doc_fn):
+                    try:
+                        doc = doc_fn(row) or {}
+                    except Exception:
+                        doc = {}
+                lrc = str(doc.get("lrc") or "") if isinstance(doc, dict) else ""
+                word = str(doc.get("word") or "") if isinstance(doc, dict) else ""
+                if not lrc and not word:
+                    lrc = provider.lyrics(row)
+                return build_lyrics_payload(lrc, word)
 
             def ldone(entries):
                 if token != self._resolve_token:
                     return
-                entries = list(entries or [])
+                if not isinstance(entries, LyricsPayload):
+                    entries = LyricsPayload([], [])
                 self._lyrics_cache[lyr_key] = entries
                 self.lyrics_loaded.emit(entries)
 
             def lfailed(_msg):
                 if token != self._resolve_token:
                     return
-                self._lyrics_cache[lyr_key] = []
-                self.lyrics_loaded.emit([])
+                empty = LyricsPayload([], [])
+                self._lyrics_cache[lyr_key] = empty
+                self.lyrics_loaded.emit(LyricsPayload([], []))
 
             run_task(self, lwork, ldone, lfailed)
 
@@ -2822,14 +2840,19 @@ class LyricsPanel(QFrame):
         head.addWidget(close_btn)
         layout.addLayout(head)
 
-        self.list = QListWidget()
-        self.list.setObjectName("lyricsList")
-        install_auto_hide_scrollbar(self.list)
-        self.list.setWordWrap(True)
-        self.list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self.list.setSelectionMode(QAbstractItemView.SelectionMode.NoSelection)
-        self.list.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self.list.itemClicked.connect(self._on_item_clicked)
+        self.list = LyricListWidget(
+            self,
+            object_name="lyricsList",
+            base_pt=10,
+            active_pt=11,
+            min_height=28,
+            vpad=5,
+            margin=10,
+            spacer=False,
+            placeholder_height=40,
+            placeholder_text="在歌单中双击歌曲即可播放并显示歌词",
+        )
+        self.list.seek_requested.connect(self._on_seek_requested)
         layout.addWidget(self.list, 1)
 
         self._entries: list[tuple[int, str]] = []
@@ -2839,7 +2862,8 @@ class LyricsPanel(QFrame):
         controller.lyrics_loaded.connect(self._on_lyrics)
         controller.track_changed.connect(self._on_track_changed)
         controller.position_changed.connect(self._on_position)
-        self._set_placeholder("在歌单中双击歌曲即可播放并显示歌词")
+        if hasattr(controller, "playback_changed"):
+            controller.playback_changed.connect(self.list.set_playing)
 
     def _close(self) -> None:
         self.hide()
@@ -2859,82 +2883,31 @@ class LyricsPanel(QFrame):
         self._entries = []
         self._times = []
         self._active = -1
-        self.list.clear()
-        item = QListWidgetItem(str(text))
-        item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
-        item.setForeground(QColor(theme.TEXT_TERTIARY))
-        item.setFont(theme.font(10, 400))
-        item.setFlags(Qt.ItemFlag.ItemIsEnabled)
-        item.setData(Qt.ItemDataRole.UserRole, None)
-        self.list.addItem(item)
+        self.list.set_placeholder(text)
 
     def _on_lyrics(self, entries) -> None:
-        items = [(int(t), str(txt)) for t, txt in (entries or []) if str(txt).strip()]
-        if not items:
-            self._set_placeholder("纯音乐或暂无歌词")
-            return
-        self._entries = items
-        self._times = [t for t, _ in items]
+        self.list.set_entries(entries, "纯音乐或暂无歌词")
+        self._entries = list(self.list._entries)
+        self._times = list(self.list._times)
         self._active = -1
-        self.list.clear()
-        base_font = theme.font(10, 500)
-        active_font = theme.font(11, 700)
-        fm_active = QFontMetrics(active_font)
-        fm_base = QFontMetrics(base_font)
-        for ms, text in items:
-            item = QListWidgetItem(text)
-            item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
-            item.setData(Qt.ItemDataRole.UserRole, ms)
-            item.setFont(base_font)
-            item.setForeground(QColor(theme.TEXT_SECONDARY))
-            rect1 = fm_base.boundingRect(0, 0, 356, 10000, Qt.TextFlag.TextWordWrap, text)
-            rect2 = fm_active.boundingRect(0, 0, 356, 10000, Qt.TextFlag.TextWordWrap, text)
-            item.setSizeHint(QSize(360, max(28, max(rect1.height(), rect2.height()) + 14)))
-            self.list.addItem(item)
-        self._refresh_highlight(self._last_ms, force=True)
+        self.list.set_position(self._last_ms)
 
     def _refresh_highlight(self, ms: int, force: bool = False) -> None:
-        if not self._entries:
-            return
-        idx = bisect_right(self._times, int(ms or 0)) - 1
-        if idx < 0:
-            idx = 0
-        if not force and idx == self._active:
-            return
-        old = self._active
-        self._active = idx
-        base_font = theme.font(10, 500)
-        active_font = theme.font(11, 700)
-        passed_font = theme.font(10, 400)
-        for i in range(self.list.count()):
-            item = self.list.item(i)
-            if i == idx:
-                item.setFont(active_font)
-                item.setForeground(QColor(theme.ACCENT))
-            elif i < idx:
-                item.setFont(passed_font)
-                item.setForeground(QColor(theme.TEXT_TERTIARY))
-            else:
-                item.setFont(base_font)
-                item.setForeground(QColor(theme.TEXT_SECONDARY))
-        if idx != old or force:
-            current = self.list.item(idx)
-            if current is not None:
-                self.list.scrollToItem(current, QAbstractItemView.ScrollHint.PositionAtCenter)
+        self.list._refresh_highlight(ms, force=force)
 
     def _on_position(self, ms: int, _total: int) -> None:
         self._last_ms = int(ms or 0)
-        if self.isVisible():
-            self._refresh_highlight(self._last_ms)
+        self.list.set_position(self._last_ms)
+        self._active = self.list._active
+
+    def _on_seek_requested(self, ms: int) -> None:
+        self._last_ms = int(ms or 0)
+        self.controller.seek(self._last_ms)
+        self.list.set_position(self._last_ms)
+        self._active = self.list._active
 
     def _on_item_clicked(self, item) -> None:
-        if not self._entries or item is None:
-            return
-        ms = item.data(Qt.ItemDataRole.UserRole)
-        if isinstance(ms, (int, float)):
-            self.controller.seek(int(ms))
-            self._last_ms = int(ms)
-            self._refresh_highlight(self._last_ms)
+        self.list._on_item_clicked(item)
 
     def showEvent(self, event) -> None:  # noqa: N802
         super().showEvent(event)
