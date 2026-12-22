@@ -5,14 +5,16 @@ import math
 import random
 import time
 from bisect import bisect_right
+from pathlib import Path
 
 from PySide6.QtCore import QEvent, QPoint, QRect, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import (
-    QAction, QColor, QFontMetrics, QGuiApplication, QKeySequence, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap, QRadialGradient, QShortcut,
+    QAction, QColor, QCursor, QFontMetrics, QGuiApplication, QKeySequence, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap, QRadialGradient, QShortcut,
 )
 from PySide6.QtWidgets import (
-    QAbstractItemView, QFrame, QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QMenu,
-    QMessageBox, QPushButton, QSizePolicy, QSlider, QVBoxLayout, QWidget,
+    QAbstractItemView, QColorDialog, QComboBox, QDialog, QDialogButtonBox, QFormLayout, QFrame,
+    QGraphicsOpacityEffect, QGridLayout, QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QMenu,
+    QMessageBox, QPushButton, QSizePolicy, QSlider, QSpinBox, QVBoxLayout, QWidget,
 )
 
 from . import theme
@@ -21,7 +23,7 @@ from .player import (
     SeekSlider, _rounded_cover, format_time, normalize_play_mode,
 )
 from .lyrics_view import LyricListWidget, LyricsPayload, lines_from_entries
-from .widgets import install_auto_hide_scrollbar, make_label, secondary_button
+from .widgets import CleanCheckBox, install_auto_hide_scrollbar, make_label, secondary_button
 from ..config import load_config, save_config
 from ..quality import QUALITY_LABELS, normalize_quality
 
@@ -183,6 +185,35 @@ class NowPlayingPage(QWidget):
         header.addWidget(self.mini_btn)
         header.addWidget(self.immersive_btn)
         root.addLayout(header)
+
+        # 沉浸模式的常驻退出入口：独立悬浮在页内右上角，不依赖隐藏后的侧栏/顶栏。
+        self.immersive_exit_btn = QPushButton("退出沉浸", self)
+        self.immersive_exit_btn.setObjectName("npImmersiveExit")
+        self.immersive_exit_btn.setIcon(_icon("restore", theme.TEXT, 16))
+        self.immersive_exit_btn.setIconSize(QSize(16, 16))
+        self.immersive_exit_btn.setToolTip("退出沉浸模式（Esc）")
+        self.immersive_exit_btn.setAccessibleName("退出沉浸模式")
+        self.immersive_exit_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.immersive_exit_btn.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self.immersive_exit_btn.clicked.connect(lambda: self.immersive_requested.emit(False))
+        self.immersive_exit_btn.hide()
+        self._immersive_exit_effect = QGraphicsOpacityEffect(self.immersive_exit_btn)
+        self._immersive_exit_effect.setOpacity(1.0)
+        self.immersive_exit_btn.setGraphicsEffect(self._immersive_exit_effect)
+        self.immersive_exit_btn.installEventFilter(self)
+        self.immersive_hint = QLabel("已进入沉浸模式 · 按 Esc 或点上方按钮退出", self)
+        self.immersive_hint.setObjectName("npImmersiveHint")
+        self.immersive_hint.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        self.immersive_hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.immersive_hint.hide()
+        self._immersive_idle_timer = QTimer(self)
+        self._immersive_idle_timer.setSingleShot(True)
+        self._immersive_idle_timer.timeout.connect(self._dim_immersive_exit)
+        self._immersive_hint_timer = QTimer(self)
+        self._immersive_hint_timer.setSingleShot(True)
+        self._immersive_hint_timer.timeout.connect(self.immersive_hint.hide)
+        self.setMouseTracking(True)
+        self.installEventFilter(self)
 
         body = QHBoxLayout()
         body.setContentsMargins(0, 0, 0, 0)
@@ -872,6 +903,55 @@ class NowPlayingPage(QWidget):
         self.immersive_btn.setIcon(_icon("restore" if self._immersive else "expand",
                                          theme.TEXT_SECONDARY, 16))
         self.immersive_btn.setIconSize(QSize(16, 16))
+        self.immersive_btn.setVisible(not self._immersive)
+        if self._immersive:
+            self._place_immersive_overlay()
+            self.immersive_exit_btn.show()
+            self.immersive_exit_btn.raise_()
+            self._wake_immersive_exit()
+            self._show_immersive_hint()
+        else:
+            self._immersive_idle_timer.stop()
+            self._immersive_hint_timer.stop()
+            self.immersive_exit_btn.hide()
+            self.immersive_hint.hide()
+
+    def _show_immersive_hint(self) -> None:
+        self.immersive_hint.adjustSize()
+        self._place_immersive_overlay()
+        self.immersive_hint.show()
+        self.immersive_hint.raise_()
+        self._immersive_hint_timer.start(3200)
+
+    def _wake_immersive_exit(self) -> None:
+        if not self._immersive:
+            return
+        self._immersive_exit_effect.setOpacity(1.0)
+        self._immersive_idle_timer.start(3500)
+
+    def _dim_immersive_exit(self) -> None:
+        if self._immersive and self.immersive_exit_btn.isVisible():
+            self._immersive_exit_effect.setOpacity(0.55)
+
+    def _place_immersive_overlay(self) -> None:
+        # 悬浮退出入口放在页头中间的留白区，避免盖住左右两侧按钮与队列“清空”。
+        btn = getattr(self, "immersive_exit_btn", None)
+        if btn is not None:
+            btn.adjustSize()
+            x = max(12, (self.width() - btn.width()) // 2)
+            btn.move(x, 12)
+        hint = getattr(self, "immersive_hint", None)
+        if hint is not None:
+            hint.adjustSize()
+            hint.move(max(12, (self.width() - hint.width()) // 2), 54)
+
+    def resizeEvent(self, event) -> None:  # noqa: N802
+        super().resizeEvent(event)
+        self._place_immersive_overlay()
+
+    def mouseMoveEvent(self, event) -> None:  # noqa: N802
+        self._wake_immersive_exit()
+        super().mouseMoveEvent(event)
 
     def set_desktop_lyrics_state(self, enabled: bool) -> None:
         self._lyrics_overlay_on = bool(enabled)
@@ -883,6 +963,9 @@ class NowPlayingPage(QWidget):
             if event.type() == QEvent.Type.MouseButtonRelease and event.button() == Qt.MouseButton.LeftButton:
                 self._request_artist_page()
                 return True
+        if self._immersive and (obj is self or obj is getattr(self, "immersive_exit_btn", None)):
+            if event.type() in (QEvent.Type.MouseMove, QEvent.Type.Enter, QEvent.Type.HoverMove, QEvent.Type.FocusIn):
+                self._wake_immersive_exit()
         return super().eventFilter(obj, event)
 
     def _request_artist_page(self) -> None:
@@ -969,6 +1052,93 @@ class NowPlayingPage(QWidget):
 # =========================================================================
 # 桌面歌词悬浮条
 # =========================================================================
+def lyrics_style_defaults() -> dict:
+    return {
+        "preset": "dark",
+        "bg": "#1C202C",
+        "bg_opacity": 88,
+        "text": "#F5F5F7",
+        "subtext": "#B7BEC9",
+        "border": "#FFFFFF",
+        "border_opacity": 18,
+        "border_width": 1,
+        "radius": 16,
+        "width": 680,
+        "auto_hide": True,
+        "auto_hide_ms": 2500,
+    }
+
+
+def lyrics_style_presets() -> dict[str, dict]:
+    return {
+        "dark": {
+            "bg": "#1C202C", "bg_opacity": 88, "text": "#F5F5F7", "subtext": "#B7BEC9",
+            "border": "#FFFFFF", "border_opacity": 18, "border_width": 1,
+        },
+        "light": {
+            "bg": "#F5F5F7", "bg_opacity": 92, "text": "#1D1D1F", "subtext": "#5B5B60",
+            "border": "#1D1D1F", "border_opacity": 16, "border_width": 1,
+        },
+        "black": {
+            "bg": "#000000", "bg_opacity": 92, "text": "#FFFFFF", "subtext": "#C7C7CC",
+            "border": "#FFFFFF", "border_opacity": 16, "border_width": 1,
+        },
+        "high_contrast": {
+            "bg": "#000000", "bg_opacity": 98, "text": "#FFFFFF", "subtext": "#FFFFFF",
+            "border": "#FFFFFF", "border_opacity": 80, "border_width": 2,
+        },
+    }
+
+
+def _clamp_int(value, lo: int, hi: int, fallback: int) -> int:
+    try:
+        return max(lo, min(hi, int(value)))
+    except (TypeError, ValueError):
+        return fallback
+
+
+def _valid_hex_color(value, fallback: str) -> str:
+    text = str(value or "").strip()
+    color = QColor(text)
+    if color.isValid():
+        return color.name().upper()
+    return fallback
+
+
+def normalize_lyrics_style(raw: dict | None) -> dict:
+    base = lyrics_style_defaults()
+    data = raw if isinstance(raw, dict) else {}
+    presets = lyrics_style_presets()
+    preset = str(data.get("preset") or base["preset"]).strip().lower()
+    if preset not in ("follow", "custom", *presets.keys()):
+        preset = base["preset"]
+    out = dict(base)
+    out["preset"] = preset
+    out["bg"] = _valid_hex_color(data.get("bg"), base["bg"])
+    out["text"] = _valid_hex_color(data.get("text"), base["text"])
+    out["subtext"] = _valid_hex_color(data.get("subtext"), base["subtext"])
+    out["border"] = _valid_hex_color(data.get("border"), base["border"])
+    out["bg_opacity"] = _clamp_int(data.get("bg_opacity"), 30, 100, base["bg_opacity"])
+    out["border_opacity"] = _clamp_int(data.get("border_opacity"), 0, 100, base["border_opacity"])
+    out["border_width"] = _clamp_int(data.get("border_width"), 0, 3, base["border_width"])
+    out["radius"] = _clamp_int(data.get("radius"), 6, 28, base["radius"])
+    out["width"] = _clamp_int(data.get("width"), 480, 1200, base["width"])
+    out["auto_hide_ms"] = _clamp_int(data.get("auto_hide_ms"), 1000, 10000, base["auto_hide_ms"])
+    out["auto_hide"] = bool(data.get("auto_hide", base["auto_hide"]))
+    return out
+
+
+def resolve_lyrics_style(raw: dict | None) -> dict:
+    out = normalize_lyrics_style(raw)
+    preset = out["preset"]
+    if preset == "follow":
+        base = lyrics_style_presets()["dark" if theme.current_mode() == "dark" else "light"]
+        out.update(base)
+    elif preset in lyrics_style_presets():
+        out.update(lyrics_style_presets()[preset])
+    return out
+
+
 class DesktopLyricsWindow(QWidget):
     visibilityChanged = Signal(bool)
 
@@ -983,7 +1153,7 @@ class DesktopLyricsWindow(QWidget):
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
         self.setAttribute(Qt.WidgetAttribute.WA_QuitOnClose, False)
         self.setWindowTitle("MusicSorter 桌面歌词")
-        self.setFixedSize(760, 112)
+        self.setMouseTracking(True)
         self._entries: list[tuple[int, str]] = []
         self._times: list[int] = []
         self._active = -1
@@ -991,38 +1161,48 @@ class DesktopLyricsWindow(QWidget):
         self._font_pt = 18
         self._locked = False
         self._enabled = False
+        self._style = lyrics_style_defaults()
+        self._chrome_visible = True
+        self._previewing = False
+        self._menu_open = False
         self._drag_offset: QPoint | None = None
         self._positioned = False
         self._shutting_down = False
         self._title = ""
+        self._auto_hide_timer = QTimer(self)
+        self._auto_hide_timer.setSingleShot(True)
+        self._auto_hide_timer.timeout.connect(self._handle_auto_hide_timeout)
         self._build()
         self._load_config()
         self._apply_font()
+        self._apply_style()
         self._connect()
         self._refresh_lyrics()
 
     def _build(self) -> None:
         layout = QHBoxLayout(self)
-        layout.setContentsMargins(22, 12, 12, 12)
+        layout.setContentsMargins(16, 10, 12, 10)
         layout.setSpacing(8)
         text_col = QVBoxLayout()
         text_col.setContentsMargins(0, 0, 0, 0)
-        text_col.setSpacing(2)
+        text_col.setSpacing(1)
         self.current_label = ElidedLabel("未在播放", mode=Qt.TextElideMode.ElideRight)
         self.current_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.current_label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
         self.next_label = ElidedLabel("", mode=Qt.TextElideMode.ElideRight)
         self.next_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.next_label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
-        self.current_label.setStyleSheet("color: rgba(255,255,255,240); background: transparent;")
-        self.next_label.setStyleSheet("color: rgba(255,255,255,150); background: transparent;")
+        self.current_label.setStyleSheet("color: #F5F5F7; background: transparent;")
+        self.next_label.setStyleSheet("color: #B7BEC9; background: transparent;")
         text_col.addStretch(1)
         text_col.addWidget(self.current_label)
         text_col.addWidget(self.next_label)
         text_col.addStretch(1)
         layout.addLayout(text_col, 1)
 
-        ctrl = QVBoxLayout()
+        self.ctrl_container = QWidget(self)
+        self.ctrl_container.setObjectName("lyricsCtrl")
+        ctrl = QVBoxLayout(self.ctrl_container)
         ctrl.setContentsMargins(0, 0, 0, 0)
         ctrl.setSpacing(4)
         ctrl.addStretch(1)
@@ -1038,27 +1218,27 @@ class DesktopLyricsWindow(QWidget):
         self.close_btn = self._ctrl_btn("close", "关闭桌面歌词")
         self.close_btn.clicked.connect(self._user_close)
         for btn in (self.lock_btn, self.font_small_btn, self.font_large_btn, self.close_btn):
+            btn.installEventFilter(self)
             row.addWidget(btn)
+        self.ctrl_layout = ctrl
+        self.ctrl_row = row
         ctrl.addLayout(row)
         ctrl.addStretch(1)
-        layout.addLayout(ctrl)
+        layout.addWidget(self.ctrl_container, 0, Qt.AlignmentFlag.AlignVCenter)
+        self.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.customContextMenuRequested.connect(self._show_context_menu)
 
     def _ctrl_btn(self, icon_kind: str, tooltip: str, text: str = "", checkable: bool = False) -> QPushButton:
         btn = QPushButton(text)
-        btn.setFixedSize(26, 26)
+        btn.setFixedSize(28, 28)
         btn.setToolTip(tooltip)
+        btn.setAccessibleName(tooltip)
         btn.setCheckable(checkable)
-        btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        btn.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         btn.setCursor(Qt.CursorShape.PointingHandCursor)
         if icon_kind:
             btn.setIcon(_icon(icon_kind, "#ffffff", 14))
             btn.setIconSize(QSize(14, 14))
-        btn.setStyleSheet(
-            "QPushButton { background: rgba(255,255,255,24); border: 1px solid rgba(255,255,255,28); "
-            "border-radius: 13px; color: #ffffff; font-size: 11px; font-weight: 700; padding: 0px; }"
-            "QPushButton:hover { background: rgba(255,255,255,52); }"
-            "QPushButton:checked { background: rgba(10,132,255,190); border-color: rgba(120,190,255,220); }"
-        )
         return btn
 
     def _connect(self) -> None:
@@ -1084,6 +1264,7 @@ class DesktopLyricsWindow(QWidget):
         self._enabled = bool(data.get("enabled", False))
         self._saved_x = data.get("x")
         self._saved_y = data.get("y")
+        self._style = normalize_lyrics_style(data.get("style"))
         self.lock_btn.blockSignals(True)
         self.lock_btn.setChecked(self._locked)
         self.lock_btn.blockSignals(False)
@@ -1095,6 +1276,7 @@ class DesktopLyricsWindow(QWidget):
         if enabled is not None:
             self._enabled = bool(enabled)
         try:
+            Path(self.data_dir).mkdir(parents=True, exist_ok=True)
             cfg = load_config(self.data_dir) or {}
             pos = self.pos()
             cfg["desktop_lyrics"] = {
@@ -1103,6 +1285,7 @@ class DesktopLyricsWindow(QWidget):
                 "locked": bool(self._locked),
                 "x": int(pos.x()),
                 "y": int(pos.y()),
+                "style": dict(self._style),
             }
             save_config(cfg, self.data_dir)
         except Exception:
@@ -1110,6 +1293,53 @@ class DesktopLyricsWindow(QWidget):
 
     def preference_enabled(self) -> bool:
         return bool(self._enabled)
+
+    # ---------- 外观样式 ----------
+    def effective_style(self) -> dict:
+        return resolve_lyrics_style(self._style)
+
+    def style_snapshot(self) -> dict:
+        return dict(self._style)
+
+    def font_size(self) -> int:
+        return int(self._font_pt)
+
+    def set_font_size(self, pt: int, persist: bool = True) -> None:
+        self._font_pt = max(12, min(32, int(pt)))
+        self._apply_font()
+        if persist:
+            self._save_config()
+
+    def apply_style(self, style: dict | None, persist: bool = False) -> None:
+        self._style = normalize_lyrics_style(style)
+        self._apply_style()
+        if persist:
+            self._save_config()
+
+    def _apply_style(self) -> None:
+        style = self.effective_style()
+        self.current_label.setStyleSheet(f"color: {style['text']}; background: transparent;")
+        self.next_label.setStyleSheet(f"color: {style['subtext']}; background: transparent;")
+        bg = QColor(style["bg"])
+        light_bg = bg.lightness() > 150
+        fg = style["text"]
+        tint = "0,0,0" if light_bg else "255,255,255"
+        self._apply_lock_icon()
+        self.close_btn.setIcon(_icon("close", fg, 14))
+        self.close_btn.setIconSize(QSize(14, 14))
+        btn_qss = (
+            f"QPushButton {{ background: rgba({tint},22); border: 1px solid rgba({tint},30); "
+            f"border-radius: 14px; color: {fg}; font-size: 11px; font-weight: 700; padding: 0px; }}"
+            f"QPushButton:hover {{ background: rgba({tint},50); }}"
+            f"QPushButton:focus {{ border: 2px solid {theme.ACCENT}; }}"
+            f"QPushButton:checked {{ background: rgba(10,132,255,190); border-color: rgba(120,190,255,220); color: #FFFFFF; }}"
+        )
+        for btn in (self.lock_btn, self.font_small_btn, self.font_large_btn, self.close_btn):
+            btn.setStyleSheet(btn_qss)
+        self.setFixedWidth(int(style["width"]))
+        self._apply_font()
+        self._arm_auto_hide()
+        self.update()
 
     def _place_default(self) -> None:
         screen = QGuiApplication.primaryScreen()
@@ -1141,12 +1371,31 @@ class DesktopLyricsWindow(QWidget):
     def show_lyrics(self) -> None:
         self._ensure_visible_position()
         self._enabled = True
+        self._previewing = False
         self._save_config(True)
+        self._apply_style()
         self.show()
         self.raise_()
+        self._wake_controls()
+
+    def show_preview(self) -> None:
+        if not self.isVisible():
+            self._ensure_visible_position()
+            self._previewing = True
+            self.show()
+            self.raise_()
+        self._apply_style()
+        self._wake_controls()
+
+    def hide_preview(self) -> None:
+        if self._previewing:
+            self._previewing = False
+            self.hide()
 
     def _user_close(self) -> None:
         self._enabled = False
+        self._previewing = False
+        self._auto_hide_timer.stop()
         self._save_config(False)
         self.hide()
 
@@ -1155,10 +1404,13 @@ class DesktopLyricsWindow(QWidget):
 
     def showEvent(self, event) -> None:  # noqa: N802
         super().showEvent(event)
+        self._apply_style()
+        self._wake_controls()
         self.visibilityChanged.emit(True)
 
     def hideEvent(self, event) -> None:  # noqa: N802
         super().hideEvent(event)
+        self._auto_hide_timer.stop()
         self.visibilityChanged.emit(False)
 
     def closeEvent(self, event) -> None:  # noqa: N802
@@ -1170,22 +1422,109 @@ class DesktopLyricsWindow(QWidget):
 
     def shutdown(self) -> None:
         self._shutting_down = True
+        self._auto_hide_timer.stop()
         self._save_config(self._enabled)
         self.hide()
+
+    # ---------- 自动隐藏 / 交互 ----------
+    def _cursor_inside(self) -> bool:
+        if not self.isVisible():
+            return False
+        try:
+            return self.frameGeometry().contains(QCursor.pos())
+        except Exception:
+            return False
+
+    def _arm_auto_hide(self, ms: int | None = None) -> None:
+        timer = getattr(self, "_auto_hide_timer", None)
+        if timer is None:
+            return
+        if (not self._style.get("auto_hide", True) or not self.isVisible()
+                or self._drag_offset is not None or self._menu_open):
+            timer.stop()
+            return
+        delay = int(self.effective_style().get("auto_hide_ms", 2500)) if ms is None else int(ms)
+        timer.start(max(300, delay))
+
+    def _wake_controls(self, ms: int | None = None) -> None:
+        if not self._chrome_visible:
+            self._chrome_visible = True
+            self.ctrl_container.show()
+            self.update()
+        self._arm_auto_hide(ms)
+
+    def _hide_controls(self) -> None:
+        if self._drag_offset is not None or self._menu_open or self._cursor_inside():
+            return
+        if self._chrome_visible:
+            self._chrome_visible = False
+            self.ctrl_container.hide()
+            self.update()
+
+    def _handle_auto_hide_timeout(self) -> None:
+        if not self.isVisible() or not self._style.get("auto_hide", True):
+            return
+        if self._drag_offset is not None or self._menu_open:
+            return
+        if self._cursor_inside():
+            self._arm_auto_hide()
+            return
+        self._hide_controls()
+
+    def enterEvent(self, event) -> None:  # noqa: N802
+        super().enterEvent(event)
+        self._wake_controls()
+
+    def leaveEvent(self, event) -> None:  # noqa: N802
+        super().leaveEvent(event)
+        timer = getattr(self, "_auto_hide_timer", None)
+        if timer is not None and self._style.get("auto_hide", True) and self.isVisible():
+            timer.start(600)
+
+    def eventFilter(self, obj, event) -> bool:  # noqa: N802
+        if obj in (getattr(self, "lock_btn", None), getattr(self, "font_small_btn", None),
+                   getattr(self, "font_large_btn", None), getattr(self, "close_btn", None)):
+            if event.type() in (QEvent.Type.Enter, QEvent.Type.MouseMove, QEvent.Type.FocusIn):
+                self._wake_controls()
+        return super().eventFilter(obj, event)
+
+    def _show_context_menu(self, pos) -> None:
+        self._menu_open = True
+        self._auto_hide_timer.stop()
+        self._wake_controls()
+        menu = QMenu(self)
+        act_style = menu.addAction("桌面歌词设置…")
+        act_style.triggered.connect(self.open_settings_dialog)
+        menu.addSeparator()
+        act_lock = menu.addAction("锁定位置")
+        act_lock.setCheckable(True)
+        act_lock.setChecked(self._locked)
+        act_lock.triggered.connect(self.set_locked)
+        act_hide = menu.addAction("隐藏桌面歌词")
+        act_hide.triggered.connect(self._user_close)
+        try:
+            menu.exec(self.mapToGlobal(pos))
+        finally:
+            self._menu_open = False
+            self._arm_auto_hide(900)
+
+    def open_settings_dialog(self):
+        dialog = DesktopLyricsSettingsDialog(self, self)
+        dialog.exec()
+        return dialog
 
     # ---------- 外观/交互 ----------
     def _apply_font(self) -> None:
         self.current_label.setFont(theme.font(self._font_pt, 700))
         self.next_label.setFont(theme.font(max(10, self._font_pt - 7), 500))
-        self.setFixedHeight(max(96, int(theme.aligned_font_px(self._font_pt) * 3.4)))
+        height = max(64, int(theme.aligned_font_px(self._font_pt) * 2.55 + 22))
+        self.setFixedHeight(height)
 
     def _change_font(self, delta: int) -> None:
         new_pt = max(12, min(32, self._font_pt + int(delta)))
         if new_pt == self._font_pt:
             return
-        self._font_pt = new_pt
-        self._apply_font()
-        self._save_config()
+        self.set_font_size(new_pt, persist=True)
 
     def set_locked(self, locked: bool) -> None:
         self._locked = bool(locked)
@@ -1196,27 +1535,45 @@ class DesktopLyricsWindow(QWidget):
         self._save_config()
 
     def _apply_lock_icon(self) -> None:
-        self.lock_btn.setIcon(_icon("lock", "#ffffff", 14))
+        fg = self.effective_style().get("text", "#FFFFFF")
+        self.lock_btn.setIcon(_icon("lock", fg, 14))
+        self.lock_btn.setIconSize(QSize(14, 14))
         self.lock_btn.setToolTip("已锁定位置（点击解锁）" if self._locked else "锁定位置")
 
     def paintEvent(self, event) -> None:  # noqa: N802
+        style = self.effective_style()
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         rect = QRectF(0.5, 0.5, self.width() - 1, self.height() - 1)
+        radius = float(max(6, min(28, int(style.get("radius", 16)))))
         path = QPainterPath()
-        path.addRoundedRect(rect, 22, 22)
+        path.addRoundedRect(rect, radius, radius)
+        bg = QColor(style["bg"])
+        opacity = max(30, min(100, int(style.get("bg_opacity", 88))))
         grad = QLinearGradient(0, 0, 0, self.height())
-        grad.setColorAt(0.0, QColor(28, 32, 44, 224))
-        grad.setColorAt(1.0, QColor(14, 16, 24, 232))
+        top = QColor(bg)
+        top.setAlpha(int(round(255 * opacity / 100.0)))
+        bottom = QColor(bg)
+        bottom = bottom.darker(108)
+        bottom.setAlpha(min(255, int(round(255 * (opacity + 2) / 100.0))))
+        grad.setColorAt(0.0, top)
+        grad.setColorAt(1.0, bottom)
         p.fillPath(path, grad)
-        p.setPen(QPen(QColor(255, 255, 255, 38), 1.0))
-        p.setBrush(Qt.BrushStyle.NoBrush)
-        p.drawPath(path)
+        width = max(0, min(3, int(style.get("border_width", 1))))
+        border_alpha = max(0, min(100, int(style.get("border_opacity", 18))))
+        if self._chrome_visible and width > 0 and border_alpha > 0:
+            border = QColor(style["border"])
+            border.setAlpha(int(round(255 * border_alpha / 100.0)))
+            p.setPen(QPen(border, float(width)))
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.drawPath(path)
         p.end()
 
     def mousePressEvent(self, event) -> None:  # noqa: N802
+        self._wake_controls()
         if event.button() == Qt.MouseButton.LeftButton and not self._locked:
             self._drag_offset = event.globalPosition().toPoint() - self.frameGeometry().topLeft()
+            self._auto_hide_timer.stop()
             event.accept()
             return
         super().mousePressEvent(event)
@@ -1226,18 +1583,21 @@ class DesktopLyricsWindow(QWidget):
             self.move(event.globalPosition().toPoint() - self._drag_offset)
             event.accept()
             return
+        self._wake_controls()
         super().mouseMoveEvent(event)
 
     def mouseReleaseEvent(self, event) -> None:  # noqa: N802
         if self._drag_offset is not None:
             self._drag_offset = None
             self._save_config()
+            self._arm_auto_hide(900)
             event.accept()
             return
         super().mouseReleaseEvent(event)
 
     def mouseDoubleClickEvent(self, event) -> None:  # noqa: N802
         if event.button() == Qt.MouseButton.LeftButton:
+            self._wake_controls()
             self.controller.toggle_play()
             event.accept()
             return
@@ -1292,6 +1652,292 @@ class DesktopLyricsWindow(QWidget):
         self.current_label.set_full_text(self._entries[idx][1])
         nxt = self._entries[idx + 1][1] if idx + 1 < len(self._entries) else ""
         self.next_label.set_full_text(nxt)
+
+
+class DesktopLyricsSettingsDialog(QDialog):
+    """桌面歌词浮窗外观设置：预设、颜色、透明度、圆角、边框、宽度、字号与自动隐藏。"""
+
+    COLOR_FIELDS = (
+        ("bg", "背景色"),
+        ("text", "主歌词色"),
+        ("subtext", "下一句歌词色"),
+        ("border", "边框颜色"),
+    )
+    PRESET_LABELS = (
+        ("跟随应用深浅色", "follow"),
+        ("深色玻璃", "dark"),
+        ("浅色玻璃", "light"),
+        ("纯黑", "black"),
+        ("高对比", "high_contrast"),
+        ("自定义", "custom"),
+    )
+
+    def __init__(self, overlay: DesktopLyricsWindow, parent=None):
+        super().__init__(parent)
+        self.setObjectName("desktopLyricsSettings")
+        self.setWindowTitle("桌面歌词设置")
+        self.setMinimumWidth(480)
+        self._overlay = overlay
+        self._saved_style = overlay.style_snapshot()
+        self._saved_font = overlay.font_size()
+        self._was_visible = overlay.isVisible()
+        self._colors = {key: self._saved_style.get(key, lyrics_style_defaults()[key]) for key, _ in self.COLOR_FIELDS}
+        self._syncing = True
+        self._done = False
+        self._build()
+        self._load_from_snapshot(self._saved_style, self._saved_font)
+        self._syncing = False
+        self._update_contrast()
+        if not self._was_visible:
+            overlay.show_preview()
+
+    def _build(self) -> None:
+        root = QVBoxLayout(self)
+        root.setContentsMargins(22, 20, 22, 18)
+        root.setSpacing(14)
+        title = QLabel("桌面歌词外观")
+        title.setObjectName("pageTitle")
+        root.addWidget(title)
+        hint = QLabel("控件和边框会在鼠标停止操作后自动隐藏；悬停或移动鼠标恢复。")
+        hint.setWordWrap(True)
+        hint.setStyleSheet(f"color: {theme.TEXT_SECONDARY};")
+        root.addWidget(hint)
+
+        form = QFormLayout()
+        form.setLabelAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        form.setHorizontalSpacing(14)
+        form.setVerticalSpacing(10)
+
+        self.preset_combo = QComboBox()
+        for label, key in self.PRESET_LABELS:
+            self.preset_combo.addItem(label, key)
+        self.preset_combo.currentIndexChanged.connect(self._on_preset_changed)
+        form.addRow("外观预设", self.preset_combo)
+
+        for key, label in self.COLOR_FIELDS:
+            btn = QPushButton()
+            btn.setObjectName("lyricsColorBtn")
+            btn.setMinimumWidth(140)
+            btn.setMinimumHeight(30)
+            btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            btn.clicked.connect(lambda _=False, k=key, lb=label: self._pick_color(k, lb))
+            self._color_btns = getattr(self, "_color_btns", {})
+            self._color_btns[key] = btn
+            form.addRow(label, btn)
+
+        self.bg_opacity_spin = self._spin(30, 100, "%")
+        self.bg_opacity_spin.valueChanged.connect(self._on_control_changed)
+        form.addRow("背景不透明度", self.bg_opacity_spin)
+
+        self.border_opacity_spin = self._spin(0, 100, "%")
+        self.border_opacity_spin.valueChanged.connect(self._on_control_changed)
+        form.addRow("边框不透明度", self.border_opacity_spin)
+
+        self.border_width_spin = self._spin(0, 3, " px")
+        self.border_width_spin.valueChanged.connect(self._on_control_changed)
+        form.addRow("边框粗细", self.border_width_spin)
+
+        self.radius_spin = self._spin(6, 28, " px")
+        self.radius_spin.valueChanged.connect(self._on_control_changed)
+        form.addRow("圆角", self.radius_spin)
+
+        self.width_spin = self._spin(480, 1200, " px", step=20)
+        self.width_spin.valueChanged.connect(self._on_control_changed)
+        form.addRow("浮窗宽度", self.width_spin)
+
+        self.font_spin = self._spin(12, 32, " pt", step=1)
+        self.font_spin.valueChanged.connect(self._on_control_changed)
+        form.addRow("歌词字号", self.font_spin)
+
+        self.auto_hide_check = CleanCheckBox("鼠标离开后自动隐藏控件和边框")
+        self.auto_hide_check.toggled.connect(self._on_auto_hide_toggled)
+        form.addRow("自动隐藏", self.auto_hide_check)
+
+        self.delay_spin = self._spin(1, 10, " 秒")
+        self.delay_spin.valueChanged.connect(self._on_control_changed)
+        form.addRow("隐藏延迟", self.delay_spin)
+        root.addLayout(form)
+
+        self.contrast_label = QLabel("")
+        self.contrast_label.setWordWrap(True)
+        root.addWidget(self.contrast_label)
+
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel)
+        save_btn = buttons.button(QDialogButtonBox.StandardButton.Save)
+        cancel_btn = buttons.button(QDialogButtonBox.StandardButton.Cancel)
+        save_btn.setText("保存")
+        save_btn.setObjectName("primaryBtn")
+        cancel_btn.setText("取消")
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        root.addWidget(buttons)
+
+    @staticmethod
+    def _spin(lo: int, hi: int, suffix: str = "", step: int = 1) -> QSpinBox:
+        spin = QSpinBox()
+        spin.setRange(lo, hi)
+        spin.setSingleStep(step)
+        if suffix:
+            spin.setSuffix(suffix)
+        return spin
+
+    def _load_from_snapshot(self, style: dict, font_pt: int) -> None:
+        self._syncing = True
+        style = normalize_lyrics_style(style)
+        preset = style["preset"]
+        idx = self.preset_combo.findData(preset)
+        self.preset_combo.setCurrentIndex(idx if idx >= 0 else 0)
+        for key, _ in self.COLOR_FIELDS:
+            self._colors[key] = style[key]
+            self._update_swatch(key)
+        self.bg_opacity_spin.setValue(int(style["bg_opacity"]))
+        self.border_opacity_spin.setValue(int(style["border_opacity"]))
+        self.border_width_spin.setValue(int(style["border_width"]))
+        self.radius_spin.setValue(int(style["radius"]))
+        self.width_spin.setValue(int(style["width"]))
+        self.font_spin.setValue(int(font_pt))
+        self.auto_hide_check.setChecked(bool(style["auto_hide"]))
+        self.delay_spin.setValue(max(1, min(10, int(round(int(style["auto_hide_ms"]) / 1000.0)))))
+        self.delay_spin.setEnabled(self.auto_hide_check.isChecked())
+        self._syncing = False
+
+    def _update_swatch(self, key: str) -> None:
+        btn = self._color_btns[key]
+        color = QColor(self._colors[key])
+        if not color.isValid():
+            color = QColor("#808080")
+        btn.setText(color.name().upper())
+        text = "#111111" if color.lightness() > 150 else "#FFFFFF"
+        btn.setStyleSheet(
+            f"QPushButton#lyricsColorBtn {{ background: {color.name()}; color: {text}; "
+            f"border: 1px solid rgba(128,128,128,120); border-radius: 8px; padding: 4px 10px; font-weight: 700; }}"
+            f"QPushButton#lyricsColorBtn:focus {{ border: 2px solid {theme.ACCENT}; }}"
+        )
+
+    def _pick_color(self, key: str, title: str) -> None:
+        initial = QColor(self._colors.get(key, "#808080"))
+        color = QColorDialog.getColor(initial, self, f"选择{title}")
+        if not color.isValid():
+            return
+        self._colors[key] = color.name().upper()
+        self._update_swatch(key)
+        self._set_preset_custom()
+        self._live_apply()
+
+    def _set_preset_custom(self) -> None:
+        idx = self.preset_combo.findData("custom")
+        if idx >= 0 and self.preset_combo.currentIndex() != idx:
+            self.preset_combo.blockSignals(True)
+            self.preset_combo.setCurrentIndex(idx)
+            self.preset_combo.blockSignals(False)
+
+    def _preset_colors(self, preset: str) -> dict:
+        if preset == "follow":
+            base = lyrics_style_presets()["dark" if theme.current_mode() == "dark" else "light"]
+        elif preset in lyrics_style_presets():
+            base = lyrics_style_presets()[preset]
+        else:
+            return {}
+        return dict(base)
+
+    def _on_preset_changed(self, _index: int) -> None:
+        if self._syncing:
+            return
+        preset = self.preset_combo.currentData() or "custom"
+        base = self._preset_colors(preset)
+        if base:
+            self._syncing = True
+            for key, _ in self.COLOR_FIELDS:
+                if key in base:
+                    self._colors[key] = base[key]
+                    self._update_swatch(key)
+            if "bg_opacity" in base:
+                self.bg_opacity_spin.setValue(int(base["bg_opacity"]))
+            if "border_opacity" in base:
+                self.border_opacity_spin.setValue(int(base["border_opacity"]))
+            if "border_width" in base:
+                self.border_width_spin.setValue(int(base["border_width"]))
+            self._syncing = False
+        self._live_apply()
+
+    def _on_control_changed(self, *_args) -> None:
+        if self._syncing:
+            return
+        self._set_preset_custom()
+        self._live_apply()
+
+    def _on_auto_hide_toggled(self, checked: bool) -> None:
+        self.delay_spin.setEnabled(bool(checked))
+        if self._syncing:
+            return
+        self._live_apply()
+
+    def _collect_style(self) -> dict:
+        preset = self.preset_combo.currentData() or "custom"
+        return {
+            "preset": preset,
+            "bg": self._colors["bg"],
+            "bg_opacity": int(self.bg_opacity_spin.value()),
+            "text": self._colors["text"],
+            "subtext": self._colors["subtext"],
+            "border": self._colors["border"],
+            "border_opacity": int(self.border_opacity_spin.value()),
+            "border_width": int(self.border_width_spin.value()),
+            "radius": int(self.radius_spin.value()),
+            "width": int(self.width_spin.value()),
+            "auto_hide": bool(self.auto_hide_check.isChecked()),
+            "auto_hide_ms": int(self.delay_spin.value()) * 1000,
+        }
+
+    def _live_apply(self) -> None:
+        if self._overlay is None:
+            return
+        self._overlay.apply_style(self._collect_style(), persist=False)
+        self._overlay.set_font_size(self.font_spin.value(), persist=False)
+        self._overlay.show_preview()
+        self._update_contrast()
+
+    @staticmethod
+    def _relative_luminance(color: QColor) -> float:
+        def channel(v: float) -> float:
+            return v / 12.92 if v <= 0.03928 else ((v + 0.055) / 1.055) ** 2.4
+        r = channel(color.redF())
+        g = channel(color.greenF())
+        b = channel(color.blueF())
+        return 0.2126 * r + 0.7152 * g + 0.0722 * b
+
+    def _update_contrast(self) -> None:
+        style = resolve_lyrics_style(self._collect_style())
+        bg = QColor(style["bg"])
+        fg = QColor(style["text"])
+        l1 = self._relative_luminance(fg)
+        l2 = self._relative_luminance(bg)
+        ratio = (max(l1, l2) + 0.05) / (min(l1, l2) + 0.05)
+        if ratio < 4.5:
+            self.contrast_label.setText(f"主歌词与背景对比度约 {ratio:.1f}:1，低于 4.5:1，可能不易辨认，建议提高对比度。")
+            self.contrast_label.setStyleSheet("color: #C2410C; font-size: 9pt;")
+        else:
+            self.contrast_label.setText(f"主歌词与背景对比度约 {ratio:.1f}:1，满足常见可读性要求。")
+            self.contrast_label.setStyleSheet(f"color: {theme.TEXT_SECONDARY}; font-size: 9pt;")
+
+    def accept(self) -> None:
+        if not self._done:
+            self._done = True
+            self._overlay.apply_style(self._collect_style(), persist=False)
+            self._overlay.set_font_size(self.font_spin.value(), persist=False)
+            self._overlay._save_config()
+            if not self._was_visible:
+                self._overlay.hide_preview()
+        super().accept()
+
+    def reject(self) -> None:
+        if not self._done:
+            self._done = True
+            self._overlay.set_font_size(self._saved_font, persist=False)
+            self._overlay.apply_style(self._saved_style, persist=False)
+            if not self._was_visible:
+                self._overlay.hide_preview()
+        super().reject()
 
 
 # =========================================================================

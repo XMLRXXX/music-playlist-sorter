@@ -392,6 +392,7 @@ class PlayerController(QObject):
         self._shuffle_history: list[int] = []
         self._resolve_token = 0
         self._current_row: dict | None = None
+        self._current_platform = ""
         self._info: dict | None = None
         self._loading = False
         self._pending_autoplay = True
@@ -537,6 +538,93 @@ class PlayerController(QObject):
 
     def current_info(self) -> dict | None:
         return self._info
+
+    def emit_ui_state(self) -> None:
+        """主题换肤重建视图后，把当前播放器状态重放给新控件，不触碰音频输出。"""
+        row = self._current_row
+        queue = list(self.queue)
+        self.queue_changed.emit(queue)
+        self.play_mode_changed.emit(self.play_mode)
+        self.volume_changed.emit(int(self._volume))
+        self.quality_changed.emit(self.quality_mode, str((self._info or {}).get("quality_label") or ""))
+        info = self._info or {}
+        self.qualities_changed.emit({
+            "available": list(self.available_qualities),
+            "actual_mode": self.actual_quality_mode,
+            "actual_label": str(info.get("quality_label") or ""),
+            "requested": self.quality_mode,
+            "loading": bool(self._loading),
+        })
+        if not isinstance(row, dict):
+            self.track_changed.emit(None)
+            self.playback_changed.emit(False)
+            self.loading_changed.emit(False)
+            self.position_changed.emit(0, 0)
+            self.lyrics_loaded.emit(LyricsPayload([], []))
+            self.comments_ready.emit({"count": 0, "display": "", "loading": False})
+            self.cover_changed.emit(None)
+            self.liked_changed.emit(False)
+            return
+
+        platform = getattr(self, "_current_platform", "") or self._row_platform(row)
+        loading = bool(self._loading)
+        if loading:
+            meta = {
+                "row": dict(row), "index": self.index, "total": len(queue),
+                "loading": True, "quality_mode": self.quality_mode, "platform": platform,
+            }
+        else:
+            meta = {
+                "row": dict(row), "index": self.index, "total": len(queue),
+                "loading": False, "quality_mode": self.quality_mode, "platform": platform,
+                "vip": bool(info.get("vip")), "trial": bool(info.get("trial")),
+                "quality_label": str(info.get("quality_label") or ""),
+                "duration_ms": int(self._duration_ms or 0),
+            }
+        self.track_changed.emit(meta)
+        self.loading_changed.emit(loading)
+        self.liked_changed.emit(self.is_liked(row))
+
+        key = song_key(row)
+        cover_url = str(info.get("cover_url") or "")
+        self.cover_changed.emit(self._cover_cache.get(cover_url) if cover_url else None)
+
+        lyr_key = (platform, key)
+        cached_lyrics = self._lyrics_cache.get(lyr_key)
+        if isinstance(cached_lyrics, LyricsPayload):
+            self.lyrics_loaded.emit(LyricsPayload(list(cached_lyrics), cached_lyrics.lines))
+        elif cached_lyrics is not None:
+            self.lyrics_loaded.emit(list(cached_lyrics))
+        else:
+            self.lyrics_loaded.emit(LyricsPayload([], []))
+
+        comments_key = (platform, key, self.quality_mode, "comments")
+        cached_comments = self._comment_cache.get(comments_key)
+        if isinstance(cached_comments, dict):
+            payload = dict(cached_comments)
+            payload["loading"] = False
+            self.comments_ready.emit(payload)
+        else:
+            self.comments_ready.emit({"count": 0, "display": "", "loading": False})
+
+        playing = False
+        pos = int(self._last_position_ms or 0)
+        dur = int(self._duration_ms or 0)
+        if self._player is not None:
+            try:
+                if QMediaPlayer is not None:
+                    playing = self._player.playbackState() == QMediaPlayer.PlaybackState.PlayingState
+                if self._player.source().isValid():
+                    current = int(self._player.position() or 0)
+                    if current > 0:
+                        pos = current
+                    player_dur = int(self._player.duration() or 0)
+                    if player_dur > 0:
+                        dur = player_dur
+            except Exception:
+                pass
+        self.playback_changed.emit(bool(playing))
+        self.position_changed.emit(pos, dur)
 
     def volume(self) -> int:
         return int(self._volume)

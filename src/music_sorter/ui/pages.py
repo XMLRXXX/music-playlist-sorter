@@ -8,11 +8,11 @@ import platform as pyplatform
 import subprocess
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QTimer, QUrl, Signal
+from PySide6.QtCore import QEvent, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QColor, QDesktopServices, QFont
 from PySide6.QtWidgets import (
     QAbstractItemView, QComboBox, QFileDialog, QFrame, QHBoxLayout, QHeaderView, QInputDialog,
-    QLabel, QLineEdit, QListWidget, QListWidgetItem, QMessageBox, QScrollArea,
+    QLabel, QLineEdit, QListWidget, QListWidgetItem, QMenu, QMessageBox, QPushButton, QScrollArea,
     QSplitter, QStackedWidget, QTableWidget, QTableWidgetItem, QTreeWidget,
     QTreeWidgetItem, QVBoxLayout, QWidget,
 )
@@ -37,7 +37,7 @@ from ..storage import (
     read_json, read_operation_log, safe_filename, song_key, write_csv, write_json,
 )
 from .. import taxonomy as taxonomy_mod
-from ..taxonomy import UNCLASSIFIED_BIG, default_taxonomy, resolve_row_taxonomy
+from ..taxonomy import UNCLASSIFIED_BIG, UNCLASSIFIED_SMALL, default_taxonomy, resolve_row_taxonomy
 
 
 # =========================================================================
@@ -1433,6 +1433,7 @@ class LikesPage(QWidget):
 # =========================================================================
 class TaxonomyPage(QWidget):
     taxonomy_changed = Signal()
+    navigate_requested = Signal(str)
 
     def __init__(self, state, platform: str = "qq", parent=None):
         super().__init__(parent)
@@ -1441,8 +1442,14 @@ class TaxonomyPage(QWidget):
         self.platform = platform
         self._tasks = set()
         self.taxonomy: list[dict] = default_taxonomy()
+        self._saved_taxonomy: list[dict] = default_taxonomy()
         self.rows: list[dict] = []
         self._dirty = False
+        self._undo_stack: list[tuple[list[dict], list[str]]] = []
+        self._change_log: list[str] = []
+        self._inline_edit = None
+        self._inline_item = None
+        self._preview_filter: tuple[str, str] | None = None
         self._build()
         self.reload()
 
@@ -1458,7 +1465,7 @@ class TaxonomyPage(QWidget):
             "muted", wrap=True)
         sb.addWidget(self.sync_banner_label, 1)
         self.sync_v3_btn = primary_button("同步到 v3（先备份）")
-        self.sync_v3_btn.clicked.connect(self._sync_v3)
+        self.sync_v3_btn.clicked.connect(lambda: self._sync_v3())
         sb.addWidget(self.sync_v3_btn)
         self.sync_later_btn = ghost_button("暂不")
         self.sync_later_btn.clicked.connect(lambda: self.sync_banner.setVisible(False))
@@ -1469,24 +1476,35 @@ class TaxonomyPage(QWidget):
         bar = hbox()
         self.add_big_btn = secondary_button("新增大类")
         theme.apply_button_icon(self.add_big_btn, "plus", theme.TEXT, 16)
-        self.add_big_btn.clicked.connect(self._add_big)
+        self.add_big_btn.clicked.connect(lambda: self._add_big())
         self.add_small_btn = secondary_button("新增小类")
         theme.apply_button_icon(self.add_small_btn, "plus", theme.TEXT, 16)
-        self.add_small_btn.clicked.connect(self._add_small)
+        self.add_small_btn.clicked.connect(lambda: self._add_small())
         self.rename_btn = secondary_button("重命名")
         theme.apply_button_icon(self.rename_btn, "edit", theme.TEXT, 16)
-        self.rename_btn.clicked.connect(self._rename)
+        self.rename_btn.clicked.connect(lambda: self._rename())
         self.delete_btn = secondary_button("删除")
         theme.apply_button_icon(self.delete_btn, "trash", theme.DANGER, 16)
         self.delete_btn.setStyleSheet(f"color: {theme.DANGER};")
-        self.delete_btn.clicked.connect(self._delete)
-        self.reset_btn = ghost_button("恢复默认")
-        self.reset_btn.clicked.connect(self._reset_default)
+        self.delete_btn.clicked.connect(lambda: self._delete())
+        self.undo_btn = ghost_button("撤销")
+        self.undo_btn.clicked.connect(self._undo)
+        self.undo_btn.setEnabled(False)
+        self.discard_btn = ghost_button("放弃更改")
+        self.discard_btn.clicked.connect(self._discard_changes)
+        self.discard_btn.setEnabled(False)
+        self.more_btn = ghost_button("更多")
+        more_menu = QMenu(self)
+        self.reset_btn = more_menu.addAction("恢复默认词库…")
+        self.reset_btn.triggered.connect(lambda _=False: self._reset_default())
+        self.more_btn.setMenu(more_menu)
         self.save_btn = primary_button("保存并应用")
-        self.save_btn.clicked.connect(self._save)
+        self.save_btn.clicked.connect(lambda: self._save())
         self.dirty_label = make_label("", "warningText")
-        for b in (self.add_big_btn, self.add_small_btn, self.rename_btn, self.delete_btn, self.reset_btn):
+        for b in (self.add_big_btn, self.add_small_btn, self.rename_btn, self.delete_btn,
+                  self.undo_btn, self.discard_btn):
             bar.addWidget(b)
+        bar.addWidget(self.more_btn)
         bar.addStretch(1)
         bar.addWidget(self.dirty_label)
         bar.addWidget(self.save_btn)
@@ -1499,13 +1517,27 @@ class TaxonomyPage(QWidget):
         left.setMinimumWidth(380)
         ll = vbox(left, (14, 12, 14, 12), 8)
         ll.addWidget(make_label("分类树", "cardTitle"))
-        ll.addWidget(make_label("大类下的小类默认展开。选中后可用上方按钮新增、重命名或删除。", "tinyMuted", wrap=True))
+        ll.addWidget(make_label(
+            "双击行内重命名；右键可新增小类、上移/下移或删除。兜底分组「其他 / 未分类」与「待定」固定在末尾，不能改名或删除。",
+            "tinyMuted", wrap=True))
+        self.search_edit = QLineEdit()
+        self.search_edit.setObjectName("taxSearch")
+        self.search_edit.setPlaceholderText("搜索大类或小类…")
+        self.search_edit.setClearButtonEnabled(True)
+        self.search_edit.textChanged.connect(self._on_search_changed)
+        ll.addWidget(self.search_edit)
+        self.search_hint = make_label("没有匹配的分类，请调整关键词。", "muted")
+        self.search_hint.setVisible(False)
+        ll.addWidget(self.search_hint)
         self.tree = QTreeWidget()
         self.tree.setHeaderHidden(True)
         self.tree.setIndentation(20)
+        self.tree.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.tree.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.tree.customContextMenuRequested.connect(self._show_tree_menu)
         install_auto_hide_scrollbar(self.tree)
         self.tree.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
-        self.tree.itemDoubleClicked.connect(lambda *_: self._rename())
+        self.tree.itemDoubleClicked.connect(self._on_item_double_clicked)
         ll.addWidget(self.tree, 1)
         splitter.addWidget(left)
 
@@ -1514,6 +1546,25 @@ class TaxonomyPage(QWidget):
         rl.addWidget(make_label("当前分布", "cardTitle"))
         self.overview_caption = make_label("", "muted")
         rl.addWidget(self.overview_caption)
+
+        self.preview_panel = QFrame()
+        self.preview_panel.setObjectName("softCard")
+        pl = vbox(self.preview_panel, (12, 8, 12, 10), 6)
+        ph = hbox()
+        self.preview_label = make_label("", "cardTitle")
+        ph.addWidget(self.preview_label, 1)
+        self.preview_close_btn = ghost_button("关闭")
+        self.preview_close_btn.clicked.connect(lambda: self._close_preview())
+        ph.addWidget(self.preview_close_btn)
+        pl.addLayout(ph)
+        self.preview_list = QListWidget()
+        self.preview_list.setMaximumHeight(170)
+        self.preview_list.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        install_auto_hide_scrollbar(self.preview_list)
+        pl.addWidget(self.preview_list)
+        self.preview_panel.setVisible(False)
+        rl.addWidget(self.preview_panel)
+
         scroll = QScrollArea()
         install_auto_hide_scrollbar(scroll)
         scroll.setWidgetResizable(True)
@@ -1522,6 +1573,7 @@ class TaxonomyPage(QWidget):
         self.overview_holder.setObjectName("pageRoot")
         self.overview_layout = vbox(self.overview_holder, (0, 0, 6, 6), 10)
         scroll.setWidget(self.overview_holder)
+        self.overview_scroll = scroll
         rl.addWidget(scroll, 1)
         splitter.addWidget(right)
         splitter.setSizes([470, 520])
@@ -1538,8 +1590,17 @@ class TaxonomyPage(QWidget):
             self.reload()
 
     def reload(self) -> None:
-        self.taxonomy = self.state.get_taxonomy()
+        self.taxonomy = copy.deepcopy(self.state.get_taxonomy())
+        if not isinstance(self.taxonomy, list):
+            self.taxonomy = default_taxonomy()
+        self._saved_taxonomy = copy.deepcopy(self.taxonomy)
         self._dirty = False
+        self._undo_stack = []
+        self._change_log = []
+        self._cancel_inline_rename()
+        self._preview_filter = None
+        if hasattr(self, "preview_panel"):
+            self.preview_panel.setVisible(False)
         data = self.state.get_songs(self.platform)
         self.rows = list(data.get("rows") or [])
         if hasattr(self, "sync_banner"):
@@ -1558,31 +1619,70 @@ class TaxonomyPage(QWidget):
                 small_counts[small] = small_counts.get(small, 0) + 1
         return big_counts, small_counts
 
+    def _on_search_changed(self, _text: str = "") -> None:
+        self._populate()
+
     def _populate(self) -> None:
         big_counts, small_counts = self._counts()
+        query = self.search_edit.text().strip().casefold() if hasattr(self, "search_edit") else ""
+        selected = self._selected() if hasattr(self, "tree") else None
+        selected_key = tuple(selected) if selected else None
+        selected_item = None
+        matched_any = False
         self.tree.blockSignals(True)
         self.tree.clear()
         for big in self.taxonomy:
-            top = QTreeWidgetItem([f"{big['name']}    {big_counts.get(big['name'], 0)} 首"])
-            # 分类树只做选择/双击重命名，不是勾选清单；去掉默认的 ItemIsUserCheckable，
+            big_name = str(big.get("name") or "")
+            children = list(big.get("children") or [])
+            if query:
+                big_match = query in big_name.casefold()
+                child_matches = [c for c in children if query in str(c).casefold()]
+                show_big = big_match or bool(child_matches)
+                show_children = children if big_match else child_matches
+            else:
+                show_big = True
+                show_children = children
+            if not show_big:
+                continue
+            matched_any = True
+            top = QTreeWidgetItem([f"{big_name}    {big_counts.get(big_name, 0)} 首"])
+            # 分类树只做选择/行内编辑，不是勾选清单；去掉默认的 ItemIsUserCheckable，
             # 避免 Windows 样式在行首画出一个无字的空勾选框。
             top.setFlags(top.flags() & ~Qt.ItemFlag.ItemIsUserCheckable)
             font = top.font(0)
             font.setWeight(QFont.Weight.DemiBold)
             top.setFont(0, font)
-            top.setData(0, Qt.ItemDataRole.UserRole, ("big", big["name"]))
-            for small in big.get("children") or []:
+            top.setData(0, Qt.ItemDataRole.UserRole, ("big", big_name))
+            if selected_key == ("big", big_name):
+                selected_item = top
+            for small in show_children:
                 child = QTreeWidgetItem([f"{small}    {small_counts.get(small, 0)} 首"])
                 child.setFlags(child.flags() & ~Qt.ItemFlag.ItemIsUserCheckable)
-                child.setData(0, Qt.ItemDataRole.UserRole, ("small", big["name"], small))
+                child.setData(0, Qt.ItemDataRole.UserRole, ("small", big_name, small))
                 top.addChild(child)
+                if selected_key == ("small", big_name, small):
+                    selected_item = child
             self.tree.addTopLevelItem(top)
             top.setExpanded(True)
+        if selected_item is not None:
+            self.tree.setCurrentItem(selected_item)
         self.tree.blockSignals(False)
-        self.dirty_label.setText("有未保存修改" if self._dirty else "")
-        self.save_btn.setEnabled(self._dirty)
+        if hasattr(self, "search_hint"):
+            self.search_hint.setVisible(bool(query) and not matched_any)
+        if hasattr(self, "dirty_label"):
+            if self._dirty:
+                n = len(self._change_log)
+                self.dirty_label.setText(f"有未保存修改（{n} 项）" if n else "有未保存修改")
+            else:
+                self.dirty_label.setText("")
+            self.save_btn.setEnabled(self._dirty)
+            self.discard_btn.setEnabled(self._dirty)
+            self.undo_btn.setEnabled(bool(self._undo_stack))
         self._render_overview()
-        self.status_label.setText(f"共 {len(self.taxonomy)} 个大类、{sum(len(b.get('children') or []) for b in self.taxonomy)} 个小类；当前歌曲 {len(self.rows)} 首。")
+        self.status_label.setText(
+            f"共 {len(self.taxonomy)} 个大类、{sum(len(b.get('children') or []) for b in self.taxonomy)} 个小类；"
+            f"当前歌曲 {len(self.rows)} 首。" + ("（当前为搜索结果）" if query else "")
+        )
 
     def _render_overview(self) -> None:
         while self.overview_layout.count():
@@ -1593,11 +1693,17 @@ class TaxonomyPage(QWidget):
                 w.deleteLater()
         counts = count_taxonomy(self.rows)
         if not counts:
-            self.overview_layout.addWidget(make_label("还没有歌曲分类数据。先到「开始整理」同步并分类，这里会按大类 / 小类显示分布。", "muted", wrap=True))
+            self.overview_layout.addWidget(make_label(
+                "还没有歌曲分类数据。先到「开始整理」同步并分类，这里会按大类 / 小类显示分布。", "muted", wrap=True))
+            go_btn = primary_button("去开始整理")
+            go_btn.clicked.connect(lambda: self.navigate_requested.emit("wizard"))
+            self.overview_layout.addWidget(go_btn)
             self.overview_layout.addStretch(1)
             self.overview_caption.setText("")
+            if hasattr(self, "preview_panel"):
+                self.preview_panel.setVisible(False)
             return
-        self.overview_caption.setText("按当前平台歌曲数据实时统计；修改词库并保存后会重新映射。")
+        self.overview_caption.setText("按当前平台歌曲数据实时统计；点击小类可预览匹配歌曲，修改词库并保存后会重新映射。")
         for entry in counts:
             card = QFrame()
             card.setObjectName("softCard")
@@ -1607,20 +1713,60 @@ class TaxonomyPage(QWidget):
             total = make_label(f"{entry['total']} 首", "accentText")
             row.addWidget(total)
             l.addLayout(row)
-            bits = []
-            for c in entry.get("children") or []:
-                bit = f"{c['small']} {c['count']}"
+            children = entry.get("children") or []
+            if not children:
+                l.addWidget(make_label("该大类下暂无歌曲分布。", "muted", wrap=True))
+            for c in children:
+                bit = f"{c['small']}    {c['count']} 首"
                 primary = int(c.get("primary", c["count"]) or 0)
                 if primary and primary != int(c["count"]):
                     bit += f"（主 {primary}）"
                 review = int(c.get("review", 0) or 0)
                 if review:
                     bit += f" · 待复核 {review}"
-                bits.append(bit)
-            if bits:
-                l.addWidget(make_label(" · ".join(bits), "muted", wrap=True))
+                btn = QPushButton(bit)
+                btn.setObjectName("taxPreviewBtn")
+                btn.setCursor(Qt.CursorShape.PointingHandCursor)
+                btn.setToolTip("点击预览该小类下的歌曲")
+                btn.setAccessibleName(f"预览 {entry['big']} / {c['small']} 的歌曲")
+                btn.clicked.connect(
+                    lambda _=False, b=entry["big"], s=c["small"]: self._show_songs_preview(b, s))
+                l.addWidget(btn)
             self.overview_layout.addWidget(card)
         self.overview_layout.addStretch(1)
+        if self._preview_filter:
+            self._refresh_preview_list()
+
+    def _show_songs_preview(self, big: str, small: str) -> None:
+        self._preview_filter = (big, small)
+        self._refresh_preview_list()
+
+    def _refresh_preview_list(self) -> None:
+        if not self._preview_filter or not hasattr(self, "preview_list"):
+            return
+        big, small = self._preview_filter
+        rows = [r for r in self.rows if resolve_row_taxonomy(r, self.taxonomy) == (big, small)]
+        self.preview_list.clear()
+        for r in rows[:50]:
+            title = str(r.get("歌名") or r.get("标题") or "未知歌曲").strip()
+            artist = str(r.get("歌手") or r.get("艺人") or "").strip()
+            album = str(r.get("专辑") or "").strip()
+            line = title
+            if artist:
+                line += f" — {artist}"
+            if album:
+                line += f" · {album}"
+            self.preview_list.addItem(line)
+        if not rows:
+            self.preview_list.addItem("该分类下暂无歌曲")
+        suffix = "（显示前 50 首）" if len(rows) > 50 else ""
+        self.preview_label.setText(f"「{big} / {small}」共 {len(rows)} 首{suffix}")
+        self.preview_panel.setVisible(True)
+
+    def _close_preview(self) -> None:
+        self._preview_filter = None
+        if hasattr(self, "preview_panel"):
+            self.preview_panel.setVisible(False)
 
     def _sync_v3(self) -> None:
         try:
@@ -1636,22 +1782,218 @@ class TaxonomyPage(QWidget):
         item = self.tree.currentItem()
         return item.data(0, Qt.ItemDataRole.UserRole) if item else None
 
-    def _mark_dirty(self) -> None:
-        self._dirty = True
+    # ---------- 未保存状态 / 撤销 / 离开拦截 ----------
+    def _push_undo(self) -> None:
+        self._undo_stack.append((copy.deepcopy(self.taxonomy), list(self._change_log)))
+        if len(self._undo_stack) > 30:
+            self._undo_stack.pop(0)
+
+    def _commit_change(self, label: str) -> None:
+        self._change_log.append(label)
+        self._dirty = self.taxonomy != self._saved_taxonomy
         self._populate()
 
-    def _add_big(self) -> None:
+    def _undo(self, _checked: bool = False) -> None:
+        if not self._undo_stack:
+            return
+        tax, log = self._undo_stack.pop()
+        self.taxonomy = copy.deepcopy(tax)
+        self._change_log = list(log)
+        self._dirty = self.taxonomy != self._saved_taxonomy
+        self._populate()
+        self.status_label.setText("已撤销上一步词库修改。")
+        Toast.show_message(self, "已撤销上一步修改", "info")
+
+    def _discard_changes(self, _checked: bool = False) -> None:
+        if not self._dirty and not self._undo_stack:
+            return
+        self.taxonomy = copy.deepcopy(self._saved_taxonomy)
+        self._undo_stack = []
+        self._change_log = []
+        self._dirty = False
+        self._close_preview()
+        self._populate()
+        self.status_label.setText("已放弃未保存修改，恢复为上次保存的词库。")
+        Toast.show_message(self, "已放弃未保存修改", "info")
+
+    def _impact_stats(self) -> tuple[int, int]:
+        changed = 0
+        to_pending = 0
+        for r in self.rows:
+            old_big = str(r.get("大类") or "").strip()
+            old_small = str(r.get("小类") or "").strip()
+            new_big, new_small = resolve_row_taxonomy(r, self.taxonomy)
+            if (new_big, new_small) != (old_big, old_small):
+                changed += 1
+            if new_small == UNCLASSIFIED_SMALL and old_small != UNCLASSIFIED_SMALL:
+                to_pending += 1
+        return changed, to_pending
+
+    def _confirm_save(self, parent=None) -> bool:
+        changed, to_pending = self._impact_stats()
+        lines: list[str] = []
+        if self._change_log:
+            lines.append("本次词库修改：")
+            for entry in self._change_log[:10]:
+                lines.append(f"  • {entry}")
+            if len(self._change_log) > 10:
+                lines.append(f"  …另有 {len(self._change_log) - 10} 项")
+        else:
+            lines.append("词库将按当前内容保存。")
+        lines.append("")
+        lines.append(f"保存后会重新映射当前平台 {len(self.rows)} 首歌曲，预计 {changed} 首的分类会变化。")
+        if to_pending:
+            lines.append(f"其中 {to_pending} 首会落入「{UNCLASSIFIED_SMALL}」，需要之后重新分类。")
+        lines.append("确认保存并应用？")
+        box = QMessageBox(parent or self)
+        box.setIcon(QMessageBox.Icon.Question)
+        box.setWindowTitle("保存前确认")
+        box.setText("\n".join(lines))
+        save_btn = box.addButton("保存并应用", QMessageBox.ButtonRole.AcceptRole)
+        cancel_btn = box.addButton("继续编辑", QMessageBox.ButtonRole.RejectRole)
+        box.setDefaultButton(cancel_btn)
+        box.exec()
+        return box.clickedButton() is save_btn
+
+    def confirm_leave(self, parent=None) -> bool:
+        if not self._dirty:
+            return True
+        box = QMessageBox(parent or self)
+        box.setIcon(QMessageBox.Icon.Warning)
+        box.setWindowTitle("有未保存的分类修改")
+        box.setText("分类词库还有未保存的修改。离开前要保存并应用吗？")
+        save_btn = box.addButton("保存并应用", QMessageBox.ButtonRole.AcceptRole)
+        discard_btn = box.addButton("放弃修改", QMessageBox.ButtonRole.DestructiveRole)
+        cancel_btn = box.addButton("继续编辑", QMessageBox.ButtonRole.RejectRole)
+        box.setDefaultButton(cancel_btn)
+        box.exec()
+        clicked = box.clickedButton()
+        if clicked is save_btn:
+            return bool(self._save(silent=True, confirm=True, parent=parent))
+        if clicked is discard_btn:
+            self._discard_changes()
+            return True
+        return False
+
+    # ---------- 行内重命名 ----------
+    def _cancel_inline_rename(self) -> None:
+        edit = getattr(self, "_inline_edit", None)
+        if edit is not None:
+            self._inline_edit = None
+            self._inline_item = None
+            try:
+                edit.hide()
+                edit.deleteLater()
+            except Exception:
+                pass
+
+    def _on_item_double_clicked(self, item, _column: int = 0) -> None:
+        self._start_inline_rename(item)
+
+    def _start_inline_rename(self, item) -> None:
+        if item is None:
+            QMessageBox.information(self, "先选择分类", "请先在左侧选择一个要重命名的大类或小类。")
+            return
+        sel = item.data(0, Qt.ItemDataRole.UserRole)
+        if not sel:
+            return
+        if sel[0] == "big":
+            old = sel[1]
+            if old == UNCLASSIFIED_BIG:
+                Toast.show_message(self, "「其他 / 未分类」是兜底大类，不能改名", "warning")
+                return
+        else:
+            old = sel[2]
+            if old == UNCLASSIFIED_SMALL:
+                Toast.show_message(self, "「待定」是兜底小类，不能改名", "warning")
+                return
+        self._cancel_inline_rename()
+        rect = self.tree.visualItemRect(item)
+        if rect.isEmpty():
+            return
+        edit = QLineEdit(self.tree.viewport())
+        edit.setObjectName("taxInlineEdit")
+        edit.setText(str(old))
+        edit.setGeometry(rect.adjusted(4, 0, -4, 0))
+        edit.installEventFilter(self)
+        edit.returnPressed.connect(lambda: self._finish_inline_rename(edit, commit=True))
+        edit.editingFinished.connect(lambda: self._finish_inline_rename(edit, commit=True))
+        self._inline_edit = edit
+        self._inline_item = item
+        edit.show()
+        edit.setFocus(Qt.FocusReason.MouseFocusReason)
+        edit.selectAll()
+
+    def _finish_inline_rename(self, edit, commit: bool = True) -> None:
+        if getattr(self, "_inline_edit", None) is not edit:
+            return
+        item = self._inline_item
+        text = edit.text().strip()
+        self._inline_edit = None
+        self._inline_item = None
+        try:
+            edit.hide()
+            edit.deleteLater()
+        except Exception:
+            pass
+        if not commit or item is None:
+            return
+        sel = item.data(0, Qt.ItemDataRole.UserRole)
+        if not sel:
+            return
+        old = sel[1] if sel[0] == "big" else sel[2]
+        if not text or text == old:
+            return
+        self._rename_target(sel, text)
+
+    def eventFilter(self, obj, event) -> bool:  # noqa: N802
+        if obj is getattr(self, "_inline_edit", None) and event.type() == QEvent.Type.KeyPress:
+            if event.key() == Qt.Key.Key_Escape:
+                self._finish_inline_rename(obj, commit=False)
+                return True
+        return super().eventFilter(obj, event)
+
+    def _rename_target(self, sel, new_name: str) -> None:
+        self._push_undo()
+        try:
+            if sel[0] == "big":
+                old = sel[1]
+                new_tax = taxonomy_mod.rename_big(self.taxonomy, old, new_name)
+                label = f"重命名大类：「{old}」→「{new_name}」"
+            else:
+                _, big, old = sel
+                new_tax = taxonomy_mod.rename_small(self.taxonomy, big, old, new_name)
+                label = f"重命名小类：「{big} / {old}」→「{new_name}」"
+        except Exception as e:  # noqa: BLE001
+            if self._undo_stack:
+                self._undo_stack.pop()
+            QMessageBox.warning(self, "无法重命名", str(e))
+            self._populate()
+            return
+        if self._preview_filter:
+            fb, fs = self._preview_filter
+            if sel[0] == "big" and fb == sel[1]:
+                self._preview_filter = (new_name, fs)
+            elif sel[0] == "small" and fb == sel[1] and fs == sel[2]:
+                self._preview_filter = (fb, new_name)
+        self.taxonomy = new_tax
+        self._commit_change(label)
+
+    # ---------- 增删改与排序 ----------
+    def _add_big(self, _checked: bool = False) -> None:
         name, ok = QInputDialog.getText(self, "新增大类", "新大类名称：")
         if not ok:
             return
         try:
-            self.taxonomy = taxonomy_mod.add_big(self.taxonomy, name)
+            new_tax = taxonomy_mod.add_big(self.taxonomy, name)
         except Exception as e:  # noqa: BLE001
             QMessageBox.warning(self, "无法新增大类", str(e))
             return
-        self._mark_dirty()
+        self._push_undo()
+        self.taxonomy = new_tax
+        self._commit_change(f"新增大类：「{str(name).strip()}」")
 
-    def _add_small(self) -> None:
+    def _add_small(self, _checked: bool = False) -> None:
         sel = self._selected()
         if not sel:
             QMessageBox.information(self, "先选择大类", "请先在左侧选中一个大类（或它下面的小类），再新增小类。")
@@ -1661,98 +2003,174 @@ class TaxonomyPage(QWidget):
         if not ok:
             return
         try:
-            self.taxonomy = taxonomy_mod.add_small(self.taxonomy, big_name, name)
+            new_tax = taxonomy_mod.add_small(self.taxonomy, big_name, name)
         except Exception as e:  # noqa: BLE001
             QMessageBox.warning(self, "无法新增小类", str(e))
             return
-        self._mark_dirty()
+        self._push_undo()
+        self.taxonomy = new_tax
+        self._commit_change(f"新增小类：「{big_name} / {str(name).strip()}」")
 
-    def _rename(self) -> None:
-        sel = self._selected()
-        if not sel:
+    def _rename(self, _checked: bool = False) -> None:
+        item = self.tree.currentItem()
+        if item is None:
             QMessageBox.information(self, "先选择分类", "请先在左侧选择一个要重命名的大类或小类。")
             return
-        if sel[0] == "big":
-            old = sel[1]
-            name, ok = QInputDialog.getText(self, "重命名大类", "新名称：", text=old)
-            if not ok:
-                return
-            try:
-                self.taxonomy = taxonomy_mod.rename_big(self.taxonomy, old, name)
-            except Exception as e:  # noqa: BLE001
-                QMessageBox.warning(self, "无法重命名", str(e))
-                return
-        else:
-            _, big, old = sel
-            name, ok = QInputDialog.getText(self, "重命名小类", "新名称：", text=old)
-            if not ok:
-                return
-            try:
-                self.taxonomy = taxonomy_mod.rename_small(self.taxonomy, big, old, name)
-            except Exception as e:  # noqa: BLE001
-                QMessageBox.warning(self, "无法重命名", str(e))
-                return
-        self._mark_dirty()
+        self._start_inline_rename(item)
 
-    def _delete(self) -> None:
+    def _delete(self, _checked: bool = False) -> None:
         sel = self._selected()
         if not sel:
             QMessageBox.information(self, "先选择分类", "请先在左侧选择要删除的大类或小类。")
             return
         if sel[0] == "big":
             name = sel[1]
+            if name == UNCLASSIFIED_BIG:
+                Toast.show_message(self, "「其他 / 未分类」是兜底分组，不能删除", "warning")
+                return
+            target = next((b for b in self.taxonomy if b["name"] == name), None)
+            child_count = len(target.get("children") or []) if target else 0
             if QMessageBox.question(
                 self, "删除大类",
-                f"删除大类「{name}」会同时移除它下面的所有小类。\n已归入这些分类的歌曲在保存后会重新映射到其他分类或「待定」。\n确认删除？",
+                f"删除大类「{name}」会同时移除它下面的 {child_count} 个小类。\n"
+                "已归入这些分类的歌曲在保存后会重新映射到其他分类或「待定」。\n确认删除？",
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                 QMessageBox.StandardButton.No) != QMessageBox.StandardButton.Yes:
                 return
+            self._push_undo()
             try:
-                self.taxonomy = taxonomy_mod.delete_big(self.taxonomy, name)
+                new_tax = taxonomy_mod.delete_big(self.taxonomy, name)
             except Exception as e:  # noqa: BLE001
+                self._undo_stack.pop()
                 QMessageBox.warning(self, "无法删除", str(e))
                 return
+            label = f"删除大类：「{name}」（含 {child_count} 个小类）"
         else:
             _, big, name = sel
+            if name == UNCLASSIFIED_SMALL:
+                Toast.show_message(self, "「待定」是兜底小类，不能删除", "warning")
+                return
             if QMessageBox.question(
                 self, "删除小类",
                 f"删除小类「{name}」（属于「{big}」）？保存后，原来归入它的歌曲会重新映射。",
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                 QMessageBox.StandardButton.No) != QMessageBox.StandardButton.Yes:
                 return
+            self._push_undo()
             try:
-                self.taxonomy = taxonomy_mod.delete_small(self.taxonomy, big, name)
+                new_tax = taxonomy_mod.delete_small(self.taxonomy, big, name)
             except Exception as e:  # noqa: BLE001
+                self._undo_stack.pop()
                 QMessageBox.warning(self, "无法删除", str(e))
                 return
-        self._mark_dirty()
+            label = f"删除小类：「{big} / {name}」"
+        self.taxonomy = new_tax
+        self._commit_change(label)
+
+    def _move_selected(self, delta: int) -> None:
+        sel = self._selected()
+        if not sel:
+            return
+        if sel[0] == "big":
+            name = sel[1]
+            if name == UNCLASSIFIED_BIG:
+                Toast.show_message(self, "兜底大类固定在末尾，不能移动", "warning")
+                return
+            idx = next((i for i, b in enumerate(self.taxonomy) if b["name"] == name), -1)
+            target = idx + int(delta)
+            if idx < 0 or target < 0 or target >= len(self.taxonomy):
+                return
+            if self.taxonomy[target]["name"] == UNCLASSIFIED_BIG:
+                return
+            self._push_undo()
+            self.taxonomy[idx], self.taxonomy[target] = self.taxonomy[target], self.taxonomy[idx]
+            self._commit_change(f"{'上移' if delta < 0 else '下移'}大类：「{name}」")
+        else:
+            _, big, small = sel
+            if small == UNCLASSIFIED_SMALL:
+                Toast.show_message(self, "兜底小类「待定」固定在末尾，不能移动", "warning")
+                return
+            target_big = next((b for b in self.taxonomy if b["name"] == big), None)
+            if target_big is None:
+                return
+            children = target_big.get("children") or []
+            idx = children.index(small) if small in children else -1
+            target = idx + int(delta)
+            if idx < 0 or target < 0 or target >= len(children) or children[target] == UNCLASSIFIED_SMALL:
+                return
+            self._push_undo()
+            children[idx], children[target] = children[target], children[idx]
+            self._commit_change(f"{'上移' if delta < 0 else '下移'}小类：「{big} / {small}」")
+
+    def _show_tree_menu(self, pos) -> None:
+        item = self.tree.itemAt(pos)
+        if item is not None:
+            self.tree.setCurrentItem(item)
+        sel = item.data(0, Qt.ItemDataRole.UserRole) if item is not None else None
+        menu = QMenu(self)
+        menu.addAction("新增大类…", lambda: self._add_big())
+        if sel is not None:
+            menu.addSeparator()
+            if sel[0] == "big":
+                big = sel[1]
+                menu.addAction("新增小类…", lambda: self._add_small())
+                if big != UNCLASSIFIED_BIG:
+                    menu.addAction("重命名…", lambda: self._rename())
+                    menu.addAction("上移", lambda: self._move_selected(-1))
+                    menu.addAction("下移", lambda: self._move_selected(1))
+                    menu.addAction("删除…", lambda: self._delete())
+            else:
+                _, big, small = sel
+                menu.addAction("新增小类…", lambda: self._add_small())
+                if small != UNCLASSIFIED_SMALL:
+                    menu.addAction("重命名…", lambda: self._rename())
+                    menu.addAction("上移", lambda: self._move_selected(-1))
+                    menu.addAction("下移", lambda: self._move_selected(1))
+                    menu.addAction("删除…", lambda: self._delete())
+        menu.exec(self.tree.viewport().mapToGlobal(pos))
 
     def _reset_default(self) -> None:
         if QMessageBox.question(
             self, "恢复默认词库",
-            "恢复默认的 9 个大类 / 33 个小类？你自定义的大类、小类名称会被覆盖（点击「保存并应用」后才会生效）。",
+            "恢复默认的 9 个大类 / 33 个小类？你自定义的大类、小类名称会被覆盖；可用「撤销」找回，点击「保存并应用」后才会生效。",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.No) != QMessageBox.StandardButton.Yes:
             return
+        self._push_undo()
         self.taxonomy = default_taxonomy()
-        self._mark_dirty()
+        self._commit_change("恢复默认词库")
 
-    def _save(self) -> None:
+    def _save(self, silent: bool = False, confirm: bool = True, parent=None):
+        if not self._dirty:
+            if not silent:
+                Toast.show_message(self, "没有需要保存的修改", "info")
+            return True
+        if confirm and not self._confirm_save(parent):
+            return False
+        old_rows = list(self.rows)
         try:
             self.taxonomy = self.state.save_taxonomy(self.taxonomy)
         except Exception as e:  # noqa: BLE001
             QMessageBox.warning(self, "保存失败", str(e))
-            return
+            return False
+        self._saved_taxonomy = copy.deepcopy(self.taxonomy)
         self._dirty = False
+        self._undo_stack = []
+        self._change_log = []
         data = self.state.get_songs(self.platform)
         self.rows = list(data.get("rows") or [])
-        self.taxonomy = self.state.get_taxonomy()
+        self.taxonomy = copy.deepcopy(self.state.get_taxonomy())
+        self._saved_taxonomy = copy.deepcopy(self.taxonomy)
         self._populate()
         self.status_label.setText("已保存分类词库，并重新映射了现有歌曲。筛选方案在预览时会按新词库匹配。")
         self.taxonomy_changed.emit()
         append_operation_log(self.state.data_dir, self.platform, "更新分类词库",
                              {"big": len(self.taxonomy),
                               "small": sum(len(b.get("children") or []) for b in self.taxonomy)})
+        if not silent:
+            Toast.show_message(self, "分类词库已保存并应用", "success")
+        _ = old_rows
+        return True
 
 
 # =========================================================================
@@ -1877,6 +2295,17 @@ class SettingsPage(QWidget):
         add_row(ac, "界面缩放", "重启后生效；支持 100% / 125% / 150% 或跟随系统 DPI。", scale_ctrl)
         layout.addWidget(anim_card)
 
+        # 桌面歌词浮窗外观
+        lyrics_card, lyc = make_section(
+            "桌面歌词",
+            "调整悬浮歌词的配色、透明度、圆角、边框、宽度、字号与自动隐藏；保存后立即生效并用于下次启动。",
+        )
+        self.lyrics_settings_btn = secondary_button("打开桌面歌词设置…")
+        theme.apply_button_icon(self.lyrics_settings_btn, "settings", theme.TEXT, 16)
+        self.lyrics_settings_btn.clicked.connect(self._open_lyrics_settings)
+        add_action_row(lyc, [self.lyrics_settings_btn])
+        layout.addWidget(lyrics_card)
+
         # QQ 音乐登录
         qq_card, qc = make_section("QQ 音乐登录")
         self.qq_login_label = make_label("", "muted", wrap=True)
@@ -1949,6 +2378,11 @@ class SettingsPage(QWidget):
         layout.addStretch(1)
         scroll.setWidget(holder)
         root.addWidget(scroll, 1)
+
+    def _open_lyrics_settings(self) -> None:
+        win = self.window()
+        if win is not None and hasattr(win, "open_desktop_lyrics_settings"):
+            win.open_desktop_lyrics_settings()
 
     def on_show(self) -> None:
         self.data_dir_label.setText(f"数据目录：{self.state.data_dir}")

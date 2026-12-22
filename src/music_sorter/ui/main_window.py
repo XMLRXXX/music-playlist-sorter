@@ -191,7 +191,14 @@ class MainWindow(QMainWindow):
         cl.addWidget(self._topbar)
         self.stack = QStackedWidget()
         cl.addWidget(self.stack, 1)
-        self.player = PlayerController(self.state, self)
+        if getattr(self, "player", None) is None:
+            self.player = PlayerController(self.state, self)
+        else:
+            # 主题换肤只换视图：沿用同一个播放器控制器和音频输出，避免中断正在播放的歌曲。
+            if self.player.parent() is not self:
+                self.player.setParent(self)
+        if self.platform != "qq":
+            self.player.platform = self.platform
         self.player_bar = PlayerBar(self.player)
         cl.addWidget(self.player_bar)
         outer.addWidget(content, 1)
@@ -200,6 +207,7 @@ class MainWindow(QMainWindow):
         self.playlist_page = PlaylistPage(self.state, self.platform)
         self.likes_page = LikesPage(self.state, self.platform)
         self.taxonomy_page = TaxonomyPage(self.state, self.platform)
+        self.taxonomy_page.navigate_requested.connect(self.show_page)
         self.settings_page = SettingsPage(self.state, self.platform)
         self.now_playing_page = NowPlayingPage(self.player)
         self.artist_service = ArtistService(self.state)
@@ -240,7 +248,6 @@ class MainWindow(QMainWindow):
         self.nav_buttons["wizard"].setChecked(True)
         self.stack.setCurrentWidget(self.wizard)
         self._current_page = "wizard"
-        self._immersive = False
         if self.platform != "qq":
             self.platform_seg.set_current(self.platform, emit=False)
             self.wizard.set_platform(self.platform)
@@ -300,7 +307,12 @@ class MainWindow(QMainWindow):
 
     def _rebuild_ui_for_theme(self) -> None:
         page = self._current_page_key()
-        platform = self.platform
+        was_immersive = bool(self._immersive)
+        lyrics_open = bool(getattr(self, "lyrics_panel", None) and self.lyrics_panel.isVisible())
+        queue_open = bool(getattr(self, "queue_panel", None) and self.queue_panel.isVisible())
+        overlay_visible = bool(self._lyrics_overlay is not None and self._lyrics_overlay.isVisible())
+        mini_visible = bool(self._mini_window is not None and self._mini_window.isVisible())
+        old_central = self.takeCentralWidget()
         try:
             self._teardown_player_extras()
         except Exception:
@@ -309,17 +321,46 @@ class MainWindow(QMainWindow):
             self.wizard.shutdown()
         except Exception:
             pass
-        try:
-            self.player.shutdown()
-        except Exception:
-            pass
+        # 关键：主题换肤只重建视图，不调用 self.player.shutdown()，
+        # 复用同一个播放器/音频输出，正在播放的声音和进度不中断。
         self._build_ui()
+        if old_central is not None:
+            try:
+                old_central.setParent(None)
+                old_central.deleteLater()
+                QApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+            except Exception:
+                pass
         self._current_page = page
         self.show_page(page)
         self._setup_player_extras()
         self._apply_native_window_style()
         self.refresh_account_async()
-        QTimer.singleShot(0, self._restore_player_session)
+        self._immersive = False
+        if was_immersive and page == "nowplaying":
+            self._set_immersive(True)
+        if overlay_visible and self._lyrics_overlay is not None:
+            self._lyrics_overlay.show_lyrics()
+            self._sync_lyrics_overlay_state(True)
+        if mini_visible and self._mini_window is not None:
+            self.hide()
+            self._mini_window.show_mini()
+            self._refresh_tray_state()
+        if lyrics_open or queue_open:
+            QTimer.singleShot(0, lambda: self._restore_panels_after_theme(lyrics_open, queue_open))
+        try:
+            self.player.emit_ui_state()
+        except Exception:
+            pass
+
+    def _restore_panels_after_theme(self, lyrics_open: bool, queue_open: bool) -> None:
+        try:
+            if lyrics_open and not self.lyrics_panel.isVisible():
+                self._toggle_lyrics_panel()
+            if queue_open and not self.queue_panel.isVisible():
+                self._toggle_queue_panel()
+        except Exception:
+            pass
 
     # ---------------- 左侧边栏 ----------------
     def _load_sidebar_collapsed(self) -> bool:
@@ -725,6 +766,11 @@ class MainWindow(QMainWindow):
         page = self.pages.get(key)
         if page is None:
             return
+        current_key = self._current_page_key()
+        if key != current_key:
+            current = self.pages.get(current_key)
+            if current is not None and hasattr(current, "confirm_leave") and not current.confirm_leave(self):
+                return
         if key != "nowplaying" and self._immersive:
             self._set_immersive(False)
         self.stack.setCurrentWidget(page)
@@ -779,6 +825,10 @@ class MainWindow(QMainWindow):
     def _on_platform_changed(self, key: str) -> None:
         if key == self.platform:
             return
+        if hasattr(self, "taxonomy_page") and self.taxonomy_page is not None:
+            if not self.taxonomy_page.confirm_leave(self):
+                self.platform_seg.set_current(self.platform, emit=False)
+                return
         if self.wizard.is_busy():
             self.platform_seg.set_current(self.platform, emit=False)
             QMessageBox.information(self, "任务正在运行", "有任务正在进行（同步或核对），请等待完成或先停止，再切换平台。")
@@ -1171,6 +1221,13 @@ class MainWindow(QMainWindow):
             overlay.show_lyrics()
         self._sync_lyrics_overlay_state(overlay.isVisible())
 
+    def open_desktop_lyrics_settings(self) -> None:
+        overlay = self._lyrics_overlay
+        if overlay is None:
+            return
+        overlay.open_settings_dialog()
+        self._sync_lyrics_overlay_state(overlay.isVisible())
+
     def _set_desktop_lyrics_visible(self, visible: bool) -> None:
         overlay = self._lyrics_overlay
         if overlay is None:
@@ -1307,6 +1364,10 @@ class MainWindow(QMainWindow):
             except Exception:
                 event.accept()
             return
+        if hasattr(self, "taxonomy_page") and self.taxonomy_page is not None:
+            if not self.taxonomy_page.confirm_leave(self):
+                event.ignore()
+                return
         self._closing = True
         if getattr(self, "_force_exit_on_close", False):
             # 看门狗必须在清理动作之前启动：若 QtMultimedia/FFmpeg 析构阻塞在

@@ -2,8 +2,8 @@
 (function () {
   'use strict';
 
-  const APP_VERSION = '0.5.37';
-  const DESKTOP_VERSION = '2.9.1';
+  const APP_VERSION = '0.5.38';
+  const DESKTOP_VERSION = '2.9.2';
   const STORAGE_KEY = 'musicsorter_android_v1';
   const BACKUP_VERSION = 2;
   const SNAPSHOT_LIMIT = 3;
@@ -517,6 +517,10 @@
     taxRenames: [],
     taxSel: null,
     taxDirty: false,
+    taxQuery: '',
+    taxCollapsed: {},
+    taxUndo: [],
+    taxLog: [],
     unlikedPick: new Set(),
     unlikedQuery: '',
     transferFrom: 'netease',
@@ -6549,6 +6553,10 @@
   function taxEnsureDraft() {
     if (!Array.isArray(ui.taxDraft)) ui.taxDraft = clone(state.taxonomy || TAXONOMY_DEFAULT);
     if (!Array.isArray(ui.taxRenames)) ui.taxRenames = [];
+    if (typeof ui.taxQuery !== 'string') ui.taxQuery = '';
+    if (!ui.taxCollapsed || typeof ui.taxCollapsed !== 'object' || Array.isArray(ui.taxCollapsed)) ui.taxCollapsed = {};
+    if (!Array.isArray(ui.taxUndo)) ui.taxUndo = [];
+    if (!Array.isArray(ui.taxLog)) ui.taxLog = [];
   }
   function taxonomyDraftValid(draft, big, small) {
     const b = (draft || []).find(function (x) { return x.name === big; });
@@ -6569,14 +6577,70 @@
     });
     return out;
   }
-  function renderTaxonomyHtml() {
+function taxFilteredDraft() {
     taxEnsureDraft();
-    const draft = ui.taxDraft;
+    const draft = ui.taxDraft || [];
+    const q = String(ui.taxQuery || '').trim().toLowerCase();
+    if (!q) return draft.map(function (b) { return { b: b, children: b.children || [], bigMatch: true }; });
+    const out = [];
+    draft.forEach(function (b) {
+      const bigMatch = String(b.name).toLowerCase().indexOf(q) >= 0;
+      const kids = (b.children || []).filter(function (s) {
+        return bigMatch || String(s).toLowerCase().indexOf(q) >= 0;
+      });
+      if (bigMatch || kids.length) out.push({ b: b, children: kids, bigMatch: bigMatch });
+    });
+    return out;
+  }
+  function taxAllCollapsed() {
+    const draft = ui.taxDraft || [];
+    if (!draft.length) return false;
+    const col = ui.taxCollapsed || {};
+    return draft.every(function (b) { return !!col[b.name]; });
+  }
+  function taxRefreshCards() {
+    const host = qs('#tax-cards');
+    if (host) host.innerHTML = taxCardsHtml();
+  }
+  function taxToggleBig(big) {
+    if (!ui.taxCollapsed) ui.taxCollapsed = {};
+    if (ui.taxCollapsed[big]) delete ui.taxCollapsed[big]; else ui.taxCollapsed[big] = true;
+    taxRefreshCards();
+    haptic();
+  }
+  function taxToggleAll() {
+    taxEnsureDraft();
+    if (taxAllCollapsed()) ui.taxCollapsed = {};
+    else {
+      const col = {};
+      (ui.taxDraft || []).forEach(function (b) { col[b.name] = true; });
+      ui.taxCollapsed = col;
+    }
+    render();
+    haptic();
+  }
+  function taxClearSearch() {
+    ui.taxQuery = '';
+    const inp = qs('#tax-search-input');
+    if (inp) inp.value = '';
+    const clear = qs('#tax-search-clear');
+    if (clear) clear.classList.add('hidden');
+    taxRefreshCards();
+    if (inp) { try { inp.focus(); } catch (e) {} }
+  }
+  function taxCardsHtml() {
+    taxEnsureDraft();
     const cnt = taxonomyLabelCounts();
-    const totalSmall = draft.reduce(function (n, b) { return n + (b.children || []).length; }, 0);
-    let cards = draft.map(function (b, bi) {
+    const q = String(ui.taxQuery || '').trim().toLowerCase();
+    const entries = taxFilteredDraft();
+    if (!entries.length) {
+      return '<div class="settings-card tax-empty"><div class="empty-state"><div class="empty-icon">' + icon('search') + '</div><div class="empty-title">没有匹配的分类</div><div class="empty-sub">换个关键词，或清空搜索查看全部大类与小类。</div><button class="btn btn-secondary btn-sm" type="button" data-action="tax-clear-search" style="margin-top:12px">清空搜索</button></div></div>';
+    }
+    return entries.map(function (entry) {
+      const b = entry.b;
       const fixedBig = b.name === UNCLS_BIG;
-      const children = b.children || [];
+      const children = entry.children || [];
+      const collapsed = !q && !!(ui.taxCollapsed && ui.taxCollapsed[b.name]);
       const bigCount = Object.keys(cnt).reduce(function (n, k) {
         const p = k.split('\u0001');
         return p[0] === b.name ? n + cnt[k] : n;
@@ -6585,33 +6649,164 @@
         const fixedSmall = s === UNCLS_SMALL;
         const c = cnt[b.name + '\u0001' + s] || 0;
         return '<div class="tax-child"><div class="tax-child-main"><span class="tax-small-name">' + esc(s) + '</span><span class="tax-small-count">' + c + ' 首</span>' + (fixedSmall ? '<span class="tax-fixed">固定兜底</span>' : '') + '</div>' +
-          (fixedSmall ? '' : '<div class="tax-child-actions"><button class="icon-btn sm" type="button" data-action="tax-rename-small" data-big="' + attr(b.name) + '" data-small="' + attr(s) + '" aria-label="重命名小类">' + icon('pencil') + '</button><button class="icon-btn sm danger" type="button" data-action="tax-delete-small" data-big="' + attr(b.name) + '" data-small="' + attr(s) + '" aria-label="删除小类">' + icon('trash') + '</button></div>') +
+          (fixedSmall ? '' : '<button class="tax-more-btn" type="button" data-action="tax-small-menu" data-big="' + attr(b.name) + '" data-small="' + attr(s) + '" aria-label="小类操作：' + attr(s) + '">' + icon('more-vertical') + '</button>') +
         '</div>';
       }).join('');
-      return '<div class="settings-card tax-card ' + toneClassForBig(b.name) + '">' +
-        '<div class="tax-head"><div class="tax-head-main"><div class="tax-big-name">' + esc(b.name) + '</div><div class="tax-big-sub">' + children.length + ' 个小类 · ' + bigCount + ' 首</div></div>' +
-          (fixedBig ? '<span class="tax-fixed">固定兜底</span>' : '<div class="tax-head-actions"><button class="icon-btn sm" type="button" data-action="tax-rename-big" data-big="' + attr(b.name) + '" aria-label="重命名大类">' + icon('pencil') + '</button><button class="icon-btn sm danger" type="button" data-action="tax-delete-big" data-big="' + attr(b.name) + '" aria-label="删除大类">' + icon('trash') + '</button></div>') +
+      return '<div class="settings-card tax-card ' + toneClassForBig(b.name) + (collapsed ? ' collapsed' : '') + '">' +
+        '<div class="tax-head"><button class="tax-head-toggle" type="button" data-action="tax-toggle-big" data-big="' + attr(b.name) + '" aria-expanded="' + (collapsed ? 'false' : 'true') + '"><span class="tax-collapse-ic' + (collapsed ? ' collapsed' : '') + '">' + icon('chevron-down') + '</span><span class="tax-head-main"><span class="tax-big-name">' + esc(b.name) + '</span><span class="tax-big-sub">' + (b.children || []).length + ' 个小类 · ' + bigCount + ' 首' + (q && !entry.bigMatch ? ' · 匹配 ' + children.length + ' 项' : '') + '</span></span></button>' +
+          (fixedBig ? '<span class="tax-fixed tax-fixed-inline">固定兜底</span>' : '<button class="tax-more-btn" type="button" data-action="tax-big-menu" data-big="' + attr(b.name) + '" aria-label="大类操作：' + attr(b.name) + '">' + icon('more-vertical') + '</button>') +
         '</div>' +
-        '<div class="tax-children">' + (childRows || '<div class="tax-child-empty">还没有小类，点下方新增。</div>') + '</div>' +
-        '<button class="tax-add-small" type="button" data-action="tax-add-small" data-big="' + attr(b.name) + '">' + icon('plus') + '新增小类</button>' +
+        '<div class="tax-children' + (collapsed ? ' hidden' : '') + '">' + (childRows || '<div class="tax-child-empty">还没有小类，点下方新增。</div>') + '</div>' +
+        '<button class="tax-add-small' + (collapsed ? ' hidden' : '') + '" type="button" data-action="tax-add-small" data-big="' + attr(b.name) + '">' + icon('plus') + '新增小类</button>' +
       '</div>';
     }).join('');
+  }
+  function renderTaxonomyHtml() {
+    taxEnsureDraft();
+    const draft = ui.taxDraft;
+    const totalSmall = draft.reduce(function (n, b) { return n + (b.children || []).length; }, 0);
+    const logCount = (ui.taxLog || []).length;
+    const undoCount = (ui.taxUndo || []).length;
+    const dirtyText = '有未保存的词库修改' + (logCount ? '（' + logCount + ' 项）' : '') + '，点底部「保存并应用」后生效。';
+    const allCollapsed = taxAllCollapsed();
     return '<div class="page tax-page">' +
       '<div class="page-title-row"><button class="page-back icon-btn" type="button" data-action="page-back" aria-label="返回我的">' + icon('chevron-left') + '</button><div><h1 class="page-title">分类与命名</h1><p class="page-sub">' + draft.length + ' 个大类 · ' + totalSmall + ' 个小类</p></div></div>' +
-      '<div class="pl-top-actions"><button class="btn btn-primary" type="button" data-action="tax-add-big">' + icon('plus') + '新增大类</button><button class="btn btn-secondary" type="button" data-action="tax-reset-default">' + icon('refresh') + '恢复默认词库</button></div>' +
-      (ui.taxDirty ? '<div class="tax-unsaved">' + icon('info') + '有未保存的词库修改，点底部「保存并应用」后生效。</div>' : '') +
-      cards +
-      '<div class="tax-footer"><button class="btn btn-secondary" type="button" data-action="tax-discard" ' + (ui.taxDirty ? '' : 'disabled') + '>放弃修改</button><button class="btn btn-primary" type="button" data-action="tax-save" ' + (ui.taxDirty ? '' : 'disabled') + '>保存并应用</button></div>' +
+      '<div class="pl-top-actions tax-top-actions"><button class="btn btn-primary" type="button" data-action="tax-add-big">' + icon('plus') + '新增大类</button><button class="btn btn-secondary" type="button" data-action="tax-toggle-all">' + (allCollapsed ? '全部展开' : '全部收起') + '</button></div>' +
+      (ui.taxDirty ? '<div class="tax-unsaved"><span class="tax-unsaved-main">' + icon('info') + dirtyText + '</span>' + (undoCount ? '<button class="tax-undo-btn" type="button" data-action="tax-undo">' + icon('refresh') + '撤销</button>' : '') + '</div>' : '') +
+      '<div class="tax-search-wrap"><div class="search-box tax-search-box">' + icon('search') +
+        '<input id="tax-search-input" type="text" inputmode="search" enterkeyhint="search" placeholder="搜索大类或小类…" value="' + attr(ui.taxQuery || '') + '" autocomplete="off" autocapitalize="off" spellcheck="false" aria-label="搜索大类或小类">' +
+        '<button class="search-clear ' + (ui.taxQuery ? '' : 'hidden') + '" id="tax-search-clear" type="button" data-action="tax-clear-search" aria-label="清空搜索">' + icon('x') + '</button>' +
+      '</div></div>' +
+      '<div id="tax-cards">' + taxCardsHtml() + '</div>' +
+      '<div class="tax-footer">' +
+        '<div class="tax-footer-top"><span class="tax-footer-status">' + (ui.taxDirty ? '已修改，尚未保存' : '词库与已保存一致') + '</span><button class="tax-link danger" type="button" data-action="tax-reset-default">' + icon('refresh') + '恢复默认词库</button></div>' +
+        '<div class="tax-footer-actions"><button class="btn btn-secondary" type="button" data-action="tax-discard" ' + (ui.taxDirty ? '' : 'disabled') + '>放弃修改</button><button class="btn btn-primary" type="button" data-action="tax-save" ' + (ui.taxDirty ? '' : 'disabled') + '>保存并应用</button></div>' +
+      '</div>' +
     '</div>';
+  }
+  function taxPushUndo(label) {
+    taxEnsureDraft();
+    if (!Array.isArray(ui.taxUndo)) ui.taxUndo = [];
+    ui.taxUndo.push({
+      draft: clone(ui.taxDraft),
+      renames: clone(ui.taxRenames || []),
+      log: (ui.taxLog || []).slice(),
+      label: label || ''
+    });
+    if (ui.taxUndo.length > 20) ui.taxUndo.shift();
+  }
+  function taxLogChange(label) {
+    if (!Array.isArray(ui.taxLog)) ui.taxLog = [];
+    ui.taxLog.push(label);
+    ui.taxDirty = true;
+  }
+  function taxUndoLast() {
+    taxEnsureDraft();
+    if (!Array.isArray(ui.taxUndo) || !ui.taxUndo.length) { showToast('没有可撤销的修改'); return; }
+    const snap = ui.taxUndo.pop();
+    ui.taxDraft = clone(snap.draft);
+    ui.taxRenames = clone(snap.renames || []);
+    ui.taxLog = (snap.log || []).slice();
+    ui.taxDirty = JSON.stringify(ui.taxDraft) !== JSON.stringify(state.taxonomy || TAXONOMY_DEFAULT);
+    render();
+    showToast(snap.label ? ('已撤销：' + snap.label) : '已撤销上一步');
+    haptic();
+  }
+  function taxSheetHtml(title, sub, items) {
+    const rows = items.map(function (it) {
+      const icClass = 'more-ic' + (it.danger ? ' red' : '') + (it.dir === -1 ? ' tax-move-up' : '');
+      return '<button class="more-item' + (it.danger ? ' danger' : '') + '" type="button" data-action="' + attr(it.action) + '"' +
+        (it.big != null ? ' data-big="' + attr(it.big) + '"' : '') +
+        (it.small != null ? ' data-small="' + attr(it.small) + '"' : '') +
+        (it.dir != null ? ' data-dir="' + attr(it.dir) + '"' : '') +
+        (it.disabled ? ' disabled' : '') + '>' +
+        '<span class="' + icClass + '">' + icon(it.icon || 'edit') + '</span>' +
+        '<span class="more-main"><span class="more-title">' + esc(it.label) + '</span>' + (it.sub ? '<span class="more-sub">' + esc(it.sub) + '</span>' : '') + '</span>' + icon('chevron-right') + '</button>';
+    }).join('');
+    return '<div class="sheet-backdrop" data-action="close-sheet"></div><div class="sheet" role="dialog" aria-modal="true">' +
+      '<div class="sheet-handle"></div><div class="sheet-head"><div><div class="sheet-title">' + esc(title) + '</div>' + (sub ? '<div class="sheet-sub">' + esc(sub) + '</div>' : '') + '</div><button class="sheet-close" type="button" data-action="close-sheet" aria-label="关闭">' + icon('x') + '</button></div>' +
+      '<div class="sheet-scroll"><div class="more-list">' + rows + '</div></div></div>';
+  }
+  function taxOpenBigMenu(big) {
+    taxEnsureDraft();
+    const draft = ui.taxDraft;
+    const b = draft.find(function (x) { return x.name === big; });
+    if (!b) return;
+    const fixed = big === UNCLS_BIG;
+    const idx = draft.findIndex(function (x) { return x.name === big; });
+    const prevOk = idx > 0 && draft[idx - 1].name !== UNCLS_BIG;
+    const nextOk = idx >= 0 && idx < draft.length - 1 && draft[idx + 1].name !== UNCLS_BIG;
+    const items = [{ label: '新增小类', sub: '在「' + big + '」下添加小类', action: 'tax-menu-add-small', big: big, icon: 'plus' }];
+    if (!fixed) {
+      items.unshift({ label: '重命名大类', sub: '当前：' + big, action: 'tax-menu-rename-big', big: big, icon: 'pencil' });
+      items.push({ label: '上移', sub: prevOk ? '' : '已在可移动范围顶部', action: 'tax-menu-move-big', big: big, dir: -1, icon: 'chevron-down', disabled: !prevOk });
+      items.push({ label: '下移', sub: nextOk ? '' : '已在可移动范围底部', action: 'tax-menu-move-big', big: big, dir: 1, icon: 'chevron-down', disabled: !nextOk });
+      items.push({ label: '删除大类', sub: '同时移除 ' + (b.children || []).length + ' 个小类，可撤销', action: 'tax-menu-delete-big', big: big, icon: 'trash', danger: true });
+    }
+    ui.sheet = 'tax-menu';
+    qs('#sheet-root').innerHTML = taxSheetHtml(fixed ? '兜底大类操作' : '大类操作', big, items);
+    syncBodyLock();
+    haptic();
+  }
+  function taxOpenSmallMenu(big, small) {
+    taxEnsureDraft();
+    if (small === UNCLS_SMALL) return;
+    const b = ui.taxDraft.find(function (x) { return x.name === big; });
+    if (!b) return;
+    const kids = b.children || [];
+    const idx = kids.indexOf(small);
+    const prevOk = idx > 0 && kids[idx - 1] !== UNCLS_SMALL;
+    const nextOk = idx >= 0 && idx < kids.length - 1 && kids[idx + 1] !== UNCLS_SMALL;
+    const items = [
+      { label: '重命名小类', sub: '当前：' + small, action: 'tax-menu-rename-small', big: big, small: small, icon: 'pencil' },
+      { label: '上移', sub: prevOk ? '' : '已在可移动范围顶部', action: 'tax-menu-move-small', big: big, small: small, dir: -1, icon: 'chevron-down', disabled: !prevOk },
+      { label: '下移', sub: nextOk ? '' : '已在可移动范围底部', action: 'tax-menu-move-small', big: big, small: small, dir: 1, icon: 'chevron-down', disabled: !nextOk },
+      { label: '删除小类', sub: '保存后歌曲会重新映射，可撤销', action: 'tax-menu-delete-small', big: big, small: small, icon: 'trash', danger: true }
+    ];
+    ui.sheet = 'tax-menu';
+    qs('#sheet-root').innerHTML = taxSheetHtml('小类操作', big + ' / ' + small, items);
+    syncBodyLock();
+    haptic();
+  }
+  function taxMoveBig(big, dir) {
+    taxEnsureDraft();
+    if (big === UNCLS_BIG) { showToast('兜底大类固定在末尾，不能移动'); return; }
+    const draft = ui.taxDraft;
+    const idx = draft.findIndex(function (b) { return b.name === big; });
+    const target = idx + Number(dir || 0);
+    if (idx < 0 || target < 0 || target >= draft.length || draft[target].name === UNCLS_BIG) return;
+    taxPushUndo((dir < 0 ? '上移' : '下移') + '大类');
+    const tmp = draft[idx]; draft[idx] = draft[target]; draft[target] = tmp;
+    taxLogChange((dir < 0 ? '上移' : '下移') + '大类「' + big + '」');
+    taxRefreshCards();
+    showToast('已' + (dir < 0 ? '上移' : '下移') + '大类「' + big + '」');
+    haptic();
+  }
+  function taxMoveSmall(big, small, dir) {
+    taxEnsureDraft();
+    if (small === UNCLS_SMALL) { showToast('兜底小类「待定」固定在末尾，不能移动'); return; }
+    const b = ui.taxDraft.find(function (x) { return x.name === big; });
+    if (!b) return;
+    const kids = b.children || [];
+    const idx = kids.indexOf(small);
+    const target = idx + Number(dir || 0);
+    if (idx < 0 || target < 0 || target >= kids.length || kids[target] === UNCLS_SMALL) return;
+    taxPushUndo((dir < 0 ? '上移' : '下移') + '小类');
+    const tmp = kids[idx]; kids[idx] = kids[target]; kids[target] = tmp;
+    taxLogChange((dir < 0 ? '上移' : '下移') + '小类「' + big + ' / ' + small + '」');
+    taxRefreshCards();
+    showToast('已' + (dir < 0 ? '上移' : '下移') + '小类「' + small + '」');
+    haptic();
   }
   function taxAddBig() {
     taxEnsureDraft();
     openPrompt({ title: '新增大类', placeholder: '大类名称，例如：嘻哈文化', maxLength: 30, confirmText: '添加' }, function (name) {
       if (ui.taxDraft.some(function (b) { return b.name === name; })) { showToast('已存在同名大类'); return; }
       const otherIdx = ui.taxDraft.findIndex(function (b) { return b.name === UNCLS_BIG; });
+      taxPushUndo('新增大类');
       const item = { name: name, children: [] };
       if (otherIdx >= 0) ui.taxDraft.splice(otherIdx, 0, item); else ui.taxDraft.push(item);
-      ui.taxDirty = true;
+      taxLogChange('新增大类「' + name + '」');
       render();
       showToast('已添加大类「' + name + '」，记得保存');
       haptic();
@@ -6623,10 +6818,11 @@
     if (!b) { showToast('找不到所属大类'); return; }
     openPrompt({ title: '新增小类', sub: '所属大类：' + big, placeholder: '小类名称', maxLength: 30, confirmText: '添加' }, function (name) {
       if (ui.taxDraft.some(function (x) { return (x.children || []).indexOf(name) >= 0; })) { showToast('已存在同名小类'); return; }
+      taxPushUndo('新增小类');
       const kids = b.children || (b.children = []);
       const idx = kids.indexOf(UNCLS_SMALL);
       if (idx >= 0) kids.splice(idx, 0, name); else kids.push(name);
-      ui.taxDirty = true;
+      taxLogChange('新增小类「' + big + ' / ' + name + '」');
       render();
       showToast('已添加小类「' + name + '」');
       haptic();
@@ -6640,11 +6836,12 @@
       if (ui.taxDraft.some(function (b) { return b.name === name; })) { showToast('已存在同名大类'); return; }
       const b = ui.taxDraft.find(function (x) { return x.name === oldName; });
       if (!b) return;
+      taxPushUndo('重命名大类');
       b.name = name;
       // 同步更新后续小类重命名的 big 记录
       (ui.taxRenames || []).forEach(function (op) { if (op.type === 'small' && op.big === oldName) op.big = name; });
       ui.taxRenames.push({ type: 'big', old: oldName, new: name });
-      ui.taxDirty = true;
+      taxLogChange('重命名大类「' + oldName + '」→「' + name + '」');
       render();
       showToast('已重命名为「' + name + '」');
       haptic();
@@ -6659,9 +6856,10 @@
       const b = ui.taxDraft.find(function (x) { return x.name === big; });
       const idx = b && b.children ? b.children.indexOf(oldName) : -1;
       if (idx < 0) return;
+      taxPushUndo('重命名小类');
       b.children[idx] = name;
       ui.taxRenames.push({ type: 'small', big: big, old: oldName, new: name });
-      ui.taxDirty = true;
+      taxLogChange('重命名小类「' + big + ' / ' + oldName + '」→「' + name + '」');
       render();
       showToast('已重命名为「' + name + '」');
       haptic();
@@ -6672,10 +6870,10 @@
     if (big === UNCLS_BIG) { showToast('「其他 / 未分类」是兜底分组，不能删除'); return; }
     const b = ui.taxDraft.find(function (x) { return x.name === big; });
     if (!b) return;
-    openConfirm({ title: '删除大类？', message: '删除大类「' + big + '」会同时移除它下面的 ' + (b.children || []).length + ' 个小类。保存后，归入这些分类的歌曲会重新映射到其他分类或「待定」。', confirmText: '删除', cancelText: '取消', danger: true }, function () {
+    openConfirm({ title: '删除大类？', message: '删除大类「' + big + '」会同时移除它下面的 ' + (b.children || []).length + ' 个小类。保存后，归入这些分类的歌曲会重新映射到其他分类或「待定」。删除后可用「撤销」找回。', confirmText: '删除', cancelText: '取消', danger: true }, function () {
+      taxPushUndo('删除大类');
       ui.taxDraft = ui.taxDraft.filter(function (x) { return x.name !== big; });
-      // 移除关于该大类下的重命名记录中受影响的部分？保留记录也无妨：后续词库校验会处理
-      ui.taxDirty = true;
+      taxLogChange('删除大类「' + big + '」');
       render();
       showToast('已删除大类「' + big + '」，点「保存并应用」生效');
       haptic();
@@ -6686,10 +6884,11 @@
     if (small === UNCLS_SMALL) { showToast('「待定」是兜底小类，不能删除'); return; }
     const b = ui.taxDraft.find(function (x) { return x.name === big; });
     if (!b) return;
-    openConfirm({ title: '删除小类？', message: '删除小类「' + small + '」（属于「' + big + '」）？保存后，原来归入它的歌曲会重新映射到其他分类或「待定」。', confirmText: '删除', cancelText: '取消', danger: true }, function () {
+    openConfirm({ title: '删除小类？', message: '删除小类「' + small + '」（属于「' + big + '」）？保存后，原来归入它的歌曲会重新映射到其他分类或「待定」。删除后可用「撤销」找回。', confirmText: '删除', cancelText: '取消', danger: true }, function () {
+      taxPushUndo('删除小类');
       b.children = (b.children || []).filter(function (x) { return x !== small; });
       if (!b.children.length && b.name === UNCLS_BIG) b.children.push(UNCLS_SMALL);
-      ui.taxDirty = true;
+      taxLogChange('删除小类「' + big + ' / ' + small + '」');
       render();
       showToast('已删除小类「' + small + '」，点「保存并应用」生效');
       haptic();
@@ -6697,10 +6896,12 @@
   }
   function taxResetDefault() {
     taxEnsureDraft();
-    openConfirm({ title: '恢复默认词库？', message: '会覆盖你自定义的大类和小类名称，恢复为默认词库（' + TAXONOMY_DEFAULT.length + ' 个大类）。点「保存并应用」后才会生效；也可以保存前点「放弃修改」撤销。', confirmText: '恢复默认', cancelText: '取消', danger: true }, function () {
+    openConfirm({ title: '恢复默认词库？', message: '会覆盖你自定义的大类和小类名称，恢复为默认词库（' + TAXONOMY_DEFAULT.length + ' 个大类）。点「保存并应用」后才会生效；保存前可用「撤销」或「放弃修改」找回。', confirmText: '恢复默认', cancelText: '取消', danger: true }, function () {
+      taxPushUndo('恢复默认词库');
       ui.taxDraft = clone(TAXONOMY_DEFAULT);
       ui.taxRenames = [];
-      ui.taxDirty = true;
+      ui.taxCollapsed = {};
+      taxLogChange('恢复默认词库');
       render();
       showToast('已恢复默认词库，记得保存');
     });
@@ -6710,14 +6911,71 @@
     openConfirm({ title: '放弃修改？', message: '会丢弃尚未保存的分类词库修改，恢复为当前已保存的词库。', confirmText: '放弃修改', cancelText: '继续编辑', danger: true }, function () {
       ui.taxDraft = clone(state.taxonomy || TAXONOMY_DEFAULT);
       ui.taxRenames = [];
+      ui.taxUndo = [];
+      ui.taxLog = [];
+      ui.taxQuery = '';
+      ui.taxCollapsed = {};
       ui.taxDirty = false;
       render();
       showToast('已放弃未保存修改');
     });
   }
+  function taxPreviewImpact() {
+    const draft = normalizeTaxDraft(ui.taxDraft);
+    const renames = (ui.taxRenames || []).slice();
+    let remapped = 0, toPending = 0;
+    (state.likes || []).forEach(function (r) {
+      const before = JSON.stringify(r.labels || []);
+      const labels = (r.labels || []).map(function (l) { return { big: l.big, small: l.small }; });
+      renames.forEach(function (op) {
+        labels.forEach(function (l) {
+          if (op.type === 'big' && l.big === op.old && l.big !== UNCLS_BIG) l.big = op.new;
+          else if (op.type === 'small' && l.small === op.old && l.small !== UNCLS_SMALL && l.big === op.big) l.small = op.new;
+        });
+      });
+      const fixed = [];
+      const seen = {};
+      labels.forEach(function (l) {
+        let pair = null;
+        if (taxonomyDraftValid(draft, l.big, l.small)) pair = { big: l.big, small: l.small };
+        else {
+          const owner = draft.find(function (b) { return (b.children || []).indexOf(l.small) >= 0; });
+          if (owner) pair = { big: owner.name, small: l.small };
+        }
+        if (!pair) return;
+        const k = pair.big + '\u0001' + pair.small;
+        if (seen[k]) return;
+        seen[k] = true;
+        if (fixed.length < 3) fixed.push(pair);
+      });
+      if (!fixed.length) fixed.push({ big: UNCLS_BIG, small: UNCLS_SMALL });
+      if (JSON.stringify(fixed) !== before) {
+        remapped++;
+        if (fixed.length === 1 && fixed[0].big === UNCLS_BIG && fixed[0].small === UNCLS_SMALL) toPending++;
+      }
+    });
+    return { remapped: remapped, toPending: toPending };
+  }
   function taxSaveDraft() {
     taxEnsureDraft();
     if (!ui.taxDirty) { showToast('没有需要保存的修改'); return; }
+    const impact = taxPreviewImpact();
+    const log = (ui.taxLog || []).slice();
+    let msg = '';
+    if (log.length) {
+      msg += '本次词库修改：\n' + log.slice(0, 8).map(function (x) { return '· ' + x; }).join('\n');
+      if (log.length > 8) msg += '\n…另有 ' + (log.length - 8) + ' 项';
+      msg += '\n\n';
+    }
+    msg += '保存后会重新映射当前平台 ' + (state.likes || []).length + ' 首歌曲，预计 ' + impact.remapped + ' 首分类会变化。';
+    if (impact.toPending) msg += '其中 ' + impact.toPending + ' 首会落入「待定」，需要之后重新分类。';
+    msg += '\n确认保存并应用？';
+    openConfirm({ title: '保存前确认', sub: '分类词库', message: msg, confirmText: '保存并应用', cancelText: '继续编辑' }, function () {
+      taxApplySave();
+    });
+  }
+  function taxApplySave() {
+    taxEnsureDraft();
     const draft = normalizeTaxDraft(ui.taxDraft);
     const renames = (ui.taxRenames || []).slice();
     pushSnapshot('修改分类词库前');
@@ -6777,6 +7035,9 @@
     runAutoClassify(state.likes);
     ui.taxDraft = clone(draft);
     ui.taxRenames = [];
+    ui.taxUndo = [];
+    ui.taxLog = [];
+    ui.taxCollapsed = {};
     ui.taxDirty = false;
     saveState();
     render();
@@ -10952,7 +11213,7 @@
     if (tab === 'playlists') ui.libraryView = 'playlists';
     if (ui.tab === 'join' && tab !== 'join') ui.joinKeys = null;
     if (ui.wizardMergeMode) wizardMergeReset();
-    if (tab === 'taxonomy' && !ui.taxDraft) { ui.taxDraft = clone(state.taxonomy); ui.taxRenames = []; ui.taxSel = null; ui.taxDirty = false; }
+    if (tab === 'taxonomy' && !ui.taxDraft) { ui.taxDraft = clone(state.taxonomy); ui.taxRenames = []; ui.taxSel = null; ui.taxDirty = false; ui.taxQuery = ''; ui.taxCollapsed = {}; ui.taxUndo = []; ui.taxLog = []; }
     if (tab === 'playlists') { ui.playlistSel = null; ui.playlistDetail = null; ui.playlistLoading = false; ui.playlistLoadError = ''; ui.playlistAddMode = false; ui.playlistPickSet = null; ui.playlistTrackSel = new Set(); }
     if (tab !== 'playlists' && ui.plSelMode) { ui.plSelMode = false; ui.plPick = new Set(); ui.plMerge = null; ui.plMergeTargetId = ''; ui.plMergeDelSrc = false; ui.plMergeName = ''; }
     const prevTab = ui.tab;
@@ -11402,6 +11663,19 @@
       case 'tax-reset-default': taxResetDefault(); break;
       case 'tax-discard': taxDiscard(); break;
       case 'tax-save': taxSaveDraft(); break;
+      case 'tax-toggle-big': taxToggleBig(el.dataset.big); break;
+      case 'tax-toggle-all': taxToggleAll(); break;
+      case 'tax-clear-search': taxClearSearch(); break;
+      case 'tax-undo': taxUndoLast(); break;
+      case 'tax-big-menu': taxOpenBigMenu(el.dataset.big); break;
+      case 'tax-small-menu': taxOpenSmallMenu(el.dataset.big, el.dataset.small); break;
+      case 'tax-menu-rename-big': closeSheet(); taxRenameBig(el.dataset.big); break;
+      case 'tax-menu-add-small': closeSheet(); taxAddSmall(el.dataset.big); break;
+      case 'tax-menu-move-big': closeSheet(); taxMoveBig(el.dataset.big, Number(el.dataset.dir)); break;
+      case 'tax-menu-delete-big': closeSheet(); taxDeleteBig(el.dataset.big); break;
+      case 'tax-menu-rename-small': closeSheet(); taxRenameSmall(el.dataset.big, el.dataset.small); break;
+      case 'tax-menu-move-small': closeSheet(); taxMoveSmall(el.dataset.big, el.dataset.small, Number(el.dataset.dir)); break;
+      case 'tax-menu-delete-small': closeSheet(); taxDeleteSmall(el.dataset.big, el.dataset.small); break;
       case 'confirm-extra':
         if (confirmExtraCallback) confirmExtraCallback();
         break;
@@ -11418,6 +11692,13 @@
   });
 
   document.addEventListener('input', function (e) {
+    if (e.target && e.target.id === 'tax-search-input') {
+      ui.taxQuery = e.target.value || '';
+      const clear = qs('#tax-search-clear');
+      if (clear) clear.classList.toggle('hidden', !ui.taxQuery);
+      taxRefreshCards();
+      return;
+    }
     if (e.target && e.target.id === 'artist-search-input') {
       artistView.query = e.target.value || '';
       const clear = qs('#artist-search-clear');

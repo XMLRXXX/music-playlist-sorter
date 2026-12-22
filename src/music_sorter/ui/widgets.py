@@ -823,8 +823,12 @@ class AutoHideScrollBar(QWidget):
         return QRectF(self._handle_rect)
 
     def sync_geometry(self) -> None:
-        viewport = self.view.viewport()
-        vw, vh = max(0, viewport.width()), max(0, viewport.height())
+        try:
+            viewport = self.view.viewport()
+            vw, vh = max(0, viewport.width()), max(0, viewport.height())
+        except RuntimeError:
+            # 主题换肤销毁旧滚动区后，延迟的同步回调可能晚于底层 C++ 对象释放。
+            return
         if not self._can_scroll() or vw <= 0 or vh <= 0:
             self._hide_now()
             return

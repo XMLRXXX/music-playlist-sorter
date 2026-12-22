@@ -972,30 +972,55 @@ html[data-theme="dark"] .toast { background: #F5F5F7; color: #1D1D1F; }
 .pick-sub { display: block; margin-top: 2px; font-size: 11.5px; color: var(--text-2); }
 
 .tax-page .page-sub { margin-bottom: 8px; }
-.tax-unsaved { display: flex; align-items: center; gap: 6px; margin: 5px 0 10px; padding: 8px 11px; border-radius: 12px; background: var(--orange-soft, rgba(255,159,10,0.12)); color: var(--orange, #C77700); font-size: 11.5px; line-height: 1.45; }
+.tax-top-actions { gap: 8px; }
+.tax-top-actions .btn { flex: 1; }
+.tax-unsaved { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 5px 0 10px; padding: 8px 11px; border-radius: 12px; background: var(--orange-soft, rgba(255,159,10,0.12)); color: var(--orange, #C77700); font-size: 11.5px; line-height: 1.45; }
+.tax-unsaved-main { display: flex; align-items: center; gap: 6px; flex: 1; min-width: 0; }
 .tax-unsaved svg { width: 14px; height: 14px; flex: none; }
+.tax-undo-btn { flex: none; display: inline-flex; align-items: center; gap: 4px; min-height: 34px; padding: 0 10px; border-radius: 10px; border: 1px solid rgba(199, 119, 0, 0.28); background: var(--surface); color: var(--orange, #C77700); font-size: 11.5px; font-weight: 650; font-family: inherit; }
+.tax-undo-btn svg { width: 13px; height: 13px; }
+.tax-undo-btn:active { background: var(--surface-3); }
+.tax-search-wrap { margin: 2px 0 10px; }
+.tax-search-box { width: 100%; height: 42px; }
 .tax-card { margin-bottom: 10px; padding: 11px 12px 9px; }
-.tax-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
-.tax-head-main { min-width: 0; }
+.tax-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+.tax-head-toggle { display: flex; align-items: flex-start; gap: 7px; flex: 1; min-width: 0; min-height: 44px; padding: 4px 0; border: none; background: transparent; color: inherit; font-family: inherit; text-align: left; }
+.tax-collapse-ic { flex: none; width: 22px; height: 22px; display: inline-flex; align-items: center; justify-content: center; color: var(--text-3); transition: transform 0.16s ease; }
+.tax-collapse-ic svg { width: 16px; height: 16px; }
+.tax-collapse-ic.collapsed { transform: rotate(-90deg); }
+.tax-head-main { display: flex; flex-direction: column; min-width: 0; text-align: left; }
 .tax-big-name { font-size: 15px; font-weight: 750; line-height: 1.35; }
 .tax-big-sub { margin-top: 2px; font-size: 11.5px; color: var(--text-2); }
 .tax-head-actions { display: flex; gap: 2px; flex: none; }
 .icon-btn.sm { width: 31px; height: 31px; border-radius: 10px; }
 .icon-btn.sm svg { width: 14px; height: 14px; }
 .icon-btn.danger { color: var(--red); }
+.tax-more-btn { flex: none; width: 44px; height: 44px; margin: -4px -6px -4px 0; border: none; border-radius: 12px; background: transparent; color: var(--text-2); display: inline-flex; align-items: center; justify-content: center; }
+.tax-more-btn svg { width: 18px; height: 18px; }
+.tax-more-btn:active { background: var(--surface-3); }
 .tax-fixed { display: inline-block; padding: 2px 6px; border-radius: 6px; background: var(--surface-3); color: var(--text-3); font-size: 10px; font-weight: 650; white-space: nowrap; }
-.tax-children { margin-top: 7px; border-top: 1px solid var(--border); padding-top: 3px; }
-.tax-child { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 5px 0; }
+.tax-fixed-inline { align-self: center; margin-left: 4px; flex: none; }
+.tax-children { margin-top: 4px; border-top: 1px solid var(--border); padding-top: 2px; }
+.tax-card.collapsed .tax-children, .tax-card.collapsed .tax-add-small, .tax-children.hidden, .tax-add-small.hidden { display: none; }
+.tax-child { display: flex; align-items: center; justify-content: space-between; gap: 6px; min-height: 48px; padding: 0; }
 .tax-child + .tax-child { border-top: 1px solid var(--border); }
-.tax-child-main { display: flex; align-items: center; gap: 6px; min-width: 0; flex-wrap: wrap; }
-.tax-small-name { font-size: 13px; color: var(--text); }
+.tax-child-main { display: flex; align-items: center; gap: 6px; min-width: 0; flex: 1; flex-wrap: wrap; }
+.tax-small-name { font-size: 13.5px; color: var(--text); line-height: 1.35; }
 .tax-small-count { font-size: 11px; color: var(--text-2); font-variant-numeric: tabular-nums; }
 .tax-child-actions { display: flex; gap: 2px; flex: none; }
 .tax-child-empty { padding: 9px 0 5px; font-size: 12px; color: var(--text-3); }
-.tax-add-small { display: inline-flex; align-items: center; gap: 4px; margin-top: 3px; padding: 5px 7px; border-radius: 9px; font-size: 12px; font-weight: 600; color: var(--brand); background: var(--brand-soft); }
+.tax-add-small { display: inline-flex; align-items: center; gap: 4px; min-height: 44px; margin-top: 2px; padding: 0 12px; border-radius: 12px; font-size: 12px; font-weight: 600; color: var(--brand); background: var(--brand-soft); }
 .tax-add-small svg { width: 13px; height: 13px; }
-.tax-footer { display: flex; gap: 9px; margin: 14px 0 4px; }
-.tax-footer .btn { flex: 1; height: 46px; border-radius: 15px; font-size: 14px; }
+.tax-empty { padding: 24px 14px; }
+.tax-footer { position: sticky; bottom: calc(var(--safe-bottom, env(safe-area-inset-bottom, 0px)) + 80px); z-index: 6; display: flex; flex-direction: column; gap: 8px; margin: 12px 0 6px; padding: 10px 12px; background: #FAFCFF; border: 1px solid var(--glass-edge, var(--border)); border-radius: 20px; box-shadow: 0 10px 26px rgba(30, 50, 90, 0.16); } html[data-theme="dark"] .tax-footer { background: #11172A; box-shadow: 0 10px 26px rgba(0, 0, 0, 0.42); }
+.tax-footer-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.tax-footer-status { font-size: 11.5px; color: var(--text-2); }
+.tax-link { display: inline-flex; align-items: center; gap: 4px; min-height: 36px; padding: 0 8px; border: none; background: transparent; color: var(--orange, #C77700); font-size: 12px; font-weight: 650; font-family: inherit; }
+.tax-link svg { width: 14px; height: 14px; }
+.tax-link:active { opacity: 0.65; }
+.tax-footer-actions { display: flex; gap: 9px; }
+.tax-footer-actions .btn { flex: 1; height: 46px; border-radius: 15px; font-size: 14px; }
+.tax-move-up svg { transform: rotate(180deg); }
 
 /* ── v0.3.2：喜欢完整化 / 快照 / 数据互通 ─────────────────── */
 .likes-tools { display: flex; gap: 8px; margin: 2px 0 12px; }

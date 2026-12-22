@@ -1534,6 +1534,30 @@ QPushButton#ghost:hover {{ background: {ACCENT_SOFT}; }}
 QPushButton#danger {{ background: {DANGER}; color: #ffffff; border: 1px solid {DANGER}; }}
 QPushButton#danger:hover {{ background: #c20013; }}
 QPushButton#danger:disabled {{ background: #f0a8ae; border-color: #f0a8ae; }}
+QPushButton#taxPreviewBtn {{
+    background: transparent;
+    border: 1px solid transparent;
+    border-radius: 8px;
+    padding: 5px 8px;
+    text-align: left;
+    color: {TEXT_SECONDARY};
+    font-size: 9.5pt;
+    font-weight: 400;
+}}
+QPushButton#taxPreviewBtn:hover {{
+    background: {ACCENT_SOFT};
+    color: {ACCENT};
+}}
+QPushButton#taxPreviewBtn:focus {{
+    border: 1px solid {ACCENT};
+}}
+QLineEdit#taxInlineEdit {{
+    padding: 2px 6px;
+    border: 1px solid {ACCENT};
+    border-radius: 6px;
+    background: {SURFACE_SOLID};
+    color: {TEXT};
+}}
 QPushButton#navPill {{
     text-align: left;
     padding: 10px 14px;
@@ -2629,6 +2653,33 @@ QPushButton#npPillBtn:checked {{
     background: {ACCENT_SOFT};
     color: {ACCENT};
     border-color: {ACCENT};
+}}
+QPushButton#npImmersiveExit {{
+    background: {GLASS_BG_STRONG};
+    border: 1px solid {GLASS_EDGE};
+    border-radius: 18px;
+    padding: 0px 16px;
+    min-height: 36px;
+    max-height: 36px;
+    color: {TEXT};
+    font-size: 9.5pt;
+    font-weight: 700;
+}}
+QPushButton#npImmersiveExit:hover {{
+    background: {ACCENT_SOFT};
+    border-color: {ACCENT};
+    color: {ACCENT};
+}}
+QPushButton#npImmersiveExit:focus {{
+    border: 2px solid {ACCENT};
+}}
+QLabel#npImmersiveHint {{
+    background: {GLASS_BG_STRONG};
+    border: 1px solid {GLASS_EDGE};
+    border-radius: 14px;
+    padding: 8px 14px;
+    color: {TEXT_SECONDARY};
+    font-size: 9pt;
 }}
 QPushButton#npIconBtn {{
     background: transparent;
