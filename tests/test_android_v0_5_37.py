@@ -80,7 +80,6 @@ class AndroidV0537Tests(unittest.TestCase):
             "function lyricStateHtml(kind, message)", "fp-lyrics-skeleton",
             'data-action="lyric-retry"', "case 'lyric-retry':",
             "function lyricIsGap(line, t, next)",
-            "function pulseLyricGlow()", "fp-lyrics-pulse",
             "function ensureLyricProgressLoop()", "requestAnimationFrame(lyricProgressFrame)",
             "fpSuppressClickUntil", "fpDrag.axis",
         ])
@@ -89,7 +88,7 @@ class AndroidV0537Tests(unittest.TestCase):
         self.assertIn("player.lyricManual = false;", block)
         self.assertIn("stopLyricFollowTimer();", block)
         self.assertIn("seekPlayerTo(", block)
-        self.assertIn("scrollFullPlayerLyrics(", block)
+        self.assertIn("updateFullPlayerLyric(false);", block)
 
     def test_lyric_css_fixed_active_size_and_reduced_motion(self):
         self._markers(self.css, [
@@ -100,7 +99,6 @@ class AndroidV0537Tests(unittest.TestCase):
             "background-image: linear-gradient(90deg, var(--fp-lyric-active) 0%, var(--fp-lyric-active) var(--line-p, 0%), var(--fp-ink3) var(--line-p, 0%), var(--fp-ink3) 100%);",
             "-webkit-background-clip: text;", "background-clip: text;",
             ".fp-lyric-row.active.is-gap::after", "fp-lyric-breathe",
-            ".fp-lyrics-pulse", "@keyframes fp-lyrics-pulse",
             ".fp-lyric-return {", "min-height: 44px;",
             ".fp-lyrics-skeleton", "@keyframes fp-lyric-shimmer",
             ".fp-lyric-retry", "prefers-reduced-motion: reduce",

@@ -2,7 +2,7 @@
 (function () {
   'use strict';
 
-  const APP_VERSION = '0.5.39';
+  const APP_VERSION = '0.5.41';
   const DESKTOP_VERSION = '2.9.3';
   const STORAGE_KEY = 'musicsorter_android_v1';
   const BACKUP_VERSION = 2;
@@ -3200,18 +3200,20 @@
     if (player.fpPage !== 1) return;
     const sc = qs('#fp-lyrics-scroll');
     if (!sc) return;
+    // 时间条拖动/歌词跳转时用即时滚动，避免连续 smooth 滚动叠加动画。
+    const instantScroll = !!instant || !!player.seeking || prefersReducedMotion();
     // 程序滚动期间忽略由它触发的 scroll 事件，避免误判成用户手动滚动。
-    player.lyricProgScrollUntil = Date.now() + (instant ? 300 : 950);
+    player.lyricProgScrollUntil = Date.now() + (instantScroll ? 300 : 950);
     const row = idx >= 0 ? sc.querySelector('.fp-lyric-row[data-i="' + idx + '"]') : null;
     if (!row) {
-      if (idx < 0) { try { sc.scrollTo({ top: 0, behavior: instant ? 'auto' : 'smooth' }); } catch (e) { sc.scrollTop = 0; } }
+      if (idx < 0) { try { sc.scrollTo({ top: 0, behavior: instantScroll ? 'auto' : 'smooth' }); } catch (e) { sc.scrollTop = 0; } }
       return;
     }
     const r = row.getBoundingClientRect();
     const c = sc.getBoundingClientRect();
     const delta = (r.top + r.height / 2) - (c.top + c.height * 0.44);
     const top = Math.max(0, sc.scrollTop + delta);
-    try { sc.scrollTo({ top: top, behavior: instant ? 'auto' : 'smooth' }); }
+    try { sc.scrollTo({ top: top, behavior: instantScroll ? 'auto' : 'smooth' }); }
     catch (e) { sc.scrollTop = top; }
   }
   function syncLyricReturnBtn() {
@@ -3246,14 +3248,6 @@
         if (player.lyricManual && player.playing) resumeLyricFollow(true);
       }, 4200);
     }
-  }
-  function pulseLyricGlow() {
-    if (prefersReducedMotion()) return;
-    const amb = qs('.fp-lyrics-ambient');
-    if (!amb) return;
-    amb.classList.remove('is-beat');
-    void amb.offsetWidth;
-    amb.classList.add('is-beat');
   }
   function lyricLineProgress(line, t) {
     if (!line) return 0;
@@ -3392,8 +3386,7 @@
         }
         player.lyricRenderedIndex = idx;
         player.lyricActiveRow = idx >= 0 ? list.querySelector('.fp-lyric-row[data-i="' + idx + '"]') : null;
-        if (activeChanged && idx >= 0 && !force) pulseLyricGlow();
-        if (player.fpPage === 1 && !player.lyricManual) scrollFullPlayerLyrics(idx, !!force);
+        if (player.fpPage === 1 && !player.lyricManual) scrollFullPlayerLyrics(idx, !!force || !!player.seeking);
         else syncLyricReturnBtn();
       }
       const row = player.lyricActiveRow;
@@ -4502,7 +4495,6 @@
           '<div class="fp-track" id="fp-track">' +
             '<section class="fp-page fp-queue-page" data-page="0" aria-label="播放队列">' + queueHtml + '</section>' +
             '<section class="fp-page fp-lyrics-page" data-page="1" aria-label="歌词">' +
-              '<div class="fp-lyrics-ambient" aria-hidden="true"><span class="fp-lyrics-blob fp-lyrics-blob-a"></span><span class="fp-lyrics-blob fp-lyrics-blob-b"></span><span class="fp-lyrics-blob fp-lyrics-blob-c"></span><span class="fp-lyrics-pulse"></span></div>' +
               '<div class="fp-lyrics-inner">' +
                 '<div class="fp-lyrics-head">' +
                   '<div class="fp-lyrics-titles"><h2 class="fp-lyrics-title">' + esc(cur.title || '未知歌曲') + '</h2><button class="fp-lyrics-artist" type="button" data-action="player-artist-open" data-platform="' + attr(trackPlatform(cur)) + '" data-artist="' + attr(cur.artist || '未知歌手') + '" aria-label="查看歌手：' + attr(cur.artist || '未知歌手') + '"><span>' + esc(cur.artist || '未知歌手') + '</span>' + icon('chevron-right') + '</button></div>' +
@@ -11620,7 +11612,6 @@ function taxFilteredDraft() {
         seekPlayerTo(Math.max(0, sec));
         updatePlayerProgressDom();
         updateFullPlayerLyric(false);
-        if (player.fpPage === 1) scrollFullPlayerLyrics(findLyricIndex(lyricNowSeconds()), false);
         pushMediaState(true);
         haptic();
         break;

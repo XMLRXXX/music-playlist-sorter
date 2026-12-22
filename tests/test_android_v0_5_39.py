@@ -18,9 +18,9 @@ class AndroidV0539WizardForwardTests(unittest.TestCase):
     def test_version_chain(self):
         code = int(re.search(r'android:versionCode="(\d+)"', self.manifest).group(1))
         version = re.search(r'android:versionName="([^"]+)"', self.manifest).group(1)
-        self.assertEqual(code, 64)
-        self.assertEqual(version, "0.5.39")
-        self.assertIn("const APP_VERSION = '0.5.39';", self.js)
+        self.assertGreaterEqual(code, 64)
+        self.assertGreaterEqual(tuple(int(x) for x in version.split('.')), (0, 5, 39))
+        self.assertRegex(self.js, r"const APP_VERSION = '0\.5\.\d+';")
         self.assertIn("## Android 手机版 0.5.39", self.changelog)
 
     def test_wizard_goto_forwards_only_to_next_step_via_wizard_next(self):

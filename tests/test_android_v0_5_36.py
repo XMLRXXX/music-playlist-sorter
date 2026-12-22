@@ -29,25 +29,11 @@ class AndroidV0536Tests(unittest.TestCase):
         self.assertLess(changelog.index("## Android 手机版 0.5.36"), changelog.index("## Android 手机版 0.5.35"))
         self.assertEqual(self.css.count("{"), self.css.count("}"), "style.css 花括号不平衡")
 
-    def test_lyrics_blobs_animate_with_visible_drift_scale_and_pause(self):
-        for marker in [
-            ".fp-lyrics-blob {", ".fp-lyrics-blob-a {", ".fp-lyrics-blob-b {", ".fp-lyrics-blob-c {",
-            "@keyframes fp-lyrics-blob-a", "@keyframes fp-lyrics-blob-b", "@keyframes fp-lyrics-blob-c",
-            "animation: fp-lyrics-blob-a 13s", "animation: fp-lyrics-blob-b 19s", "animation: fp-lyrics-blob-c 23s",
-            ".fp-motion-paused .fp-lyrics-blob", "animation-play-state: paused !important",
-            "--fp-lyrics-glow", "prefers-reduced-motion: reduce",
-        ]:
-            self.assertIn(marker, self.css)
-        for name in ("a", "b", "c"):
-            block = self.css.split(f"@keyframes fp-lyrics-blob-{name}", 1)[1].split("}", 1)[0]
-            self.assertIn("translate3d", block)
-            self.assertIn("scale(", block)
-            self.assertIn("opacity", block)
-        # 三个独立光斑节点，尺寸不再固定
-        for cls in ("fp-lyrics-blob-a", "fp-lyrics-blob-b", "fp-lyrics-blob-c"):
-            self.assertIn(f'class="fp-lyrics-blob {cls}"', self.js)
-        self.assertIn("document.documentElement.classList.toggle('fp-motion-paused', document.hidden);", self.js)
-        self.assertIn("classList.toggle('fp-motion-paused', document.hidden);", self.js)
+    def test_dynamic_lyrics_blobs_removed(self):
+        # 0.5.41 起歌词页改为纯静态背景：动态光斑已移除，避免 WebView 滚动合成闪烁
+        for marker in (".fp-lyrics-blob", "fp-lyrics-ambient", "@keyframes fp-lyrics-blob", ".fp-motion-paused .fp-lyrics-blob"):
+            self.assertNotIn(marker, self.css)
+        self.assertIn("prefers-reduced-motion: reduce", self.css)
 
     def test_native_audio_bridge_and_events(self):
         for marker in [
