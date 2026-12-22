@@ -1812,8 +1812,7 @@ html[data-theme="dark"] .fp-grain { opacity: 0.05; }
   to { transform: translate3d(-12%, -8%, 0) scale(1.1); }
 }
 .fp-full:not(.is-playing) .fp-orb,
-.fp-full:not(.is-playing) .fp-deck-glow,
-.fp-full:not(.is-playing) .fp-lyrics-ambient { animation-play-state: paused; }
+.fp-full:not(.is-playing) .fp-deck-glow { animation-play-state: paused; }
 
 .fp-shell {
   position: relative; z-index: 2;
@@ -2252,25 +2251,50 @@ html[data-theme="dark"] .fp-q-row { background: rgba(255,255,255,0.055); box-sha
 }
 .fp-queue-empty { padding: 42px 16px; text-align: center; font-size: 13.5px; color: var(--fp-ink3); }
 
-/* 歌词页：底部弥散使用封面双主色（--fp-h1 / --fp-h2） */
+/* 歌词页：两个独立光斑持续漂移、缩放与呼吸，色相由 --fp-h1 / --fp-h2 驱动 */
 .fp-lyrics-page { padding-top: 0; }
 .fp-lyrics-ambient {
-  position: absolute; left: 0; right: 0; bottom: 0; height: 72%; z-index: 0;
-  pointer-events: none; border-radius: 0;
-  background:
-    radial-gradient(42% 48% at 22% 55%, hsla(var(--fp-h1), 94%, 58%, 0.74), transparent 70%),
-    radial-gradient(44% 50% at 78% 54%, hsla(var(--fp-h2), 92%, 56%, 0.70), transparent 68%),
-    radial-gradient(50% 44% at 50% 78%, hsla(var(--fp-h2), 86%, 54%, 0.36), transparent 74%);
-  -webkit-mask-image: radial-gradient(ellipse 58% 52% at 50% 57%, #000 0%, rgba(0,0,0,0.86) 40%, rgba(0,0,0,0.30) 74%, transparent 94%);
-  mask-image: radial-gradient(ellipse 58% 52% at 50% 57%, #000 0%, rgba(0,0,0,0.86) 40%, rgba(0,0,0,0.30) 74%, transparent 94%);
-  opacity: var(--fp-lyrics-glow);
-  will-change: transform, opacity;
-  animation: fp-lyrics-drift 10s ease-in-out infinite alternate;
+  position: absolute; left: 0; right: 0; bottom: 0; height: 78%; z-index: 0;
+  pointer-events: none; overflow: hidden; opacity: var(--fp-lyrics-glow);
+  -webkit-mask-image: radial-gradient(ellipse 74% 64% at 50% 58%, #000 0%, rgba(0,0,0,0.88) 42%, rgba(0,0,0,0.32) 76%, transparent 100%);
+  mask-image: radial-gradient(ellipse 74% 64% at 50% 58%, #000 0%, rgba(0,0,0,0.88) 42%, rgba(0,0,0,0.32) 76%, transparent 100%);
 }
-@keyframes fp-lyrics-drift {
-  from { transform: translate3d(-2%, 1.5%, 0) scale(1); }
-  to { transform: translate3d(2.5%, -1%, 0) scale(1.06); }
+.fp-lyrics-blob { position: absolute; border-radius: 50%; pointer-events: none; will-change: transform, opacity; }
+.fp-lyrics-blob-a {
+  width: min(78vw, 480px); height: min(78vw, 480px); left: -2%; top: 8%;
+  background: radial-gradient(circle at 44% 44%, hsla(var(--fp-h1), 95%, 60%, 0.82), hsla(var(--fp-h1), 92%, 56%, 0.38) 40%, transparent 70%);
+  animation: fp-lyrics-blob-a 13s ease-in-out infinite alternate;
 }
+.fp-lyrics-blob-b {
+  width: min(72vw, 450px); height: min(72vw, 450px); right: -4%; top: 12%;
+  background: radial-gradient(circle at 52% 50%, hsla(var(--fp-h2), 94%, 58%, 0.80), hsla(var(--fp-h2), 90%, 54%, 0.36) 42%, transparent 70%);
+  animation: fp-lyrics-blob-b 19s ease-in-out infinite alternate;
+  animation-delay: -6s;
+}
+.fp-lyrics-blob-c {
+  width: min(64vw, 410px); height: min(52vw, 330px); left: 16%; bottom: 0%;
+  background: radial-gradient(ellipse at 50% 55%, hsla(var(--fp-h2), 92%, 56%, 0.46), hsla(var(--fp-h1), 90%, 54%, 0.30) 44%, transparent 72%);
+  animation: fp-lyrics-blob-c 23s ease-in-out infinite alternate;
+  animation-delay: -11s;
+}
+@keyframes fp-lyrics-blob-a {
+  0% { transform: translate3d(-6%, 4%, 0) scale(0.86); opacity: 0.62; }
+  35% { transform: translate3d(12%, -10%, 0) scale(1.14); opacity: 0.86; }
+  70% { transform: translate3d(28%, 12%, 0) scale(1.26); opacity: 0.74; }
+  100% { transform: translate3d(6%, 24%, 0) scale(0.94); opacity: 0.90; }
+}
+@keyframes fp-lyrics-blob-b {
+  0% { transform: translate3d(8%, 10%, 0) scale(1.14); opacity: 0.66; }
+  40% { transform: translate3d(-18%, -8%, 0) scale(0.84); opacity: 0.86; }
+  72% { transform: translate3d(-30%, 18%, 0) scale(1.22); opacity: 0.68; }
+  100% { transform: translate3d(-4%, 28%, 0) scale(0.96); opacity: 0.88; }
+}
+@keyframes fp-lyrics-blob-c {
+  0% { transform: translate3d(-8%, 8%, 0) scale(0.94); opacity: 0.42; }
+  50% { transform: translate3d(14%, -14%, 0) scale(1.18); opacity: 0.68; }
+  100% { transform: translate3d(22%, 6%, 0) scale(0.90); opacity: 0.50; }
+}
+.fp-motion-paused .fp-lyrics-blob { animation-play-state: paused !important; }
 .fp-lyrics-inner { position: relative; z-index: 1; display: flex; flex-direction: column; height: 100%; min-height: 0; }
 .fp-lyrics-head { flex: none; display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; padding: 10px 4px 8px; }
 .fp-lyrics-titles { flex: 1; min-width: 0; }
@@ -2928,7 +2952,7 @@ html[data-theme="dark"] .pq-index { background: rgba(255, 255, 255, 0.07); borde
 
 /* 减弱动态效果 */
 @media (prefers-reduced-motion: reduce) {
-  .amb-orb, .fp-orb, .fp-deck-glow, .fp-lyrics-ambient, .fp-play::after, .eq-bars i { animation: none !important; }
+  .amb-orb, .fp-orb, .fp-deck-glow, .fp-lyrics-ambient, .fp-lyrics-blob, .fp-play::after, .eq-bars i { animation: none !important; }
   .fp-track { transition-duration: 0.01ms !important; }
 }
 .fp-q-idx .sync-spinner.tiny { width: 18px; height: 18px; }
@@ -3138,16 +3162,10 @@ html[data-theme="dark"] .fp-deck-glow {
   background: radial-gradient(circle, hsla(var(--fp-h1), 92%, 56%, 0.40) 0%, hsla(var(--fp-h2), 92%, 58%, 0.22) 42%, transparent 72%);
 }
 .fp-grain { display: none; }
-.fp-lyrics-ambient {
-  will-change: auto;
-  animation: none !important;
-  transform: none !important;
-}
 .fp-full.is-playing .fp-play::after,
 .fp-play::after { animation: none !important; }
 .fp-full:not(.is-playing) .fp-orb,
-.fp-full:not(.is-playing) .fp-deck-glow,
-.fp-full:not(.is-playing) .fp-lyrics-ambient { animation: none !important; }
+.fp-full:not(.is-playing) .fp-deck-glow { animation: none !important; }
 .eq-bars i { animation: none !important; transform: none !important; }
 
 /* 只保留 transform / opacity 短过渡，去掉阴影过渡与双层入场动画 */
@@ -3163,7 +3181,7 @@ html[data-theme="dark"] .fp-deck-glow {
 .fp-pager-dot.active::before { box-shadow: 0 0 10px hsla(var(--fp-h1), 88%, 58%, 0.36); }
 
 @media (prefers-reduced-motion: reduce) {
-  .amb-orb, .fp-orb, .fp-deck-glow, .fp-lyrics-ambient, .fp-play::after, .eq-bars i,
+  .amb-orb, .fp-orb, .fp-deck-glow, .fp-lyrics-ambient, .fp-lyrics-blob, .fp-play::after, .eq-bars i,
   .fp-disc, .page, .main > .page, .sheet, .sheet-backdrop, .floating-bar, .player-bar { animation: none !important; }
   .fp-track { transition-duration: 0.01ms !important; }
 }

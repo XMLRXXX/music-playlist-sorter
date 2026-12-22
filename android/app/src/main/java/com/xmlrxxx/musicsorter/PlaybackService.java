@@ -5,15 +5,23 @@ import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.app.Service;
+import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
+import android.content.SharedPreferences;
 import android.content.pm.ServiceInfo;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.drawable.Icon;
+import android.media.AudioAttributes;
+import android.media.AudioFocusRequest;
+import android.media.AudioManager;
 import android.media.MediaMetadata;
+import android.media.MediaPlayer;
 import android.media.session.MediaSession;
 import android.media.session.PlaybackState;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Handler;
 import android.os.IBinder;
@@ -26,6 +34,7 @@ import org.json.JSONObject;
 import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.concurrent.ExecutorService;
@@ -38,8 +47,11 @@ import java.util.concurrent.Executors;
 public class PlaybackService extends Service {
     public static final String ACTION_UPDATE_STATE = "com.xmlrxxx.musicsorter.action.MEDIA_STATE";
     public static final String ACTION_COMMAND = "com.xmlrxxx.musicsorter.action.MEDIA_COMMAND";
+    public static final String ACTION_LOAD_URL = "com.xmlrxxx.musicsorter.action.AUDIO_LOAD";
     public static final String EXTRA_STATE = "media_state";
     public static final String EXTRA_COMMAND = "media_command";
+    private static final String PREFS_NAME = "ms_playback";
+    private static final String PREF_MIX_WITH_OTHERS = "mix_with_others";
     private static final String CHANNEL_ID = "ms_playback";
     private static final int NOTIFICATION_ID = 24900;
     private static final String CUSTOM_LIKE = "com.xmlrxxx.musicsorter.action.CUSTOM_LIKE";
@@ -50,7 +62,12 @@ public class PlaybackService extends Service {
         void onMediaCommand(String command);
     }
 
+    public interface AudioEventListener {
+        void onAudioEvent(String json);
+    }
+
     private static CommandListener commandListener;
+    private static AudioEventListener audioEventListener;
     private static PlaybackService instance;
 
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
@@ -87,8 +104,92 @@ public class PlaybackService extends Service {
     private String lastMetaKey = "";
     private String lastNotifyKey = "";
 
+    private AudioManager audioManager;
+    private AudioFocusRequest audioFocusRequest;
+    private boolean hasAudioFocus = false;
+    private boolean mixWithOthers = false;
+    private MediaPlayer mediaPlayer;
+    private boolean prepared = false;
+    private boolean nativePlaying = false;
+    private boolean playWhenReady = false;
+    private boolean resumeOnFocusGain = false;
+    private boolean duckedForFocus = false;
+    private float currentVolume = 1f;
+    private float duckFactor = 1f;
+    private int loadGen = 0;
+    private int fadeToken = 0;
+    private long pendingStartMs = 0L;
+    private int pendingFadeMs = 220;
+    private String pendingUrl = "";
+    private String currentRequestId = "";
+    private boolean progressScheduled = false;
+
+    private final Runnable progressRunnable = new Runnable() {
+        @Override
+        public void run() {
+            progressScheduled = false;
+            if (!nativePlaying || mediaPlayer == null || !prepared) return;
+            long pos = 0L;
+            try { pos = mediaPlayer.getCurrentPosition(); } catch (Exception ignored) {}
+            emitAudioEvent("progress", null, pos);
+            progressScheduled = true;
+            mainHandler.postDelayed(this, 250L);
+        }
+    };
+
+    private final AudioManager.OnAudioFocusChangeListener focusChangeListener = focusChange -> {
+        if (mixWithOthers) return;
+        switch (focusChange) {
+            case AudioManager.AUDIOFOCUS_LOSS:
+                resumeOnFocusGain = false;
+                playWhenReady = false;
+                pauseInternal(0, "focus", false, false);
+                abandonAudioFocus();
+                break;
+            case AudioManager.AUDIOFOCUS_LOSS_TRANSIENT:
+                if (nativePlaying) {
+                    resumeOnFocusGain = true;
+                    pauseInternal(0, "focus", true, true);
+                } else if (prepared && playWhenReady) {
+                    resumeOnFocusGain = true;
+                }
+                break;
+            case AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK:
+                if (nativePlaying) {
+                    duckedForFocus = true;
+                    duckFactor = 0.25f;
+                    applyCurrentVolume();
+                }
+                break;
+            case AudioManager.AUDIOFOCUS_GAIN:
+                if (duckedForFocus) {
+                    duckedForFocus = false;
+                    duckFactor = 1f;
+                    applyCurrentVolume();
+                }
+                if (resumeOnFocusGain && playWhenReady && prepared) {
+                    resumeOnFocusGain = false;
+                    startNativePlayback(true, 180, false);
+                }
+                break;
+        }
+    };
+
+    private final BroadcastReceiver noisyReceiver = new BroadcastReceiver() {
+        @Override
+        public void onReceive(Context context, Intent intent) {
+            if (intent != null && AudioManager.ACTION_AUDIO_BECOMING_NOISY.equals(intent.getAction())) {
+                if (nativePlaying) pauseInternal(0, "noisy", false, false);
+            }
+        }
+    };
+
     public static void setCommandListener(CommandListener listener) {
         commandListener = listener;
+    }
+
+    public static void setAudioEventListener(AudioEventListener listener) {
+        audioEventListener = listener;
     }
 
     /** 主界面（网页播放器）推送最新播放状态；无活动歌曲时不需要启动服务。 */
@@ -113,6 +214,63 @@ public class PlaybackService extends Service {
         } catch (Exception ignored) {}
     }
 
+    public static void loadUrl(Context context, String payloadJson) {
+        if (context == null || payloadJson == null) return;
+        PlaybackService running = instance;
+        if (running != null) {
+            running.mainHandler.post(() -> running.handleLoadUrlJson(payloadJson));
+            return;
+        }
+        try {
+            Intent intent = new Intent(context, PlaybackService.class)
+                    .setAction(ACTION_LOAD_URL)
+                    .putExtra(EXTRA_STATE, payloadJson);
+            if (Build.VERSION.SDK_INT >= 26) context.startForegroundService(intent);
+            else context.startService(intent);
+        } catch (Exception ignored) {}
+    }
+
+    public static void play(Context context, int fadeInMs) {
+        PlaybackService running = instance;
+        if (running != null) running.mainHandler.post(() -> running.startNativePlayback(true, Math.max(0, fadeInMs), true));
+    }
+
+    public static void pause(Context context, int fadeOutMs) {
+        PlaybackService running = instance;
+        if (running != null) running.mainHandler.post(() -> running.pauseInternal(Math.max(0, fadeOutMs), "user", false, false));
+    }
+
+    public static void stopAudio(Context context) {
+        PlaybackService running = instance;
+        if (running != null) running.mainHandler.post(running::stopNativePlayback);
+    }
+
+    public static void seekTo(Context context, long positionMs) {
+        PlaybackService running = instance;
+        if (running != null) running.mainHandler.post(() -> running.seekNative(positionMs));
+    }
+
+    public static void setMixWithOthers(Context context, boolean mix) {
+        if (context != null) {
+            try {
+                context.getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+                        .edit().putBoolean(PREF_MIX_WITH_OTHERS, mix).apply();
+            } catch (Exception ignored) {}
+        }
+        PlaybackService running = instance;
+        if (running != null) running.mainHandler.post(() -> running.applyMixMode(mix));
+    }
+
+    public static boolean isMixWithOthers(Context context) {
+        if (context == null) return false;
+        try {
+            return context.getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+                    .getBoolean(PREF_MIX_WITH_OTHERS, false);
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
     /** App 退出 / 关闭页面时撤掉媒体卡片并停掉服务。 */
     public static void stop(Context context) {
         PlaybackService running = instance;
@@ -129,6 +287,9 @@ public class PlaybackService extends Service {
     public void onCreate() {
         super.onCreate();
         instance = this;
+        audioManager = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
+        mixWithOthers = isMixWithOthers(this);
+        registerNoisyReceiver();
         notificationManager = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
         coverExecutor = Executors.newSingleThreadExecutor();
         ensureChannel();
@@ -187,6 +348,10 @@ public class PlaybackService extends Service {
             if (ACTION_UPDATE_STATE.equals(action)) {
                 String json = intent.getStringExtra(EXTRA_STATE);
                 if (json != null) handleStateJson(json);
+            } else if (ACTION_LOAD_URL.equals(action)) {
+                ensureForeground();
+                String json = intent.getStringExtra(EXTRA_STATE);
+                if (json != null) handleLoadUrlJson(json);
             } else if (ACTION_COMMAND.equals(action)) {
                 String cmd = intent.getStringExtra(EXTRA_COMMAND);
                 if (cmd != null) dispatchCommand(cmd);
@@ -209,6 +374,11 @@ public class PlaybackService extends Service {
     @Override
     public void onDestroy() {
         coverGen++;
+        stopProgressUpdates();
+        fadeToken++;
+        releaseNativePlayer();
+        abandonAudioFocus();
+        unregisterNoisyReceiver();
         if (wakeLock != null && wakeLock.isHeld()) {
             try { wakeLock.release(); } catch (Exception ignored) {}
         }
@@ -341,6 +511,8 @@ public class PlaybackService extends Service {
         active = false;
         playing = false;
         loading = false;
+        stopNativePlayback();
+        abandonAudioFocus();
         if (coverExecutor != null) coverExecutor.shutdownNow();
         if (wakeLock != null && wakeLock.isHeld()) {
             try { wakeLock.release(); } catch (Exception ignored) {}
@@ -591,6 +763,378 @@ public class PlaybackService extends Service {
             b.setColor(0xFF2F7BFF);
         }
         return b.build();
+    }
+
+    // ---------------- 原生 MediaPlayer 播放与音频焦点 ----------------
+
+    private AudioAttributes buildAudioAttributes() {
+        return new AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_MEDIA)
+                .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                .build();
+    }
+
+    private void registerNoisyReceiver() {
+        try {
+            IntentFilter filter = new IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY);
+            if (Build.VERSION.SDK_INT >= 33) registerReceiver(noisyReceiver, filter, Context.RECEIVER_NOT_EXPORTED);
+            else registerReceiver(noisyReceiver, filter);
+        } catch (Exception ignored) {}
+    }
+
+    private void unregisterNoisyReceiver() {
+        try { unregisterReceiver(noisyReceiver); } catch (Exception ignored) {}
+    }
+
+    private boolean acquireAudioFocus() {
+        if (mixWithOthers) return true;
+        if (hasAudioFocus) return true;
+        if (audioManager == null) return false;
+        AudioFocusRequest request = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+                .setAudioAttributes(buildAudioAttributes())
+                .setAcceptsDelayedFocusGain(false)
+                .setWillPauseWhenDucked(false)
+                .setOnAudioFocusChangeListener(focusChangeListener, mainHandler)
+                .build();
+        audioFocusRequest = request;
+        int result;
+        try {
+            result = audioManager.requestAudioFocus(request);
+        } catch (Exception e) {
+            result = AudioManager.AUDIOFOCUS_REQUEST_FAILED;
+        }
+        hasAudioFocus = result == AudioManager.AUDIOFOCUS_REQUEST_GRANTED;
+        return hasAudioFocus;
+    }
+
+    private void abandonAudioFocus() {
+        if (audioManager != null && audioFocusRequest != null) {
+            try {
+                if (hasAudioFocus) audioManager.abandonAudioFocusRequest(audioFocusRequest);
+            } catch (Exception ignored) {}
+        }
+        hasAudioFocus = false;
+    }
+
+    private void setBaseVolume(float volume) {
+        currentVolume = Math.max(0f, Math.min(1f, volume));
+        applyCurrentVolume();
+    }
+
+    private void applyCurrentVolume() {
+        MediaPlayer player = mediaPlayer;
+        if (player == null) return;
+        float volume = Math.max(0f, Math.min(1f, currentVolume * duckFactor));
+        try { player.setVolume(volume, volume); } catch (Exception ignored) {}
+    }
+
+    private void fadeVolumeTo(final float target, final int durationMs, final Runnable done) {
+        final int token = ++fadeToken;
+        final float to = Math.max(0f, Math.min(1f, target));
+        if (durationMs <= 0) {
+            setBaseVolume(to);
+            if (done != null) done.run();
+            return;
+        }
+        final float from = currentVolume;
+        final long started = SystemClock.uptimeMillis();
+        final Runnable[] step = new Runnable[1];
+        step[0] = () -> {
+            if (token != fadeToken) return;
+            float progress = Math.min(1f, Math.max(0f, (SystemClock.uptimeMillis() - started) / (float) durationMs));
+            float eased = progress * progress * (3f - 2f * progress);
+            setBaseVolume(from + (to - from) * eased);
+            if (progress < 1f) mainHandler.postDelayed(step[0], 24L);
+            else if (done != null) done.run();
+        };
+        mainHandler.post(step[0]);
+    }
+
+    private long currentPositionMs(MediaPlayer player) {
+        if (player == null) return 0L;
+        try { return Math.max(0L, player.getCurrentPosition()); } catch (Exception e) { return 0L; }
+    }
+
+    private void startProgressUpdates() {
+        mainHandler.removeCallbacks(progressRunnable);
+        progressScheduled = true;
+        mainHandler.postDelayed(progressRunnable, 250L);
+    }
+
+    private void stopProgressUpdates() {
+        mainHandler.removeCallbacks(progressRunnable);
+        progressScheduled = false;
+    }
+
+    private void emitPrepared(long position) {
+        emitAudioEvent("prepared", null, position);
+    }
+
+    private void emitPlaying() {
+        emitAudioEvent("playing", null, currentPositionMs(mediaPlayer));
+    }
+
+    private void emitEnded() {
+        long duration = 0L;
+        if (mediaPlayer != null) {
+            try { duration = Math.max(0L, mediaPlayer.getDuration()); } catch (Exception ignored) {}
+        }
+        if (duration <= 0L) duration = durationMs;
+        emitAudioEvent("ended", null, duration);
+    }
+
+    private void emitAudioEvent(String event, String reason, long position) {
+        JSONObject out = new JSONObject();
+        try {
+            out.put("event", event);
+            if (currentRequestId != null && !currentRequestId.isEmpty()) out.put("requestId", currentRequestId);
+            if (reason != null && !reason.isEmpty()) out.put("reason", reason);
+            out.put("position", Math.max(0L, position));
+            long duration = 0L;
+            if (mediaPlayer != null && prepared) {
+                try { duration = Math.max(0L, mediaPlayer.getDuration()); } catch (Exception ignored) {}
+            }
+            if (duration <= 0L) duration = durationMs;
+            if (duration > 0L) out.put("duration", duration);
+        } catch (Exception ignored) {}
+        final String json = out.toString();
+        mainHandler.post(() -> {
+            AudioEventListener listener = audioEventListener;
+            if (listener != null) listener.onAudioEvent(json);
+        });
+    }
+
+    private void releaseNativePlayer() {
+        loadGen++;
+        pendingUrl = "";
+        pendingStartMs = 0L;
+        prepared = false;
+        nativePlaying = false;
+        playWhenReady = false;
+        resumeOnFocusGain = false;
+        duckedForFocus = false;
+        duckFactor = 1f;
+        stopProgressUpdates();
+        fadeToken++;
+        MediaPlayer player = mediaPlayer;
+        mediaPlayer = null;
+        if (player != null) {
+            try { if (player.isPlaying()) player.pause(); } catch (Exception ignored) {}
+            try { player.reset(); } catch (Exception ignored) {}
+            try { player.release(); } catch (Exception ignored) {}
+        }
+        currentVolume = 1f;
+    }
+
+    private void stopNativePlayback() {
+        releaseNativePlayer();
+        currentRequestId = "";
+    }
+
+    private void handleLoadUrlJson(String json) {
+        if (json == null) return;
+        String url = "";
+        String requestId = "";
+        long startMs = 0L;
+        boolean autoPlay = true;
+        int fadeInMs = 220;
+        String platform = "netease";
+        try {
+            JSONObject o = new JSONObject(json);
+            url = o.optString("url", "").trim();
+            requestId = o.optString("requestId", "");
+            platform = o.optString("platform", "netease");
+            startMs = Math.max(0L, o.optLong("startMs", 0L));
+            autoPlay = o.optBoolean("autoPlay", true);
+            fadeInMs = Math.max(0, o.optInt("fadeInMs", 220));
+        } catch (Exception e) {
+            return;
+        }
+        releaseNativePlayer();
+        currentRequestId = requestId;
+        pendingUrl = url;
+        pendingStartMs = startMs;
+        playWhenReady = autoPlay;
+        pendingFadeMs = fadeInMs;
+        if (url.isEmpty()) {
+            emitAudioEvent("error", "invalid_url", 0);
+            return;
+        }
+        active = true;
+        ensureForeground();
+        final int gen = loadGen;
+        final String reqId = requestId;
+        try {
+            MediaPlayer player = new MediaPlayer();
+            player.setAudioAttributes(buildAudioAttributes());
+            try { player.setWakeMode(getApplicationContext(), PowerManager.PARTIAL_WAKE_LOCK); } catch (Exception ignored) {}
+            Map<String, String> headers = new HashMap<>();
+            headers.put("User-Agent", "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/124.0 Mobile Safari/537.36");
+            headers.put("Accept", "*/*");
+            headers.put("Referer", "qq".equals(platform) ? "https://y.qq.com/" : "https://music.163.com/");
+            try {
+                player.setDataSource(getApplicationContext(), Uri.parse(url), headers);
+            } catch (Exception e) {
+                player.setDataSource(url);
+            }
+            player.setVolume(0f, 0f);
+            currentVolume = 0f;
+            duckFactor = 1f;
+            player.setOnPreparedListener(mp -> {
+                if (gen != loadGen || mp != mediaPlayer) return;
+                prepared = true;
+                try { durationMs = Math.max(0L, mp.getDuration()); } catch (Exception ignored) {}
+                long seekToMs = pendingStartMs;
+                if (seekToMs > 0L && durationMs > 0L) {
+                    seekToMs = Math.min(seekToMs, Math.max(0L, durationMs - 300L));
+                    try { mp.seekTo((int) seekToMs); } catch (Exception ignored) {}
+                }
+                pendingStartMs = 0L;
+                emitPrepared(seekToMs);
+                if (playWhenReady) startNativePlayback(true, pendingFadeMs, false);
+                else emitAudioEvent("paused", "ready", seekToMs);
+            });
+            player.setOnCompletionListener(mp -> {
+                if (gen != loadGen || mp != mediaPlayer) return;
+                nativePlaying = false;
+                playWhenReady = false;
+                resumeOnFocusGain = false;
+                stopProgressUpdates();
+                fadeToken++;
+                emitEnded();
+                abandonAudioFocus();
+            });
+            player.setOnErrorListener((mp, what, extra) -> {
+                if (gen != loadGen || mp != mediaPlayer) return true;
+                nativePlaying = false;
+                playWhenReady = false;
+                releaseNativePlayer();
+                currentRequestId = reqId;
+                emitAudioEvent("error", "decode_error", 0);
+                abandonAudioFocus();
+                return true;
+            });
+            mediaPlayer = player;
+            prepared = false;
+            nativePlaying = false;
+            player.prepareAsync();
+        } catch (Exception e) {
+            pendingUrl = "";
+            nativePlaying = false;
+            playWhenReady = false;
+            currentRequestId = reqId;
+            emitAudioEvent("error", "load_failed", 0);
+        }
+    }
+
+    private void startNativePlayback(boolean fadeIn, int fadeMs, boolean fromUser) {
+        if (mediaPlayer == null || !prepared) {
+            if (!pendingUrl.isEmpty()) {
+                playWhenReady = true;
+                pendingFadeMs = fadeMs;
+            }
+            return;
+        }
+        if (mixWithOthers) {
+            abandonAudioFocus();
+        } else if (!hasAudioFocus && !acquireAudioFocus()) {
+            playWhenReady = false;
+            emitAudioEvent("paused", "focus_denied", currentPositionMs(mediaPlayer));
+            return;
+        }
+        playWhenReady = true;
+        resumeOnFocusGain = false;
+        duckedForFocus = false;
+        duckFactor = 1f;
+        try {
+            boolean alreadyPlaying = mediaPlayer.isPlaying();
+            if (!alreadyPlaying) {
+                int duration = 0;
+                int position = 0;
+                try { duration = mediaPlayer.getDuration(); position = mediaPlayer.getCurrentPosition(); } catch (Exception ignored) {}
+                if (duration > 0 && position >= duration - 150) {
+                    try { mediaPlayer.seekTo(0); } catch (Exception ignored) {}
+                }
+                setBaseVolume(fadeIn ? 0f : 1f);
+                mediaPlayer.start();
+                nativePlaying = true;
+                if (fadeIn && fadeMs > 0) fadeVolumeTo(1f, fadeMs, null);
+                else { fadeToken++; setBaseVolume(1f); }
+            } else {
+                nativePlaying = true;
+                if (fadeIn && fadeMs > 0) fadeVolumeTo(1f, fadeMs, null);
+                else { fadeToken++; setBaseVolume(1f); }
+            }
+            emitPlaying();
+            startProgressUpdates();
+        } catch (Exception e) {
+            nativePlaying = false;
+            playWhenReady = false;
+            emitAudioEvent("error", "start_failed", 0);
+        }
+    }
+
+    private void pauseInternal(int fadeMs, String reason, boolean keepFocus, boolean keepPlayWhenReady) {
+        final MediaPlayer player = mediaPlayer;
+        final int gen = loadGen;
+        if (!keepPlayWhenReady) playWhenReady = false;
+        if (!keepFocus) {
+            resumeOnFocusGain = false;
+            duckedForFocus = false;
+            duckFactor = 1f;
+            abandonAudioFocus();
+        }
+        stopProgressUpdates();
+        final boolean wasPlaying = nativePlaying;
+        nativePlaying = false;
+        if (player == null || !prepared) {
+            fadeToken++;
+            emitAudioEvent("paused", reason, 0L);
+            return;
+        }
+        final Runnable doPause = () -> {
+            if (gen != loadGen || player != mediaPlayer) return;
+            try { if (player.isPlaying()) player.pause(); } catch (Exception ignored) {}
+            emitAudioEvent("paused", reason, currentPositionMs(player));
+        };
+        if (fadeMs > 0 && wasPlaying) {
+            fadeVolumeTo(0f, fadeMs, doPause);
+        } else {
+            fadeToken++;
+            doPause.run();
+        }
+    }
+
+    private void seekNative(long positionMs) {
+        long target = Math.max(0L, positionMs);
+        if (mediaPlayer == null || !prepared) {
+            pendingStartMs = target;
+            return;
+        }
+        try {
+            int duration = mediaPlayer.getDuration();
+            if (duration > 0) target = Math.min(target, Math.max(0L, duration - 100L));
+            mediaPlayer.seekTo((int) target);
+            emitAudioEvent("progress", null, target);
+        } catch (Exception ignored) {}
+    }
+
+    private void applyMixMode(boolean mix) {
+        mixWithOthers = mix;
+        if (mix) {
+            abandonAudioFocus();
+            if (duckedForFocus) {
+                duckedForFocus = false;
+                duckFactor = 1f;
+                applyCurrentVolume();
+            }
+            if (resumeOnFocusGain && playWhenReady && prepared) {
+                resumeOnFocusGain = false;
+                startNativePlayback(true, 180, false);
+            }
+        } else if (nativePlaying || (prepared && playWhenReady)) {
+            if (!acquireAudioFocus()) pauseInternal(0, "focus", false, false);
+        }
     }
 
     private void ensureChannel() {

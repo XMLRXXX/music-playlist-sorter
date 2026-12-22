@@ -2,7 +2,7 @@
 (function () {
   'use strict';
 
-  const APP_VERSION = '0.5.35';
+  const APP_VERSION = '0.5.36';
   const DESKTOP_VERSION = '2.9.0';
   const STORAGE_KEY = 'musicsorter_android_v1';
   const BACKUP_VERSION = 2;
@@ -421,6 +421,7 @@
       qualityPref: 'standard',
       playMode: PLAY_MODE_ORDER,
       dynamicColor: false,
+      mixWithOthers: false,
       lastPlan: null,
       netease: { loggedIn: false, nickname: '', userId: '', lastSyncAt: 0, vip: false },
       qq: defaultQqMeta(),
@@ -699,6 +700,7 @@
       playMode: normalizePlayMode(state.playMode),
       shuffle: normalizePlayMode(state.playMode) === PLAY_MODE_RANDOM,
       dynamicColor: state.dynamicColor,
+      mixWithOthers: !!state.mixWithOthers,
       netease: state.netease || { loggedIn: false, nickname: '', userId: '', lastSyncAt: 0, vip: false },
       qq: state.qq || defaultQqMeta(),
       artistLookup: state.artistLookup && typeof state.artistLookup === 'object' ? state.artistLookup : {},
@@ -961,6 +963,7 @@
             qualityPref: normalizeQuality(data.qualityPref),
             playMode: normalizePlayMode(data.playMode != null ? data.playMode : (data.shuffle ? 'random' : 'order')),
             dynamicColor: !!data.dynamicColor,
+            mixWithOthers: !!data.mixWithOthers,
             lastPlan: chosen.lastPlan,
             netease: neteaseMeta,
             qq: qqMeta,
@@ -1435,6 +1438,26 @@
     applyTheme();
     render();
     showToast(state.dynamicColor ? '已开启跟随壁纸取色' : '已恢复品牌蓝');
+    haptic();
+  }
+  function syncNativeMixSetting() {
+    if (!bridge || typeof bridge.setMixWithOthers !== 'function') return;
+    try { bridge.setMixWithOthers(!!state.mixWithOthers); } catch (e) {}
+  }
+  function hasNativeAudio() {
+    return !!(bridge
+      && typeof bridge.nativeAudioLoad === 'function'
+      && typeof bridge.nativeAudioPlay === 'function'
+      && typeof bridge.nativeAudioPause === 'function'
+      && typeof bridge.nativeAudioStop === 'function'
+      && typeof bridge.nativeAudioSeekTo === 'function');
+  }
+  function toggleMixWithOthers() {
+    state.mixWithOthers = !state.mixWithOthers;
+    saveState();
+    syncNativeMixSetting();
+    render();
+    showToast(state.mixWithOthers ? '已开启：可与其他应用同时播放' : '已关闭：播放时独占音频焦点');
     haptic();
   }
   function applyInsets(top, bottom, ime) {
@@ -2465,7 +2488,8 @@
     pendingQualitySwitch: false, pendingResumeTime: 0, pendingResumePlay: false,
     fadeGain: 1, fadeFrom: 1, fadeTo: 1, fadeStartAt: 0, fadeDuration: 0,
     fadeTimer: 0, fadeToken: 0, fadeDone: null,
-    pendingFadeIn: false, pendingPause: false
+    pendingFadeIn: false, pendingPause: false,
+    currentUrl: '', nativePauseTimer: 0
   };
   const artistView = {
     open: false, name: '', platform: '', platformName: '', account: '', artistId: '',
@@ -2560,10 +2584,10 @@
     if (!el || !player.current) return;
     syncLivePaletteFromEl();
     if (livePalette.h1 == null) return;
-    let d1 = Math.random() * 40 - 20;
-    let d2 = Math.random() * 36 - 18;
-    if (Math.abs(d1) < 6) d1 = d1 >= 0 ? 6 : -6;
-    if (Math.abs(d2) < 5) d2 = d2 >= 0 ? 5 : -5;
+    let d1 = Math.random() * 64 - 32;
+    let d2 = Math.random() * 56 - 28;
+    if (Math.abs(d1) < 10) d1 = d1 >= 0 ? 10 : -10;
+    if (Math.abs(d2) < 8) d2 = d2 >= 0 ? 8 : -8;
     const from1 = livePalette.h1, from2 = livePalette.h2;
     const to1 = from1 + d1, to2 = from2 + d2;
     const dur = 1500 + Math.random() * 1000;
@@ -2772,11 +2796,19 @@
     if (!a) return null;
     if (!player.pendingFadeIn) prepareAudioFadeIn();
     const p = a.play();
-    // play 事件触发淡入；部分 WebView 在已缓存音频下事件稍晚，再兜底一次
-    setTimeout(function () {
+    const ensureFadeIn = function () {
       if (seq !== undefined && String(seq) !== String(player.requestSeq)) return;
       if (player.pendingFadeIn && !a.paused) beginAudioFadeIn();
-    }, 0);
+    };
+    // play 事件触发淡入；已缓存音频或系统打断恢复时事件可能稍晚，再兜底两次
+    setTimeout(ensureFadeIn, 0);
+    setTimeout(ensureFadeIn, 360);
+    if (p && typeof p.then === 'function') {
+      p.then(function () {
+        if (seq !== undefined && String(seq) !== String(player.requestSeq)) return;
+        if (player.pendingFadeIn && !a.paused) beginAudioFadeIn();
+      }, function () {});
+    }
     return p;
   }
   function fadeOutAudioThen(done) {
@@ -2800,6 +2832,26 @@
     player.fadeGain = 1;
     player.fadeFrom = 1;
     player.fadeTo = 1;
+  }
+  function clearNativePauseTimer() {
+    if (player.nativePauseTimer) { clearTimeout(player.nativePauseTimer); player.nativePauseTimer = 0; }
+  }
+  function stopNativeAudioEngine() {
+    clearNativePauseTimer();
+    if (!hasNativeAudio()) return;
+    try { bridge.nativeAudioStop(); } catch (e) {}
+  }
+  function seekPlayerTo(sec) {
+    const pos = Math.max(0, Number(sec) || 0);
+    player.currentTime = pos;
+    if (hasNativeAudio()) {
+      if (player.hasUrl) {
+        try { bridge.nativeAudioSeekTo(Math.round(pos * 1000)); } catch (e) {}
+      }
+      return;
+    }
+    const a = getAudio();
+    if (a) { try { a.currentTime = pos; } catch (e) {} }
   }
   // ── 系统媒体卡片（安卓通知中心 / 锁屏）状态同步 ──
   let lastMediaPushAt = 0;
@@ -2870,11 +2922,9 @@
     if (cmd === 'like') { toggleCurrentLike(); return; }
     if (cmd.indexOf('seek:') === 0) {
       const ms = Number(cmd.slice(5));
-      const a = getAudio();
-      if (!a || !player.hasUrl || !isFinite(ms)) return;
+      if (!player.hasUrl || !isFinite(ms)) return;
       const sec = Math.max(0, ms / 1000);
-      try { a.currentTime = sec; } catch (e) {}
-      player.currentTime = sec;
+      seekPlayerTo(sec);
       updatePlayerProgressDom();
       if (player.fullOpen) { updateFullPlayerLyric(false); syncFullPlayerState(); }
       pushMediaState(true);
@@ -2886,6 +2936,11 @@
   }
   function stopPlayer(silent) {
     resetAudioFadeSilently();
+    clearNativePauseTimer();
+    player.currentUrl = '';
+    if (hasNativeAudio()) {
+      try { bridge.nativeAudioStop(); } catch (e) {}
+    }
     const a = getAudio();
     if (a) {
       try { a.volume = 1; a.pause(); } catch (e) {}
@@ -4222,7 +4277,7 @@
           '<div class="fp-track" id="fp-track">' +
             '<section class="fp-page fp-queue-page" data-page="0" aria-label="播放队列">' + queueHtml + '</section>' +
             '<section class="fp-page fp-lyrics-page" data-page="1" aria-label="歌词">' +
-              '<div class="fp-lyrics-ambient" aria-hidden="true"></div>' +
+              '<div class="fp-lyrics-ambient" aria-hidden="true"><span class="fp-lyrics-blob fp-lyrics-blob-a"></span><span class="fp-lyrics-blob fp-lyrics-blob-b"></span><span class="fp-lyrics-blob fp-lyrics-blob-c"></span></div>' +
               '<div class="fp-lyrics-inner">' +
                 '<div class="fp-lyrics-head">' +
                   '<div class="fp-lyrics-titles"><h2 class="fp-lyrics-title">' + esc(cur.title || '未知歌曲') + '</h2><button class="fp-lyrics-artist" type="button" data-action="player-artist-open" data-platform="' + attr(trackPlatform(cur)) + '" data-artist="' + attr(cur.artist || '未知歌手') + '" aria-label="查看歌手：' + attr(cur.artist || '未知歌手') + '"><span>' + esc(cur.artist || '未知歌手') + '</span>' + icon('chevron-right') + '</button></div>' +
@@ -4411,9 +4466,10 @@
   }
   function updatePlayerProgressDom() {
     const a = getAudio();
-    let cur = a ? (Number(a.currentTime) || 0) : player.currentTime;
+    const native = hasNativeAudio();
+    let cur = native ? player.currentTime : (a ? (Number(a.currentTime) || 0) : player.currentTime);
     let dur = player.duration;
-    if (a && isFinite(a.duration) && a.duration > 0) dur = a.duration;
+    if (!native && a && isFinite(a.duration) && a.duration > 0) dur = a.duration;
     player.currentTime = cur;
     if (dur > 0) player.duration = dur;
     const curEl = qs('#player-cur-time');
@@ -4518,7 +4574,12 @@
       player.hasUrl = false;
       player.playing = false;
       player.loading = true;
+      clearNativePauseTimer();
+      player.currentUrl = '';
       if (!keepNav) { player.history = []; player.shufflePool = []; }
+      if (hasNativeAudio()) {
+        try { bridge.nativeAudioStop(); } catch (e) {}
+      }
       const a = getAudio();
       if (a) {
         try { a.pause(); } catch (e) {}
@@ -4542,10 +4603,13 @@
       if (artistView.open) refreshArtistTrackResults();
     };
     const a = getAudio();
-    if (a && !a.paused && player.hasUrl && !player.loading) {
+    const native = hasNativeAudio();
+    const active = native ? (player.playing && player.hasUrl && !player.loading) : (a && !a.paused && player.hasUrl && !player.loading);
+    if (active) {
       // 切歌 / 同源重载先淡出当前音频，再换源淡入（140ms + 220ms）
       player.pendingPause = false;
       player.pendingFadeIn = false;
+      if (native) { run(); return; }
       fadeOutAudioThen(run);
       return;
     }
@@ -4624,6 +4688,9 @@
   }
   function primePausedPlayerQueue(queue, idx, playlistId, playlistName) {
     resetAudioFadeSilently();
+    clearNativePauseTimer();
+    player.currentUrl = '';
+    if (hasNativeAudio()) { try { bridge.nativeAudioStop(); } catch (e) {} }
     const a = getAudio();
     if (a) {
       try { a.volume = 1; a.pause(); } catch (e) {}
@@ -4682,6 +4749,28 @@
   }
   function pausePlayer() {
     if (!player.current || player.loading || player.pendingPause) return;
+    if (hasNativeAudio()) {
+      if (!player.hasUrl || !player.playing) return;
+      player.pendingPause = true;
+      player.pendingFadeIn = false;
+      clearNativePauseTimer();
+      player.nativePauseTimer = setTimeout(function () {
+        player.nativePauseTimer = 0;
+        if (!player.pendingPause) return;
+        player.pendingPause = false;
+        if (player.playing) {
+          player.playing = false;
+          renderPlayer(); updateTrackPlayButtons(); syncFullPlayerState();
+        }
+      }, 700);
+      try { bridge.nativeAudioPause(FADE_OUT_MS); }
+      catch (e) {
+        clearNativePauseTimer();
+        player.pendingPause = false; player.playing = false;
+        renderPlayer(); updateTrackPlayButtons(); syncFullPlayerState();
+      }
+      return;
+    }
     const a = getAudio();
     if (!a || a.paused || !player.hasUrl) return;
     player.pendingPause = true;
@@ -4696,13 +4785,23 @@
   }
   function resumePlayer() {
     if (!player.current || player.loading) return;
-    const a = getAudio();
-    if (!a) return;
     if (!player.hasUrl) {
       player.refreshRetried = false;
       requestPlayerUrl(player.index);
       return;
     }
+    if (hasNativeAudio()) {
+      if (player.playing) return;
+      clearNativePauseTimer();
+      player.pendingPause = false;
+      player.pendingFadeIn = true;
+      player.fadeGain = 0;
+      try { bridge.nativeAudioPlay(FADE_IN_MS); }
+      catch (e) { handlePlayRejection(player.requestSeq, e); }
+      return;
+    }
+    const a = getAudio();
+    if (!a) return;
     if (player.pendingPause) {
       player.pendingPause = false;
       player.pendingFadeIn = false;
@@ -4718,13 +4817,21 @@
   }
   function togglePlayer() {
     if (!player.current || player.loading) return;
-    const a = getAudio();
-    if (!a) return;
     if (!player.hasUrl) {
       player.refreshRetried = false;
       requestPlayerUrl(player.index);
+      haptic();
       return;
     }
+    if (hasNativeAudio()) {
+      if (player.pendingPause) resumePlayer();
+      else if (player.playing) pausePlayer();
+      else resumePlayer();
+      haptic();
+      return;
+    }
+    const a = getAudio();
+    if (!a) return;
     if (player.pendingPause) resumePlayer();
     else if (a.paused) resumePlayer();
     else pausePlayer();
@@ -4764,10 +4871,22 @@
     if (!opts || !opts.noHaptic) haptic();
   }
   function finishQueueAtEnd() {
+    clearNativePauseTimer();
     cancelAudioFade();
     player.pendingFadeIn = false;
     player.pendingPause = false;
     player.fadeGain = 0;
+    if (hasNativeAudio()) {
+      player.playing = false;
+      player.currentTime = 0;
+      if (player.hasUrl) { try { bridge.nativeAudioSeekTo(0); } catch (e) {} }
+      renderPlayer();
+      updateTrackPlayButtons();
+      updatePlayerProgressDom();
+      syncFullPlayerState();
+      pushMediaState(true);
+      return;
+    }
     applyAudioFadeVolume();
     const a = getAudio();
     if (a) {
@@ -4784,9 +4903,24 @@
   }
   function replayCurrentWithFade() {
     if (!player.current) return;
+    if (!player.hasUrl) { startPlayerTrack(player.index, true); return; }
+    if (hasNativeAudio()) {
+      clearNativePauseTimer();
+      try { bridge.nativeAudioSeekTo(0); } catch (e) {}
+      player.currentTime = 0;
+      player.pendingPause = false;
+      player.pendingFadeIn = true;
+      player.fadeGain = 0;
+      try { bridge.nativeAudioPlay(FADE_IN_MS); }
+      catch (err) { handlePlayRejection(player.requestSeq, err); }
+      renderPlayer();
+      updateTrackPlayButtons();
+      updatePlayerProgressDom();
+      if (player.fullOpen) syncFullPlayerState();
+      return;
+    }
     const a = getAudio();
     if (!a) return;
-    if (!player.hasUrl) { startPlayerTrack(player.index, true); return; }
     try { a.currentTime = 0; } catch (e) {}
     player.currentTime = 0;
     player.pendingPause = false;
@@ -4831,9 +4965,10 @@
   function playerPrev(skipRestart) {
     if (!player.queue.length) return;
     const a = getAudio();
-    if (!skipRestart && a && player.hasUrl && (Number(a.currentTime) || 0) > 3) {
-      try { a.currentTime = 0; } catch (e) {}
-      player.currentTime = 0; updatePlayerProgressDom();
+    const curSec = hasNativeAudio() ? player.currentTime : (a ? (Number(a.currentTime) || 0) : 0);
+    if (!skipRestart && player.hasUrl && curSec > 3) {
+      seekPlayerTo(0);
+      updatePlayerProgressDom();
       haptic();
       return;
     }
@@ -5038,9 +5173,10 @@
       return;
     }
     const a = getAudio();
+    const native = hasNativeAudio();
     const hadUrl = !!player.hasUrl;
     const switchIndex = player.index;
-    const resumeAt = hadUrl && a ? (Number(a.currentTime) || player.currentTime || 0) : 0;
+    const resumeAt = hadUrl ? (native ? (Number(player.currentTime) || 0) : (a ? (Number(a.currentTime) || player.currentTime || 0) : 0)) : 0;
     const resumePlay = hadUrl ? !!player.playing : true;
     const applySwitch = function () {
       if (!player.current || player.index !== switchIndex) return;
@@ -5049,10 +5185,12 @@
       player.pendingQualitySwitch = true;
       player.pendingPause = false;
       player.actualQuality = ''; player.qualityLabel = '';
-      if (a && !a.paused) { try { a.pause(); } catch (e) {} }
+      clearNativePauseTimer();
+      if (native) { try { bridge.nativeAudioStop(); } catch (e) {} }
+      else if (a && !a.paused) { try { a.pause(); } catch (e) {} }
       requestPlayerUrl(player.index);
     };
-    if (hadUrl && a && !a.paused && player.fadeGain > 0.001) {
+    if (!native && hadUrl && a && !a.paused && player.fadeGain > 0.001) {
       player.pendingFadeIn = false;
       player.pendingPause = false;
       fadeOutAudioThen(applySwitch);
@@ -5098,6 +5236,45 @@
     const resumeAt = Number(player.pendingResumeTime || 0);
     const shouldPlay = wasQualitySwitch ? !!player.pendingResumePlay : true;
     player.pendingQualitySwitch = false; player.pendingResumeTime = 0; player.pendingResumePlay = false;
+    if (res.message) showToast(String(res.message));
+    else if (wasQualitySwitch && requestedQ !== actualQ) showToast('当前歌曲没有可用的 ' + QUALITY_LABELS[requestedQ] + ' 音质，已按 ' + actualLabel + ' 播放');
+    else if (wasQualitySwitch) showToast('已切换为 ' + actualLabel + ' 音质');
+    const seq = player.requestSeq;
+    const url = String(res.url || '');
+    player.currentUrl = url;
+    if (hasNativeAudio()) {
+      if (!url) {
+        player.hasUrl = false; player.error = '音频地址无效，无法播放';
+        renderPlayer(); updateTrackPlayButtons(); if (player.fullOpen) renderFullPlayer(); showToast(player.error);
+        return;
+      }
+      clearNativePauseTimer();
+      player.hasUrl = true;
+      player.pendingPause = false;
+      player.currentTime = resumeAt > 0.3 ? resumeAt : 0;
+      player.duration = 0;
+      player.playing = false;
+      player.loading = !!shouldPlay;
+      player.fadeGain = 0;
+      player.pendingFadeIn = !!shouldPlay;
+      try {
+        bridge.nativeAudioLoad(JSON.stringify({
+          requestId: String(seq),
+          url: url,
+          platform: vipPlat,
+          startMs: Math.round(player.currentTime * 1000),
+          autoPlay: !!shouldPlay,
+          fadeInMs: FADE_IN_MS
+        }));
+      } catch (e) {
+        handlePlayRejection(seq, e);
+        return;
+      }
+      renderPlayer();
+      updateTrackPlayButtons();
+      if (player.fullOpen) syncFullPlayerState();
+      return;
+    }
     const a = getAudio();
     if (!a) return;
     player.hasUrl = true;
@@ -5119,17 +5296,13 @@
       a.addEventListener('loadedmetadata', onMeta);
     }
     try {
-      a.src = String(res.url || '');
+      a.src = url;
       a.load();
     } catch (e) {
       player.hasUrl = false; player.error = '音频地址无效，无法播放';
       renderPlayer(); updateTrackPlayButtons(); if (player.fullOpen) renderFullPlayer(); showToast(player.error);
       return;
     }
-    if (res.message) showToast(String(res.message));
-    else if (wasQualitySwitch && requestedQ !== actualQ) showToast('当前歌曲没有可用的 ' + QUALITY_LABELS[requestedQ] + ' 音质，已按 ' + actualLabel + ' 播放');
-    else if (wasQualitySwitch) showToast('已切换为 ' + actualLabel + ' 音质');
-    const seq = player.requestSeq;
     if (!shouldPlay) {
       player.loading = false;
       player.playing = false;
@@ -5144,7 +5317,92 @@
     updateTrackPlayButtons();
     if (player.fullOpen) syncFullPlayerState();
   };
+  function handleNativeAudioEvent(res) {
+    if (!res || typeof res !== 'object' || !hasNativeAudio() || !player.current) return;
+    const reqId = res.requestId ? String(res.requestId) : '';
+    if (reqId && reqId !== String(player.requestSeq)) return;
+    const ev = String(res.event || '');
+    const pos = Number(res.position);
+    const dur = Number(res.duration);
+    if (ev === 'prepared') {
+      if (dur > 0) player.duration = dur / 1000;
+      if (pos > 0) player.currentTime = pos / 1000;
+      updatePlayerProgressDom();
+      return;
+    }
+    if (ev === 'playing') {
+      clearNativePauseTimer();
+      player.loading = false;
+      player.playing = true;
+      player.hasUrl = true;
+      player.error = '';
+      player.pendingPause = false;
+      player.pendingFadeIn = false;
+      player.fadeGain = 1;
+      if (dur > 0) player.duration = dur / 1000;
+      if (pos > 0) player.currentTime = pos / 1000;
+      renderPlayer();
+      updateTrackPlayButtons();
+      syncFullPlayerState();
+      updatePlayerProgressDom();
+      return;
+    }
+    if (ev === 'progress') {
+      if (player.seeking) return;
+      player.currentTime = Math.max(0, pos) / 1000;
+      if (dur > 0) player.duration = dur / 1000;
+      updatePlayerProgressDom();
+      return;
+    }
+    if (ev === 'paused') {
+      clearNativePauseTimer();
+      player.pendingPause = false;
+      player.pendingFadeIn = false;
+      player.loading = false;
+      player.playing = false;
+      player.fadeGain = 0;
+      if (dur > 0) player.duration = dur / 1000;
+      if (pos > 0) player.currentTime = pos / 1000;
+      renderPlayer();
+      updateTrackPlayButtons();
+      syncFullPlayerState();
+      updatePlayerProgressDom();
+      return;
+    }
+    if (ev === 'ended') {
+      clearNativePauseTimer();
+      player.playing = false;
+      player.loading = false;
+      if (dur > 0) player.duration = dur / 1000;
+      player.currentTime = player.duration || 0;
+      playerNext(false);
+      return;
+    }
+    if (ev === 'error') {
+      clearNativePauseTimer();
+      if (!player.current) return;
+      if (!player.refreshRetried) {
+        player.refreshRetried = true;
+        requestPlayerUrl(player.index);
+        return;
+      }
+      player.loading = false;
+      player.playing = false;
+      player.hasUrl = false;
+      player.error = '播放链接已失效或网络异常，请重试';
+      renderPlayer();
+      updateTrackPlayButtons();
+      if (player.fullOpen) renderFullPlayer();
+      showToast(player.error);
+    }
+  }
+  window.__onNativeAudio = function (raw) {
+    let res = null;
+    try { res = typeof raw === 'string' ? JSON.parse(raw) : raw; } catch (e) {}
+    handleNativeAudioEvent(res);
+  };
   function setupAudioEvents() {
+    if (hasNativeAudio()) return;
     const a = getAudio();
     if (!a || a.dataset.msBound === '1') return;
     a.dataset.msBound = '1';
@@ -5162,7 +5420,8 @@
       if (!player.pendingPause) {
         cancelAudioFade();
         player.pendingFadeIn = false;
-        player.fadeGain = 0;
+        // 系统打断触发的 pause 不再把音量写成 0，避免恢复播放时停在静音
+        player.fadeGain = 1;
         applyAudioFadeVolume();
       }
       renderPlayer();
@@ -6380,6 +6639,11 @@
           }).join('') + '</div>' +
         '</div>' +
         '<div class="switch-row"><div class="setting-main"><div class="setting-title">跟随壁纸取色</div>' + (dynSupported ? '' : '<div class="setting-sub">需 Android 12</div>') + '</div><button type="button" class="switch" role="switch" aria-checked="' + (state.dynamicColor && dynSupported ? 'true' : 'false') + '" aria-disabled="' + (dynSupported ? 'false' : 'true') + '" aria-label="跟随壁纸取色" data-action="toggle-dynamic"></button></div>' +
+      '</div>' +
+
+      '<div class="section-label">播放</div>' +
+      '<div class="settings-card">' +
+        '<div class="switch-row"><div class="setting-main"><div class="setting-title">与其他应用同时播放</div><div class="setting-sub">开启后可与其他软件同时出声；关闭时被其他音频打断会自动暂停，焦点恢复后续播</div></div><button type="button" class="switch" role="switch" aria-checked="' + (state.mixWithOthers ? 'true' : 'false') + '" aria-label="与其他应用同时播放" data-action="toggle-mix"></button></div>' +
       '</div>' +
 
       '<div class="section-label">数据</div>' +
@@ -9260,7 +9524,8 @@
         themePref: state.themePref,
         qualityPref: normalizeQuality(state.qualityPref),
         playMode: normalizePlayMode(state.playMode),
-        dynamicColor: !!state.dynamicColor
+        dynamicColor: !!state.dynamicColor,
+        mixWithOthers: !!state.mixWithOthers
       },
       platforms: {
         netease: state.netease || { loggedIn: false, nickname: '', userId: '', lastSyncAt: 0, vip: false },
@@ -9305,7 +9570,8 @@
         themePref: ['system', 'light', 'dark'].indexOf(prefs.themePref) >= 0 ? prefs.themePref : 'system',
         qualityPref: normalizeQuality(prefs.qualityPref),
         playMode: normalizePlayMode(prefs.playMode),
-        dynamicColor: !!prefs.dynamicColor
+        dynamicColor: !!prefs.dynamicColor,
+        mixWithOthers: !!prefs.mixWithOthers
       },
       artistLookup: data.artistLookup && typeof data.artistLookup === 'object' ? data.artistLookup : {},
       pendingTransferLink: normalizePendingTransferLink(data.pendingTransferLink),
@@ -9388,6 +9654,8 @@
     state.playMode = imp.preferences.playMode;
     state.shuffle = imp.preferences.playMode === PLAY_MODE_RANDOM;
     state.dynamicColor = imp.preferences.dynamicColor;
+    state.mixWithOthers = !!imp.preferences.mixWithOthers;
+    syncNativeMixSetting();
     state.netease = localNetease;
     state.qq = localQq;
     state.artistLookup = imp.artistLookup || {};
@@ -9469,7 +9737,7 @@
         return;
       }
       pushSnapshot('导入数据前');
-      const pref = state.themePref, dyn = state.dynamicColor;
+      const pref = state.themePref, dyn = state.dynamicColor, mix = state.mixWithOthers;
       state.likes = imp.likes;
       state.taxonomy = imp.taxonomy;
       state.playlists = imp.playlists;
@@ -9477,6 +9745,7 @@
       state.lastPlan = imp.lastPlan || null;
       state.themePref = pref;
       state.dynamicColor = dyn;
+      state.mixWithOthers = mix;
       if (imp._fromCsv) { runAutoClassify(state.likes); setTimeout(scheduleOriginalArtistLookup, 600); }
       state.autoClassifyVersion = AUTO_CLASSIFY_VERSION;
       saveState();
@@ -9508,7 +9777,7 @@
       danger: true
     }, function () {
       const active = state.activePlatform === 'qq' ? 'qq' : 'netease';
-      const oldN = state.netease, oldQ = state.qq, pref = state.themePref, dyn = state.dynamicColor, tax = state.taxonomy;
+      const oldN = state.netease, oldQ = state.qq, pref = state.themePref, dyn = state.dynamicColor, mix = state.mixWithOthers, tax = state.taxonomy;
       const demo = makeDemo();
       const slice = active === 'qq' ? emptyProfileSlice() : {
         likes: demo.likes, playlists: demo.playlists, mapping: demo.mapping, wizard: defaultWizard(),
@@ -9521,6 +9790,7 @@
       state.qq = oldQ || defaultQqMeta();
       state.themePref = pref;
       state.dynamicColor = dyn;
+      state.mixWithOthers = mix;
       state.taxonomy = tax;
       saveState();
       ui.selected.clear();
@@ -10580,6 +10850,7 @@
       case 'go-unclassified': ui.tab = 'likes'; ui.filter = 'unclassified'; ui.query = ''; render(); window.scrollTo(0, 0); haptic(); break;
       case 'set-theme': setThemePref(el.dataset.pref); break;
       case 'toggle-dynamic': toggleDynamicColor(); break;
+      case 'toggle-mix': toggleMixWithOthers(); break;
       case 'import-data': startImport(); break;
       case 'export-data': exportData(); break;
       case 'export-desktop-csv': exportDesktopCsv(); break;
@@ -10900,12 +11171,18 @@
     }
     if (e.target && (e.target.id === 'player-seek' || e.target.id === 'fp-seek') && !e.target.disabled) {
       const a = getAudio();
-      const dur = player.duration || (a && isFinite(a.duration) ? a.duration : 0);
-      if (a && dur > 0) {
+      const native = hasNativeAudio();
+      const dur = player.duration || (!native && a && isFinite(a.duration) ? a.duration : 0);
+      if (dur > 0) {
         player.seeking = true;
         const ratio = Math.max(0, Math.min(1, Number(e.target.value) / 1000));
-        try { a.currentTime = ratio * dur; } catch (err) {}
-        player.currentTime = ratio * dur;
+        const target = ratio * dur;
+        player.currentTime = target;
+        if (native) {
+          if (player.hasUrl) { try { bridge.nativeAudioSeekTo(Math.round(target * 1000)); } catch (err) {} }
+        } else if (a) {
+          try { a.currentTime = target; } catch (err) {}
+        }
         const pct = (ratio * 100).toFixed(1) + '%';
         if (e.target.id === 'fp-seek') e.target.style.setProperty('--p', pct);
         const curEl = qs('#player-cur-time');
@@ -10993,11 +11270,11 @@
     if (!e.target) return;
     if (e.target.id === 'player-seek' || e.target.id === 'fp-seek') {
       const a = getAudio();
-      const dur = player.duration || (a && isFinite(a.duration) ? a.duration : 0);
-      if (a && dur > 0) {
+      const native = hasNativeAudio();
+      const dur = player.duration || (!native && a && isFinite(a.duration) ? a.duration : 0);
+      if (dur > 0) {
         const ratio = Math.max(0, Math.min(1, Number(e.target.value) / 1000));
-        try { a.currentTime = ratio * dur; } catch (err) {}
-        player.currentTime = ratio * dur;
+        seekPlayerTo(ratio * dur);
       }
       player.seeking = false;
       updatePlayerProgressDom();
@@ -11235,6 +11512,8 @@
     mergeNativeAccount();
     migrateV46UiState();
     setupAudioEvents();
+    syncNativeMixSetting();
+    document.documentElement.classList.toggle('fp-motion-paused', document.hidden);
     if (bridge) {
       try {
         const ins = JSON.parse(bridge.getInsets() || '{}');
@@ -11250,6 +11529,7 @@
       } catch (e) {}
     }
     document.addEventListener('visibilitychange', function () {
+      document.documentElement.classList.toggle('fp-motion-paused', document.hidden);
       if (document.hidden) {
         stopPaletteDrift();
       } else {

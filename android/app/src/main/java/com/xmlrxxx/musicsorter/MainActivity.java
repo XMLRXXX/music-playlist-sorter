@@ -195,6 +195,8 @@ public class MainActivity extends Activity {
         pendingMediaAction = getIntent() == null ? null : getIntent().getStringExtra("ms_action");
         PlaybackService.setCommandListener(command -> callJs(
                 "window.__msMediaCommand && window.__msMediaCommand(" + JSONObject.quote(command) + ")"));
+        PlaybackService.setAudioEventListener(json -> callJs(
+                "window.__onNativeAudio && window.__onNativeAudio(" + json + ")"));
         FrameLayout.LayoutParams wlp = new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT);
         rootView.addView(webView, wlp);
@@ -509,6 +511,7 @@ public class MainActivity extends Activity {
     protected void onDestroy() {
         mainHandler.removeCallbacksAndMessages(null);
         PlaybackService.setCommandListener(null);
+        PlaybackService.setAudioEventListener(null);
         PlaybackService.stop(this);
         if (loginPollRunnable != null) mainHandler.removeCallbacks(loginPollRunnable);
         closeQqLoginOverlay(false);
@@ -1831,6 +1834,41 @@ public class MainActivity extends Activity {
                 } catch (Exception ignored) {}
                 PlaybackService.pushState(MainActivity.this, json);
             });
+        }
+
+        @JavascriptInterface
+        public void nativeAudioLoad(final String payloadJson) {
+            PlaybackService.loadUrl(MainActivity.this, payloadJson);
+        }
+
+        @JavascriptInterface
+        public void nativeAudioPlay(final int fadeInMs) {
+            PlaybackService.play(MainActivity.this, fadeInMs);
+        }
+
+        @JavascriptInterface
+        public void nativeAudioPause(final int fadeOutMs) {
+            PlaybackService.pause(MainActivity.this, fadeOutMs);
+        }
+
+        @JavascriptInterface
+        public void nativeAudioStop() {
+            PlaybackService.stopAudio(MainActivity.this);
+        }
+
+        @JavascriptInterface
+        public void nativeAudioSeekTo(final double positionMs) {
+            PlaybackService.seekTo(MainActivity.this, Math.round(positionMs));
+        }
+
+        @JavascriptInterface
+        public void setMixWithOthers(final boolean mix) {
+            PlaybackService.setMixWithOthers(MainActivity.this, mix);
+        }
+
+        @JavascriptInterface
+        public boolean getMixWithOthers() {
+            return PlaybackService.isMixWithOthers(MainActivity.this);
         }
 
         @JavascriptInterface
