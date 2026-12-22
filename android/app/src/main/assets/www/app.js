@@ -2,8 +2,8 @@
 (function () {
   'use strict';
 
-  const APP_VERSION = '0.5.38';
-  const DESKTOP_VERSION = '2.9.2';
+  const APP_VERSION = '0.5.39';
+  const DESKTOP_VERSION = '2.9.3';
   const STORAGE_KEY = 'musicsorter_android_v1';
   const BACKUP_VERSION = 2;
   const SNAPSHOT_LIMIT = 3;
@@ -2487,7 +2487,7 @@
     fullOpen: false, closeTimer: 0, meta: null, metaRequestId: '', lyrics: [], lyricIndex: -2,
     playMode: normalizePlayMode(state.playMode),
     shufflePool: [], history: [], coverFailedKey: '',
-    fpPage: 2, lyricRenderedIndex: -99, lyricUserScrollUntil: 0, lyricManual: false, lyricProgScrollUntil: 0, lyricFollowTimer: 0, lyricRaf: 0, lyricActiveRow: null, paletteKey: '', paletteReq: '',
+    fpPage: 2, lyricRenderedIndex: -99, lyricUserScrollUntil: 0, lyricManual: false, lyricProgScrollUntil: 0, lyricFollowTimer: 0, lyricRaf: 0, lyricLastProgressAt: 0, lyricActiveRow: null, paletteKey: '', paletteReq: '',
     actualQuality: '', qualityLabel: '', requestedQuality: 'standard',
     pendingQualitySwitch: false, pendingResumeTime: 0, pendingResumePlay: false,
     fadeGain: 1, fadeFrom: 1, fadeTo: 1, fadeStartAt: 0, fadeDuration: 0,
@@ -2958,7 +2958,7 @@
     player.shufflePool = []; player.history = []; player.coverFailedKey = '';
     // 播放模式属于用户偏好，停止播放后保留，由 state.playMode 持久化
     player.dirtyAfterClose = false;
-    player.fpPage = 2; player.lyricRenderedIndex = -99; player.lyricUserScrollUntil = 0; player.lyricManual = false; player.lyricProgScrollUntil = 0; player.lyricActiveRow = null;
+    player.fpPage = 2; player.lyricRenderedIndex = -99; player.lyricUserScrollUntil = 0; player.lyricManual = false; player.lyricProgScrollUntil = 0; player.lyricLastProgressAt = 0; player.lyricActiveRow = null;
     stopLyricFollowTimer(); stopLyricProgressLoop();
     player.paletteKey = ''; player.paletteReq = '';
     player.actualQuality = ''; player.qualityLabel = ''; player.requestedQuality = 'standard';
@@ -3286,7 +3286,12 @@
   function lyricProgressFrame() {
     player.lyricRaf = 0;
     if (!player.fullOpen || player.fpPage !== 1 || !player.current) return;
-    updateFullPlayerLyric(false);
+    const now = (window.performance && typeof performance.now === 'function') ? performance.now() : Date.now();
+    // 逐字进度节流到约 30fps，避免 60fps 持续重绘渐变文字在 WebView 上发虚/闪烁
+    if (!player.lyricLastProgressAt || now - player.lyricLastProgressAt >= 32) {
+      player.lyricLastProgressAt = now;
+      updateFullPlayerLyric(false);
+    }
     if (player.playing && !prefersReducedMotion()) ensureLyricProgressLoop();
   }
   function ensureLyricProgressLoop() {
@@ -9168,6 +9173,7 @@ function taxFilteredDraft() {
     const target = parseInt(step, 10);
     if (!isFinite(target) || target < 0 || target > 5) return;
     if (target === w.step && ui.wizardMergeMode) { wizardMergeCancel(); return; }
+    if (target === w.step + 1) { wizardNext(); return; }
     if (target >= w.step) return;
     if (ui.wizardMergeMode) wizardMergeReset();
     w.step = target;

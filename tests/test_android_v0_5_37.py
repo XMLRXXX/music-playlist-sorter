@@ -30,15 +30,21 @@ class AndroidV0537Tests(unittest.TestCase):
         self.assertGreaterEqual(tuple(int(x) for x in version.split(".")), (0, 5, 37))
         self.assertIn(f"const APP_VERSION = '{version}';", self.js)
         desktop_ver = re.search(r"const DESKTOP_VERSION = '([^']+)';", self.js).group(1)
-        self.assertGreaterEqual(tuple(int(x) for x in desktop_ver.split(".")), (2, 9, 2))
-        self.assertIn('version = "2.9.2"', (ROOT / "pyproject.toml").read_text(encoding="utf-8"))
-        self.assertIn('__version__ = "2.9.2"', (ROOT / "src/music_sorter/__init__.py").read_text(encoding="utf-8"))
+        self.assertGreaterEqual(tuple(int(x) for x in desktop_ver.split(".")), (2, 9, 3))
+        pyproject = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
+        pkg_init = (ROOT / "src/music_sorter/__init__.py").read_text(encoding="utf-8")
+        py_ver = re.search(r'version = "([^"]+)"', pyproject).group(1)
+        init_ver = re.search(r'__version__ = "([^"]+)"', pkg_init).group(1)
+        self.assertEqual(py_ver, desktop_ver)
+        self.assertEqual(init_ver, desktop_ver)
         self.assertIn(f"MusicSorter-Android-v{version}.apk", (ROOT / "README.md").read_text(encoding="utf-8"))
         changelog = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
         for header in ("## Android 手机版 0.5.38", "## Android 手机版 0.5.37", "## Android 手机版 0.5.36",
-                       "## Windows 桌面版 2.9.2", "## Windows 桌面版 2.9.1", "## Windows 桌面版 2.9.0"):
+                       "## Windows 桌面版 2.9.3", "## Windows 桌面版 2.9.2",
+                       "## Windows 桌面版 2.9.1", "## Windows 桌面版 2.9.0"):
             self.assertIn(header, changelog)
         self.assertLess(changelog.index("## Android 手机版 0.5.38"), changelog.index("## Android 手机版 0.5.37"))
+        self.assertLess(changelog.index("## Windows 桌面版 2.9.3"), changelog.index("## Windows 桌面版 2.9.2"))
         self.assertLess(changelog.index("## Windows 桌面版 2.9.2"), changelog.index("## Windows 桌面版 2.9.1"))
         self.assertEqual(self.css.count("{"), self.css.count("}"), "style.css 花括号不平衡")
 

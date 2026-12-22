@@ -2371,7 +2371,6 @@ html[data-theme="dark"] .fp-q-row { background: rgba(255,255,255,0.055); box-sha
   color: transparent; -webkit-text-fill-color: transparent;
   background-image: linear-gradient(90deg, var(--fp-lyric-active) 0%, var(--fp-lyric-active) var(--line-p, 0%), var(--fp-ink3) var(--line-p, 0%), var(--fp-ink3) 100%);
   -webkit-background-clip: text; background-clip: text;
-  filter: drop-shadow(0 0 14px hsla(var(--fp-h1), 88%, 62%, 0.26));
 }
 .fp-lyric-row.active.is-gap::after {
   content: '♪'; display: inline-block; margin-left: 10px;

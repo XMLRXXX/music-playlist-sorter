@@ -70,11 +70,35 @@ splash = Splash(
     text_pos=None,
     text_size=12,
     minify_script=True,
-    always_on_top=True,
+    always_on_top=False,
     center="active",
     max_img_size=(1140, 720),
 )
 _SPLASH_PROGRESS_ANIMATION = r"""
+# 启动画面不置顶，并支持按住任意位置拖动窗口。
+set _pyi_drag_px 0
+set _pyi_drag_py 0
+set _pyi_win_x 0
+set _pyi_win_y 0
+proc _pyi_drag_start {x y} {
+    global _pyi_drag_px _pyi_drag_py _pyi_win_x _pyi_win_y
+    set _pyi_drag_px $x
+    set _pyi_drag_py $y
+    set _pyi_win_x [winfo rootx .]
+    set _pyi_win_y [winfo rooty .]
+}
+proc _pyi_drag_move {x y} {
+    global _pyi_drag_px _pyi_drag_py _pyi_win_x _pyi_win_y
+    set nx [expr {$_pyi_win_x + $x - $_pyi_drag_px}]
+    set ny [expr {$_pyi_win_y + $y - $_pyi_drag_py}]
+    wm geometry . +${nx}+${ny}
+}
+bind .root.canvas <ButtonPress-1> {_pyi_drag_start %X %Y}
+bind .root.canvas <B1-Motion> {_pyi_drag_move %X %Y}
+bind .root <ButtonPress-1> {_pyi_drag_start %X %Y}
+bind .root <B1-Motion> {_pyi_drag_move %X %Y}
+
+set _pyi_track_left [expr {int($image_width * 0.335)}]
 set _pyi_track_left [expr {int($image_width * 0.335)}]
 set _pyi_track_right [expr {int($image_width * 0.665)}]
 set _pyi_track_y [expr {$image_height - int($image_height * 0.145)}]
